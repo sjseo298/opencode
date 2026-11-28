@@ -24,6 +24,7 @@ import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { PoePlugin } from "./provider/poe.js"
+import { QwenContextDefaultPlugin } from "./provider/qwen-context-default.js"
 import { PromptCacheKeyPlugin } from "./provider/prompt-cache-key.js"
 import { SapAICorePlugin } from "./provider/sap-ai-core.js"
 import { VLLMPlugin } from "./provider/vllm.js"
@@ -58,6 +59,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpenRouterPlugin,
   PoePlugin,
   PromptCacheKeyPlugin,
+  QwenContextDefaultPlugin,
   SapAICorePlugin,
   VLLMPlugin,
   XAIPlugin,
