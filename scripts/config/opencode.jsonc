@@ -985,63 +985,6 @@
             "output": 32768
           }
         },
-        "sd-encoder/recipes-recipes-flux3-klein-uncensored.json": {
-          "id": "sd-encoder/recipes-recipes-flux3-klein-uncensored.json",
-          "name": "[T]L: [sd-encoder] recipes-recipes-flux3-klein-uncensored.json",
-          "author": "stable-diffusion",
-          "tool_call": true,
-          "modalities": {
-            "input": [
-              "text",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 262144,
-            "output": 4096
-          }
-        },
-        "sd-encoder/recipes-recipes-qwen-image-21-turbo-uncensored.json": {
-          "id": "sd-encoder/recipes-recipes-qwen-image-21-turbo-uncensored.json",
-          "name": "[T]L: [sd-encoder] recipes-recipes-qwen-image-21-turbo-uncensored.json",
-          "author": "stable-diffusion",
-          "tool_call": true,
-          "modalities": {
-            "input": [
-              "text",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 262144,
-            "output": 32768
-          }
-        },
-        "sd-encoder/recipes-recipes-qwen-image-edit-2511-uncensored.json": {
-          "id": "sd-encoder/recipes-recipes-qwen-image-edit-2511-uncensored.json",
-          "name": "[T]L: [sd-encoder] recipes-recipes-qwen-image-edit-2511-uncensored.json",
-          "author": "stable-diffusion",
-          "tool_call": true,
-          "modalities": {
-            "input": [
-              "text",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 128000,
-            "output": 32768
-          }
-        },
         "splash/mlx-community/Qwen3.6-35B-A3B-4bit": {
           "id": "splash/mlx-community/Qwen3.6-35B-A3B-4bit",
           "name": "[VT]L: [splash] mlx-community/Qwen3.6-35B-A3B-4bit",
