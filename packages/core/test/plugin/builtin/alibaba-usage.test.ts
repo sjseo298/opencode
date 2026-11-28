@@ -32,7 +32,8 @@ describe("AlibabaUsagePlugin native gateway helpers", () => {
       JSON.stringify({
         data: {
           success: true,
-          per1MonthPercentage: 12.345,
+          // The gateway reports monthly usage as a 0–1 fraction (0.12345 = 12.345% used).
+          per1MonthPercentage: 0.12345,
           per1MonthResetTime: 1797955200000,
         },
       }),
@@ -65,7 +66,8 @@ describe("AlibabaUsagePlugin native gateway helpers", () => {
     )
     expect(result.ok).toBe(true)
     expect(result.hasQuotaData).toBe(true)
-    expect(result.usedPercent).toBeCloseTo(0.000025280658015, 10)
+    // Raw gateway fraction scaled ×100: 0.000025280658015 = 0.002528% used.
+    expect(result.usedPercent).toBeCloseTo(0.0025280658015, 10)
     expect(result.resetAt).toBe(1797955200000)
   })
 

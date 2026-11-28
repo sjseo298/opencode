@@ -262,7 +262,10 @@ export function parseGatewayUsageResponse(
   }
 
   if (inner.per1MonthPercentage !== undefined) {
-    const usedPercent = Math.min(100, Math.max(0, inner.per1MonthPercentage))
+    // The gateway reports monthly usage as a 0–1 fraction (0.85 = 85% used, verified against
+    // the live tokenplan/personal/v2/usage response and the official `bl usage token-plan`
+    // output), so scale it to the 0–100 percentage the whole usage pipeline expects.
+    const usedPercent = Math.min(100, Math.max(0, inner.per1MonthPercentage * 100))
     return {
       ok: true,
       hasQuotaData: true,
