@@ -9,7 +9,13 @@ import { useClient } from "../../context/client"
 import { useTheme } from "../../context/theme"
 import { useSessionTabs } from "../../context/session-tabs"
 import { Keymap } from "../../context/keymap"
-import { formatTreeSummary, prepareObjectivesRefinementMetadata } from "@opencode/schema/objectives"
+import {
+  buildExecutionHandoffPrompt,
+  extractLatestCompactionSummary,
+  formatTreeSummary,
+  prepareObjectivesRefinementMetadata,
+  readSessionRoleModels,
+} from "@opencode/schema/objectives"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
@@ -60,26 +66,30 @@ export function DialogPlanApproval(props: {
   const contextMetrics = createMemo(() => po()?.contextMetrics)
 
   // Execution model selector: the model that authored the plan is not forced to execute it.
-  // -1 means "keep the current session model"; left/right cycles through available chat models.
+  // Defaults to the session's configured executionModel (if set), otherwise the active session model.
   const [modelIndex, setModelIndex] = createSignal(-1)
   const executorModels = createMemo(() =>
     (data.location.model.list(location.ref) ?? [])
       .filter((model: ModelInfo) => model.status !== "deprecated")
       .map((model: ModelInfo) => ({ providerID: model.providerID, id: model.id })),
   )
+  const sessionRoles = createMemo(() => readSessionRoleModels(data.session.get(props.sessionID)?.metadata))
   const currentModelRef = createMemo<ExecutionModelChoice | undefined>(() => {
     const session = data.session.get(props.sessionID)
     return session?.model
       ? { providerID: session.model.providerID, id: session.model.id, variant: session.model.variant }
       : undefined
   })
+  const defaultExecutionRef = createMemo<ExecutionModelChoice | undefined>(
+    () => sessionRoles().executionModel ?? currentModelRef(),
+  )
   const selectedModelRef = createMemo<ExecutionModelChoice | undefined>(() => {
-    const current = currentModelRef()
-    if (modelIndex() < 0) return current
+    const fallback = defaultExecutionRef()
+    if (modelIndex() < 0) return fallback
     const pick = executorModels()[Math.min(modelIndex(), executorModels().length - 1)]
-    if (!pick) return current
-    const sameBase = current && current.providerID === pick.providerID && current.id === pick.id
-    return sameBase ? { ...pick, variant: current?.variant } : pick
+    if (!pick) return fallback
+    const sameBase = fallback && fallback.providerID === pick.providerID && fallback.id === pick.id
+    return sameBase ? { ...pick, variant: fallback?.variant } : pick
   })
   const modelChanged = createMemo(() => {
     const selected = selectedModelRef()
@@ -95,7 +105,7 @@ export function DialogPlanApproval(props: {
     const selected = selectedModelRef()
     if (!selected) return "modelo actual"
     const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
-    return modelIndex() < 0 ? `${base} (actual)` : `${base} (ejecutor)`
+    return modelChanged() ? `${base} (ejecutor)` : `${base} (actual)`
   })
   const cycleModel = (delta: number) => {
     const size = executorModels().length + 1
@@ -213,24 +223,52 @@ export function DialogPlanApproval(props: {
       return
     }
 
+    const compactBeforeHandoff = async (sessionID: string): Promise<string | undefined> => {
+      toast.show({
+        message: "Compactando contexto con el modelo de compactación antes de cambiar al ejecutor…",
+        variant: "info",
+        duration: 4000,
+      })
+      try {
+        await client.api.session.compact({ sessionID, delivery: "steer" })
+        await client.api.experimental.session.wait({ sessionID })
+        await data.session.sync(sessionID).catch(() => undefined)
+        const messages = data.session.message.list(sessionID)
+        return extractLatestCompactionSummary(messages)
+      } catch (err) {
+        toast.show({
+          message: `No se pudo compactar antes del cambio de modelo: ${errorMessage(err)}`,
+          variant: "warning",
+          duration: 5000,
+        })
+        return undefined
+      }
+    }
+
     if (choice === "same_session") {
       dialog.clear()
       const selected = selectedModelRef()
-      if (selected && modelChanged()) {
+      const switchingModel = Boolean(selected && modelChanged())
+      const executionModelRef =
+        selected && switchingModel
+          ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+          : undefined
+      const compactionSummary = switchingModel ? await compactBeforeHandoff(props.sessionID) : undefined
+      if (selected && switchingModel) {
         await client.api.session
           .switchModel({ sessionID: props.sessionID, model: { providerID: selected.providerID, id: selected.id, ...(selected.variant ? { variant: selected.variant } : {}) } as Parameters<typeof client.api.session.switchModel>[0]["model"] })
           .catch((err) => {
             toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
           })
       }
-      const executionModelRef =
-        selected && modelChanged()
-          ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
-          : undefined
       await client.api.session
         .prompt({
           sessionID: props.sessionID,
-          text: "Plan aprobado explícitamente por el usuario. Procede con la ejecución de SO-1.",
+          text: buildExecutionHandoffPrompt({
+            mode: "same_session",
+            compactionSummary,
+            executionModelLabel: executionModelRef,
+          }),
           metadata: { planApproval: true, ...(executionModelRef ? { planExecutionModel: executionModelRef } : {}) },
         })
         .catch((err) => {
@@ -251,6 +289,11 @@ export function DialogPlanApproval(props: {
         const session = data.session.get(props.sessionID)
         const location = session?.location ?? data.location.default()
         const selected = selectedModelRef() ?? session?.model
+        const switchingModel = Boolean(selected && modelChanged())
+        const executionModelLabel = selected
+          ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+          : undefined
+        const compactionSummary = switchingModel ? await compactBeforeHandoff(props.sessionID) : undefined
         const clonedTree = currentPo ? JSON.parse(JSON.stringify(currentPo)) : {}
         clonedTree.status = "exploring"
         clonedTree.approvedByUser = true
@@ -276,20 +319,34 @@ export function DialogPlanApproval(props: {
           model: selected as unknown as NonNullable<NonNullable<Parameters<typeof client.api.session.create>[0]>["model"]>,
           metadata: {
             objectives: clonedTree, // Tree migrated immediately in database and event stream!
+            ...(sessionRoles().planModel
+              ? {
+                  planModel: {
+                    providerID: sessionRoles().planModel!.providerID,
+                    id: sessionRoles().planModel!.id,
+                    ...(sessionRoles().planModel!.variant ? { variant: sessionRoles().planModel!.variant } : {}),
+                  },
+                }
+              : {}),
+            ...(selected
+              ? {
+                  executionModel: {
+                    providerID: selected.providerID,
+                    id: selected.id,
+                    ...(selected.variant ? { variant: selected.variant } : {}),
+                  },
+                }
+              : {}),
           },
         })
 
         const treeSummary = formatTreeSummary(clonedTree)
-        const initialPrompt = [
-          "Plan de objetivos aprobado por el usuario.",
+        const initialPrompt = buildExecutionHandoffPrompt({
+          mode: "fresh_session",
+          compactionSummary,
           treeSummary,
-          selected
-            ? `Modelo ejecutor elegido por el usuario al aprobar: ${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}. No lo cambies salvo instrucción explícita.`
-            : "",
-          "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
-        ]
-          .filter(Boolean)
-          .join("\n\n")
+          executionModelLabel,
+        })
 
         // 2. Submit prompt cleanly to the new session inbox so it starts running immediately
         await client.api.session.prompt({

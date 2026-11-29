@@ -27,6 +27,7 @@ import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { parse } from "../util/model"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
@@ -403,9 +404,92 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }),
       )
 
+      const roleModelsPath = path.join(paths.state, "role-models.json")
+      const [roleModels, setRoleModels] = createStore<{
+        plan: ModelPreferenceModel | undefined
+      }>({
+        plan: undefined,
+      })
+
+      readJson<unknown>(roleModelsPath)
+        .then((raw) => {
+          if (!raw || typeof raw !== "object") return
+          const plan = (raw as { plan?: unknown }).plan
+          if (
+            plan &&
+            typeof plan === "object" &&
+            typeof (plan as { providerID?: unknown }).providerID === "string" &&
+            typeof (plan as { modelID?: unknown }).modelID === "string"
+          ) {
+            setRoleModels("plan", {
+              providerID: (plan as { providerID: string }).providerID,
+              modelID: (plan as { modelID: string }).modelID,
+            })
+          }
+        })
+        .catch(() => {})
+
+      function formatParsedModel(value: ModelPreferenceModel | undefined) {
+        if (!value) {
+          return {
+            provider: "Connect a provider",
+            model: "No provider selected",
+            reasoning: false,
+          }
+        }
+        const provider = providers()?.find((item) => item.id === value.providerID)
+        const info = findModel(value)
+        return {
+          provider: provider?.name ?? value.providerID,
+          // The speed shows beside the name, so the name is the model's own.
+          model: findModel(standardModel(value))?.name ?? `${value.modelID} (unavailable)`,
+          reasoning: (info?.variants?.length ?? 0) !== 0,
+        }
+      }
+
+      const planModelCurrent = createMemo<ModelPreferenceModel | undefined>(() => {
+        if (route.data.type === "session") {
+          const roles = readSessionRoleModels(data.session.get(route.data.sessionID)?.metadata)
+          if (roles.planModel) return { providerID: roles.planModel.providerID, modelID: roles.planModel.id }
+        }
+        if (roleModels.plan && isModelValid(roleModels.plan)) return roleModels.plan
+        return currentModel()
+      })
+
+      const executionModelCurrent = createMemo<ModelPreferenceModel | undefined>(() => {
+        if (route.data.type === "session") {
+          const roles = readSessionRoleModels(data.session.get(route.data.sessionID)?.metadata)
+          if (roles.executionModel) {
+            return { providerID: roles.executionModel.providerID, modelID: roles.executionModel.id }
+          }
+        }
+        return currentModel()
+      })
+
       return {
         current: currentModel,
         selection: currentSelection,
+        plan: {
+          current: planModelCurrent,
+          parsed: createMemo(() => formatParsedModel(planModelCurrent())),
+          set(next: ModelPreferenceModel, options?: { recent?: boolean }) {
+            batch(() => {
+              if (!isModelValid(next)) return
+              setRoleModels("plan", { providerID: next.providerID, modelID: next.modelID })
+              void writeJsonAtomic(roleModelsPath, {
+                plan: { providerID: next.providerID, modelID: next.modelID },
+              }).catch(() => undefined)
+              if (options?.recent) {
+                setPreferences("recent", recentModels(next, preferences.recent))
+                void repository.addRecent(next).catch(() => undefined)
+              }
+            })
+          },
+        },
+        execution: {
+          current: executionModelCurrent,
+          parsed: createMemo(() => formatParsedModel(executionModelCurrent())),
+        },
         remember() {
           const current = agent.current()
           const selection = currentSelection()

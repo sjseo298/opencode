@@ -1318,14 +1318,21 @@ export function Prompt(props: PromptProps) {
       // immediately — enter feels sent even while the create round-trip is in
       // flight. Sends against the new session gate on the request.
       const newSessionID = args.takeNewSessionID()
+      const planSelection = local.model.plan.current() ?? selection
+      const execSelection = local.model.execution.current() ?? selection
+      const initialSelection = planSelection
+      const initialVariant =
+        initialSelection.providerID === selection.providerID && initialSelection.modelID === selection.modelID
+          ? variant
+          : undefined
       const created = data.session.create({
         id: newSessionID,
         location: directory ? { directory } : location,
         agent: agent.id,
         model: {
-          providerID: selection.providerID,
-          id: selection.modelID,
-          variant,
+          providerID: initialSelection.providerID,
+          id: initialSelection.modelID,
+          variant: initialVariant,
         },
       })
       if (newSessionID !== undefined) created.request.catch(() => args.restoreNewSessionID(newSessionID))
@@ -1333,6 +1340,19 @@ export function Prompt(props: PromptProps) {
       session = data.session.get(created.id)
       newSession = {
         gate: created.request.then(async (info) => {
+          await client.api.session
+            .update({
+              sessionID: created.id,
+              metadata: {
+                planModel: { providerID: planSelection.providerID, id: planSelection.modelID },
+                executionModel: {
+                  providerID: execSelection.providerID,
+                  id: execSelection.modelID,
+                  ...(variant ? { variant } : {}),
+                },
+              },
+            })
+            .catch(() => undefined)
           if (terminalEnvironment.variables !== undefined) {
             await client.api.session.environment({ sessionID: created.id, variables: terminalEnvironment.variables })
           }
@@ -1618,6 +1638,7 @@ export function Prompt(props: PromptProps) {
   const promptDisplay = createMemo<{
     agentLabel: string | undefined
     agentColor: RGBA | undefined
+    planModelLabel: string
     modelLabel: string
     providerLabel: string
     variant: string | undefined
@@ -1634,12 +1655,14 @@ export function Prompt(props: PromptProps) {
       if (loading && !failed) return previous
 
       const agent = local.agent.current()
-      const model = local.model.parsed()
+      const execModel = local.model.execution.parsed()
+      const planModel = local.model.plan.parsed()
       return {
         agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
-        modelLabel: model.model,
-        providerLabel: model.provider,
+        planModelLabel: planModel.model,
+        modelLabel: execModel.model,
+        providerLabel: execModel.provider,
         variant: local.model.variant.current(),
         speed: local.model.speed.current(),
       }
@@ -1647,8 +1670,9 @@ export function Prompt(props: PromptProps) {
     {
       agentLabel: undefined,
       agentColor: undefined,
-      modelLabel: local.model.parsed().model,
-      providerLabel: local.model.parsed().provider,
+      planModelLabel: local.model.plan.parsed().model,
+      modelLabel: local.model.execution.parsed().model,
+      providerLabel: local.model.execution.parsed().provider,
       variant: undefined,
       speed: undefined,
     },
@@ -1946,6 +1970,7 @@ export function Prompt(props: PromptProps) {
                 mode={store.mode}
                 agent={agentLabel()}
                 auto={local.permission.mode === "autoaccept"}
+                planModel={promptDisplay().planModelLabel}
                 model={promptDisplay().modelLabel}
                 provider={promptDisplay().providerLabel}
                 variant={promptDisplay().variant}

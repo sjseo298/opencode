@@ -104,6 +104,107 @@ export interface ExecutionModelView {
   variant?: string
 }
 
+export interface SessionRoleModels {
+  planModel?: ExecutionModelView
+  executionModel?: ExecutionModelView
+}
+
+const decodeModelRefOption = Schema.decodeUnknownOption(Model.Ref)
+
+/** Safely decodes a persisted `session.metadata.planModel` or `executionModel` reference. */
+export function normalizeSessionModelRef(raw: unknown): ExecutionModelView | undefined {
+  const decoded = Option.getOrUndefined(decodeModelRefOption(raw))
+  if (!decoded) return undefined
+  return {
+    providerID: decoded.providerID,
+    id: decoded.id,
+    ...(decoded.variant ? { variant: decoded.variant } : {}),
+  }
+}
+
+/** Reads the per-session Plan and Execution models from `session.metadata`. */
+export function readSessionRoleModels(metadata: SessionMetadata | undefined): SessionRoleModels {
+  const planModel = normalizeSessionModelRef(metadata?.planModel)
+  const objectives = normalizePrimaryObjectiveView(metadata?.objectives)
+  const executionModel = normalizeSessionModelRef(metadata?.executionModel) ?? objectives?.executionModel
+  return {
+    ...(planModel ? { planModel } : {}),
+    ...(executionModel ? { executionModel } : {}),
+  }
+}
+
+/** True when the session's Objectives Protocol plan has been approved and is in execution phase. */
+export function isObjectivesExecutionPhase(metadata: SessionMetadata | undefined): boolean {
+  const po = normalizePrimaryObjectiveView(metadata?.objectives)
+  return Boolean(po?.approvedByUser && po.status !== "presented_awaiting_confirmation")
+}
+
+/** Structural equality check for two model references. */
+export function sameModelRef(a: ExecutionModelView | undefined, b: ExecutionModelView | undefined): boolean {
+  if (!a || !b) return false
+  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? undefined) === (b.variant ?? undefined)
+}
+
+/** Extracts the summary text from the most recent completed compaction message. */
+export function extractLatestCompactionSummary(
+  messages: ReadonlyArray<{ readonly type?: string; readonly status?: string; readonly summary?: string }> | undefined,
+): string | undefined {
+  if (!messages?.length) return undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg?.type === "compaction" && msg.status === "completed" && typeof msg.summary === "string") {
+      const trimmed = msg.summary.trim()
+      if (trimmed) return trimmed
+    }
+  }
+  return undefined
+}
+
+/**
+ * Builds the canonical user handoff prompt delivered to the execution model after plan approval.
+ * When `compactionSummary` is present (execution model differs from planning model), embeds the
+ * summary produced by the compaction model before handing control to the execution model.
+ */
+export function buildExecutionHandoffPrompt(input: {
+  mode: "same_session" | "fresh_session"
+  compactionSummary?: string
+  treeSummary?: string
+  executionModelLabel?: string
+}): string {
+  const parts: string[] = []
+  if (input.mode === "same_session") {
+    parts.push("Plan aprobado explícitamente por el usuario.")
+    if (input.compactionSummary) {
+      parts.push(
+        `Resumen de lo realizado anteriormente (compactación previa al cambio de modelo):\n\n${input.compactionSummary}`,
+      )
+    }
+    parts.push(
+      input.executionModelLabel
+        ? `Ahora tienes el control como modelo ejecutor (${input.executionModelLabel}). Procede con la ejecución de SO-1.`
+        : "Procede con la ejecución de SO-1.",
+    )
+    return parts.join("\n\n")
+  }
+
+  parts.push("Plan de objetivos aprobado por el usuario.")
+  if (input.compactionSummary) {
+    parts.push(
+      `Resumen de lo realizado en la sesión de planeación (compactación previa al cambio de modelo):\n\n${input.compactionSummary}`,
+    )
+  }
+  if (input.treeSummary) parts.push(input.treeSummary)
+  if (input.executionModelLabel) {
+    parts.push(
+      `Ahora tienes el control como modelo ejecutor (${input.executionModelLabel}). No lo cambies salvo instrucción explícita.`,
+    )
+  }
+  parts.push(
+    "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
+  )
+  return parts.join("\n\n")
+}
+
 export interface PrimaryObjectiveView {
   title: string
   status: PrimaryObjectiveStatus

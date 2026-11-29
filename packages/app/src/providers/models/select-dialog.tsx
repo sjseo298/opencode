@@ -628,7 +628,7 @@ function ChatgptPlanFooter() {
   )
 }
 
-export function DialogSelectModel(props: { provider?: string; model?: ModelState }) {
+export function DialogSelectModel(props: { provider?: string; model?: ModelState; title?: string }) {
   const dialog = useDialog()
   const language = useLanguage()
 
@@ -1182,7 +1182,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   return (
     <Dialog class="command-palette model-dialog" size="large" fit>
       <div class="sr-only">
-        <DialogTitle>{language.t("dialog.model.select.title")}</DialogTitle>
+        <DialogTitle>{props.title ?? language.t("dialog.model.select.title")}</DialogTitle>
       </div>
       <DialogBody class="command-palette-body">
         {/* Scrolling moves the flyout's row away without a pointer event, which would leave it detached. */}

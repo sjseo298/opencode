@@ -11,16 +11,75 @@ import { useData } from "../context/data"
 import { modelPreferenceKey } from "../model-preference"
 import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
+import { useRoute } from "../context/route"
+import { useClient } from "../context/client"
+import { useToast } from "../ui/toast"
+import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 
-export function DialogModel(props: { integrationID?: string }) {
+export type ModelDialogMode = "execution" | "plan"
+
+export function DialogModel(props: { integrationID?: string; mode?: ModelDialogMode }) {
   const local = useLocal()
   const dialog = useDialog()
   const newDesigns = useNewDesigns()
   const connected = useConnected()
+  const route = useRoute()
+  const data = useData()
+  const client = useClient()
+  const toast = useToast()
+  const mode = () => props.mode ?? "execution"
 
   function select(providerID: string, modelID: string) {
+    if (mode() === "plan") {
+      local.model.plan.set({ providerID, modelID }, { recent: true })
+      if (route.data.type === "session") {
+        const sessionID = route.data.sessionID
+        const session = data.session.get(sessionID)
+        const nextMeta = {
+          ...(session?.metadata ?? {}),
+          planModel: { providerID, id: modelID },
+        }
+        void client.api.session.update({ sessionID, metadata: nextMeta }).catch(() => undefined)
+        if (!isObjectivesExecutionPhase(session?.metadata)) {
+          local.model.set({ providerID, modelID }, { recent: true })
+          void client.api.session
+            .switchModel({ sessionID, model: { providerID, id: modelID } })
+            .catch(() => undefined)
+        }
+      }
+      toast.show({ message: `Plan model: ${providerID}/${modelID}`, variant: "info", duration: 2500 })
+      dialog.clear()
+      return
+    }
+
+    if (route.data.type === "session") {
+      const sessionID = route.data.sessionID
+      const session = data.session.get(sessionID)
+      const roles = readSessionRoleModels(session?.metadata)
+      const nextMeta = {
+        ...(session?.metadata ?? {}),
+        executionModel: { providerID, id: modelID },
+      }
+      void client.api.session.update({ sessionID, metadata: nextMeta }).catch(() => undefined)
+      const inExecution = isObjectivesExecutionPhase(session?.metadata)
+      const distinctPlan =
+        roles.planModel &&
+        (!roles.executionModel ||
+          roles.planModel.providerID !== roles.executionModel.providerID ||
+          roles.planModel.id !== roles.executionModel.id)
+      if (!inExecution && distinctPlan) {
+        toast.show({
+          message: `Execution model: ${providerID}/${modelID} (active on plan approval)`,
+          variant: "info",
+          duration: 3000,
+        })
+        dialog.clear()
+        return
+      }
+    }
+
     local.model.set({ providerID, modelID }, { recent: true })
     const list = local.model.variant.list()
     const cur = local.model.variant.current()
@@ -38,7 +97,9 @@ export function DialogModel(props: { integrationID?: string }) {
   function connect() {
     dialog.replace(() => (
       <DialogIntegration
-        onConnected={(integrationID) => dialog.replace(() => <DialogModel integrationID={integrationID} />)}
+        onConnected={(integrationID) =>
+          dialog.replace(() => <DialogModel integrationID={integrationID} mode={mode()} />)
+        }
       />
     ))
   }
@@ -46,7 +107,14 @@ export function DialogModel(props: { integrationID?: string }) {
   return (
     <Show
       when={newDesigns() && !connected() && !props.integrationID}
-      fallback={<DialogConnectedModels integrationID={props.integrationID} onSelect={select} onConnect={connect} />}
+      fallback={
+        <DialogConnectedModels
+          integrationID={props.integrationID}
+          mode={mode()}
+          onSelect={select}
+          onConnect={connect}
+        />
+      }
     >
       <DialogFreeModels onSelect={select} onConnect={connect} />
     </Show>
@@ -56,6 +124,7 @@ export function DialogModel(props: { integrationID?: string }) {
 function DialogConnectedModels(props: {
   // Lists only the models of this integration's providers, such as OpenCode's workspace and OpenCode Go.
   integrationID?: string
+  mode?: ModelDialogMode
   onSelect: (providerID: string, modelID: string) => void
   onConnect: () => void
 }) {
@@ -221,7 +290,11 @@ function DialogConnectedModels(props: {
     () =>
       (props.integrationID &&
         data.location.integration.list(location.ref)?.find((item) => item.id === props.integrationID)?.name) ||
-      "Select model",
+      (props.mode === "plan" ? "Select plan model" : "Select execution model"),
+  )
+
+  const currentHighlighted = createMemo(() =>
+    props.mode === "plan" ? local.model.plan.current() : (local.model.execution.current() ?? local.model.standard()),
   )
 
   return (
@@ -254,7 +327,7 @@ function DialogConnectedModels(props: {
       flat={true}
       skipFilter={true}
       title={title()}
-      current={local.model.standard()}
+      current={currentHighlighted()}
     />
   )
 }

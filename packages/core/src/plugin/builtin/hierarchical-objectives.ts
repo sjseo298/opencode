@@ -5463,8 +5463,15 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         const isRevocationText =
           /^(invalidar(\s+la)?\s+aprobaci[oó]n|desaprobar(\s+el)?\s+plan|revocar(\s+la)?\s+aprobaci[oó]n|unapprove|revoke\s+approval)\b/i.test(promptText)
 
+        const sess =
+          typeof (ctx.session as any)?.get === "function"
+            ? await (ctx.session as any).get({ sessionID }).catch(() => undefined)
+            : undefined
+
         if (isExplicitRevocationMetadata || isRevocationText) {
           revokePlanApproval(sessionID, promptText || "Aprobación invalidada por el usuario")
+          const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
+          if (sessionPlanModel) await applyExecutionModel(sessionID, sessionPlanModel)
           return
         }
 
@@ -5473,10 +5480,6 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         const isCasualApprovalText =
           /^(plan\s+aprobado|aprobado|aprobar|proceder|adelante|approved|proceed)\b/i.test(promptText)
 
-        const sess =
-          typeof (ctx.session as any)?.get === "function"
-            ? await (ctx.session as any).get({ sessionID }).catch(() => undefined)
-            : undefined
         const isExplicitRefinementMetadata = Boolean(
           event?.metadata?.planRefinement || sess?.metadata?.planRefinementRequested,
         )
@@ -5494,7 +5497,10 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           (isPresentedForApproval && isCasualApprovalText && !isExplicitRefinementMetadata && !isExplicitRefinementText)
         ) {
           po.approvedByUser = true
-          const approvalExecModel = parseExecutionModelRef(event?.metadata?.planExecutionModel)
+          const approvalExecModel =
+            parseExecutionModelRef(event?.metadata?.planExecutionModel) ??
+            parseExecutionModelRef(sess?.metadata?.executionModel) ??
+            po.executionModel
           if (approvalExecModel) po.executionModel = approvalExecModel
           authenticatedApprovalSessions.add(sessionID)
           pendingPlanApprovalSessions.delete(sessionID)
@@ -5528,6 +5534,8 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
             po.phase = { paused: false, since: Date.now(), reason: "Ajustes solicitados por el usuario" }
           }
           persistSessionObjectives(sessionID)
+          const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
+          if (sessionPlanModel) await applyExecutionModel(sessionID, sessionPlanModel)
         }
       })
     }

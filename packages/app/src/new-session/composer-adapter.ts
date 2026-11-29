@@ -8,6 +8,7 @@ import { createComposerControls, createComposerModelSelection } from "@/composer
 import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
+import { getPlanModelDefault, toSessionModelMetadata } from "@/providers/models/role-models"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { useTabs } from "@/shell/tabs/tabs"
@@ -194,22 +195,48 @@ export function createNewSessionComposerAdapter(props: {
 
             if (effect.type === "session.create") {
               if (ended.signal.aborted) return
+
+              const planModel = getPlanModelDefault() ?? selection.model
+
+              const sameModel =
+                planModel.providerID === selection.model.providerID && planModel.modelID === selection.model.modelID
+
+              const executionModel = toSessionModelMetadata({
+                providerID: selection.model.providerID,
+                id: selection.model.modelID,
+                variant: selection.variant,
+              })
+
               props.start.dispatch(
                 await data.session
                   .create({
                     id: effect.sessionID,
                     agent: selection.agent,
                     model: {
-                      id: selection.model.modelID,
-                      providerID: selection.model.providerID,
-                      variant: selection.variant,
+                      id: planModel.modelID,
+                      providerID: planModel.providerID,
+                      variant: sameModel ? selection.variant : undefined,
                     },
                     location: { directory: effect.directory },
                   })
                   .request.then(
-                    () => {
+                    async () => {
                       // The attempt ended first, so the prompt was never sent and the Session is still empty.
-                      if (ended.signal.aborted) void data.session.remove(effect.sessionID).catch(() => undefined)
+                      if (ended.signal.aborted) {
+                        void data.session.remove(effect.sessionID).catch(() => undefined)
+
+                        return { type: "session.created", attempt } as const
+                      }
+
+                      await serverSDK.api.session
+                        .update({
+                          sessionID: effect.sessionID,
+                          metadata: {
+                            planModel: { providerID: planModel.providerID, id: planModel.modelID },
+                            executionModel,
+                          },
+                        })
+                        .catch(() => undefined)
 
                       return { type: "session.created", attempt } as const
                     },

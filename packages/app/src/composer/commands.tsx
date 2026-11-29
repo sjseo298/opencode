@@ -1,6 +1,7 @@
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { createRoleModelSelection } from "@/providers/models/role-models"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
@@ -93,8 +94,24 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     })
   }
 
+  const executionModel = createRoleModelSelection({
+    role: "execution",
+    base: model,
+    sessionID: () => params.id,
+  })
+
+  const planModel = createRoleModelSelection({
+    role: "plan",
+    base: model,
+    sessionID: () => params.id,
+  })
+
   const chooseModel = () => {
-    void dialog.show(() => <DialogSelectModel model={model} />)
+    void dialog.show(() => <DialogSelectModel model={executionModel} title={language.t("command.model.choose")} />)
+  }
+
+  const choosePlanModel = () => {
+    void dialog.show(() => <DialogSelectModel model={planModel} title={language.t("command.model.plan")} />)
   }
 
   const chooseVariant = async () => {
@@ -135,9 +152,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       title: language.t("command.model.choose"),
       description: language.t("command.model.choose.description"),
       keybind: "mod+'",
-      slash: "model",
-      slashAliases: ["models"],
+      slash: "modelsExecution",
+      slashAliases: ["model"],
       onSelect: chooseModel,
+    }),
+    modelCommand({
+      id: "model.plan",
+      title: language.t("command.model.plan"),
+      description: language.t("command.model.plan.description"),
+      slash: "modelPlan",
+      onSelect: choosePlanModel,
     }),
     modelCommand({
       id: "model.variant.cycle",

@@ -57,7 +57,8 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
   { id: "prompt.btw", names: ["btw"], surfaces: ["tui", "web"] },
 
   // Shared composer, provider, model, and app commands
-  { id: "model.choose", names: ["model", "models"], surfaces: ["tui", "web"] },
+  { id: "model.choose", names: ["modelsExecution", "model"], surfaces: ["tui", "web"] },
+  { id: "model.plan", names: ["modelPlan"], surfaces: ["tui", "web"] },
   { id: "model.variant.choose", names: ["variants", "thinking", "effort"], surfaces: ["tui", "web"] },
   { id: "model.speed.cycle", names: ["speed"], surfaces: ["tui", "web"] },
   { id: "usage.view", names: ["usage"], surfaces: ["tui", "web"] },

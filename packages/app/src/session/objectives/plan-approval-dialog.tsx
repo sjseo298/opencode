@@ -5,6 +5,12 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
+import {
+  buildExecutionHandoffPrompt,
+  extractLatestCompactionSummary,
+  readSessionRoleModels,
+} from "@opencode/schema/objectives"
+import { toSessionModelMetadata } from "@/providers/models/role-models"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
@@ -79,24 +85,30 @@ export function DialogPlanApproval(props: {
       .map((model) => ({ providerID: model.providerID, id: model.id })),
   )
 
+  const sessionRoles = createMemo(() => readSessionRoleModels(sessionInfo()?.metadata))
+
   const currentModelRef = createMemo<PlanApprovalExecutionModel | undefined>(() => {
     const model = sessionInfo()?.model
 
     return model ? { providerID: model.providerID, id: model.id, variant: model.variant } : undefined
   })
 
-  const selectedModelRef = createMemo<PlanApprovalExecutionModel | undefined>(() => {
-    const current = currentModelRef()
+  const defaultExecutionRef = createMemo<PlanApprovalExecutionModel | undefined>(
+    () => sessionRoles().executionModel ?? currentModelRef(),
+  )
 
-    if (modelIndex() < 0) return current
+  const selectedModelRef = createMemo<PlanApprovalExecutionModel | undefined>(() => {
+    const fallback = defaultExecutionRef()
+
+    if (modelIndex() < 0) return fallback
 
     const pick = executorModels()[Math.min(modelIndex(), executorModels().length - 1)]
 
-    if (!pick) return current
+    if (!pick) return fallback
 
-    const sameBase = current && current.providerID === pick.providerID && current.id === pick.id
+    const sameBase = fallback && fallback.providerID === pick.providerID && fallback.id === pick.id
 
-    return sameBase ? { ...pick, variant: current?.variant } : pick
+    return sameBase ? { ...pick, variant: fallback?.variant } : pick
   })
 
   const modelChanged = createMemo(() => {
@@ -120,7 +132,7 @@ export function DialogPlanApproval(props: {
 
     const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
 
-    return modelIndex() < 0 ? `${base} (${language.t("dialog.planApproval.executionModel.current")})` : base
+    return modelChanged() ? base : `${base} (${language.t("dialog.planApproval.executionModel.current")})`
   })
 
   const cycleModel = (delta: number) => {
@@ -280,7 +292,38 @@ export function DialogPlanApproval(props: {
       timer: setTimeout(() => dispatch({ type: "action.timed-out", attempt: effect.attempt }), effect.timeoutMs),
     })
 
+    const compactBeforeHandoff = async (sessionID: string, signal: AbortSignal) => {
+      showToast({
+        title: "Compactando contexto antes de cambiar al modelo ejecutor…",
+        variant: "default",
+      })
+
+      try {
+        await serverSDK.api.session.compact({ sessionID, delivery: "steer" }, { signal })
+        await serverSDK.api.experimental.session.wait({ sessionID }, { signal })
+        await data.session.sync(sessionID).catch(() => undefined)
+
+        return extractLatestCompactionSummary(data.session.message.list(sessionID))
+      } catch (cause) {
+        showToast({
+          title: "No se pudo compactar antes del cambio de modelo",
+          description: cause instanceof Error ? cause.message : String(cause),
+          variant: "error",
+        })
+
+        return undefined
+      }
+    }
+
     if (effect.type === "same.run") {
+      const executionModelLabel = effect.model
+        ? `${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}`
+        : undefined
+
+      const compactionSummary = effect.model
+        ? await compactBeforeHandoff(effect.sessionID, controller.signal)
+        : undefined
+
       if (effect.model) {
         const switchInput = {
           sessionID: effect.sessionID,
@@ -290,12 +333,10 @@ export function DialogPlanApproval(props: {
         await serverSDK.api.session.switchModel(switchInput, { signal: controller.signal }).catch(() => {})
       }
 
-      const approvalMetadata: Readonly<Record<string, string | boolean>> = effect.model
+      const approvalMetadata: Readonly<Record<string, string | boolean>> = executionModelLabel
         ? {
             planApproval: true,
-            planExecutionModel: `${effect.model.providerID}/${effect.model.id}${
-              effect.model.variant ? `#${effect.model.variant}` : ""
-            }`,
+            planExecutionModel: executionModelLabel,
           }
         : { planApproval: true }
 
@@ -303,7 +344,11 @@ export function DialogPlanApproval(props: {
         .prompt(
           {
             sessionID: effect.sessionID,
-            text: "Plan aprobado explícitamente por el usuario. Procede con la ejecución de SO-1.",
+            text: buildExecutionHandoffPrompt({
+              mode: "same_session",
+              compactionSummary,
+              executionModelLabel,
+            }),
             metadata: approvalMetadata,
           },
           { signal: controller.signal },
@@ -393,6 +438,22 @@ export function DialogPlanApproval(props: {
         ? ({ ...(clonedRaw as object), executionModel: { ...effect.model } } as typeof clonedRaw)
         : clonedRaw
 
+      const planModel = sessionRoles().planModel
+
+      const freshMetadata: NonNullable<Parameters<typeof serverSDK.api.session.create>[0]>["metadata"] = {
+        objectives: clonedTree,
+        ...(planModel ? { planModel: toSessionModelMetadata(planModel) } : undefined),
+        ...(effect.model ? { executionModel: toSessionModelMetadata(effect.model) } : undefined),
+      }
+
+      const executionModelLabel = effect.model
+        ? `${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}`
+        : undefined
+
+      const compactionSummary = effect.model
+        ? await compactBeforeHandoff(effect.sessionID, controller.signal)
+        : undefined
+
       const created = await serverSDK.api.session.create(
         {
           title: currentPo?.title ? `[Ejecución] ${currentPo.title}` : "Sesión de Ejecución",
@@ -400,25 +461,19 @@ export function DialogPlanApproval(props: {
           location: { directory },
           agent: info?.agent,
           model: effect.model ?? info?.model,
-          metadata: {
-            objectives: clonedTree,
-          },
+          metadata: freshMetadata,
         },
         { signal: controller.signal },
       )
 
       const treeSummary = formatTreeSummary(currentPo)
 
-      const initialPrompt = [
-        "Plan de objetivos aprobado por el usuario.",
+      const initialPrompt = buildExecutionHandoffPrompt({
+        mode: "fresh_session",
+        compactionSummary,
         treeSummary,
-        effect.model
-          ? `Modelo ejecutor elegido por el usuario al aprobar: ${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}. No lo cambies salvo instrucción explícita.`
-          : "",
-        "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
-      ]
-        .filter(Boolean)
-        .join("\n\n")
+        executionModelLabel,
+      })
 
       await serverSDK.api.session.prompt(
         {

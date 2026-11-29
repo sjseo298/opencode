@@ -1,4 +1,5 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
+import { useParams } from "@solidjs/router"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
@@ -9,6 +10,7 @@ import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
 import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
+import { createRoleModelSelection } from "@/providers/models/role-models"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -32,17 +34,28 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const params = useParams()
+
+  const planSelection = createRoleModelSelection({
+    role: "plan",
+    base: props.model.model.selection,
+    sessionID: () => params.id,
+  })
+
+  const executionSelection = createRoleModelSelection({
+    role: "execution",
+    base: props.model.model.selection,
+    sessionID: () => params.id,
+  })
 
   const modelName = () => {
     const preview = props.model.model.preview
 
     if (preview) return preview.model
-    const selection = props.model.model.selection
-    // The speed shows beside the name, so the name is the model's own.
-    const model = selection.standard?.() ?? selection.current()
+    const model = executionSelection.standard?.() ?? executionSelection.current()
 
     if (model) return model.name
-    const key = selection.key()
+    const key = executionSelection.key()
 
     if (key) return language.t("dialog.model.unavailable", { model: key.modelID })
 
@@ -51,11 +64,27 @@ export function Composer(props: {
 
   const modelLabel = () => {
     const preview = props.model.model.preview
+    const current = executionSelection.standard?.() ?? executionSelection.current()
+
+    if (current) {
+      return { provider: current.provider.name, model: current.name }
+    }
+
     const label = preview ? preview.label : props.model.model.label
 
     if (label) return label
 
     return { provider: preview ? preview.provider : props.model.model.providerName, model: modelName() }
+  }
+
+  const planModelLabel = () => {
+    const current = planSelection.standard?.() ?? planSelection.current()
+
+    if (current) {
+      return { provider: current.provider.name, model: current.name }
+    }
+
+    return modelLabel()
   }
 
   return (
@@ -75,17 +104,32 @@ export function Composer(props: {
         suggestionBoundary={props.suggestionBoundary}
         footer={props.footer}
         modelControl={
-          <ComposerModelControl
-            loading={props.model.model.loading}
-            preview={!!props.model.model.preview}
-            paid={props.model.model.paid}
-            title={language.t("command.model.choose")}
-            keybind={command.keybindParts("model.choose")}
-            model={props.model.model.selection}
-            label={modelLabel()}
-            onClose={props.model.restoreFocus}
-            onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-          />
+          <div class="flex min-w-0 items-center gap-1">
+            <ComposerModelControl
+              loading={props.model.model.loading}
+              preview={!!props.model.model.preview}
+              paid={props.model.model.paid}
+              prefix={language.t("composer.model.planPrefix")}
+              title={language.t("command.model.plan")}
+              keybind={[]}
+              model={planSelection}
+              label={planModelLabel()}
+              onClose={props.model.restoreFocus}
+              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
+            />
+            <ComposerModelControl
+              loading={props.model.model.loading}
+              preview={!!props.model.model.preview}
+              paid={props.model.model.paid}
+              prefix={language.t("composer.model.execPrefix")}
+              title={language.t("command.model.choose")}
+              keybind={command.keybindParts("model.choose")}
+              model={executionSelection}
+              label={modelLabel()}
+              onClose={props.model.restoreFocus}
+              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
+            />
+          </div>
         }
       />
     </div>
@@ -96,6 +140,7 @@ function ComposerModelControl(props: {
   loading: boolean
   preview: boolean
   paid: boolean
+  prefix?: string
   title: string
   keybind: string[]
   model: ComposerModel["model"]["selection"]
@@ -112,7 +157,10 @@ function ComposerModelControl(props: {
     if (!props.paid) return props.onUnpaidClick()
     // A pointer open keeps focus in the composer, so the dialog returns it to the caret. A keyboard open
     // (a click with no pointer presses) returns focus to this trigger instead of moving it to the editor.
-    void dialog.show(() => <DialogSelectModel model={props.model} />, detail === 0 ? undefined : props.onClose)
+    void dialog.show(
+      () => <DialogSelectModel model={props.model} title={props.title} />,
+      detail === 0 ? undefined : props.onClose,
+    )
   }
 
   // A previewed chip is visible before the catalog loads, so a click on it opens the dialog once loading finishes,
@@ -163,6 +211,9 @@ function ComposerModelControl(props: {
   const content = () => (
     <>
       <span class="flex min-w-0 whitespace-nowrap leading-4">
+        <Show when={props.prefix}>
+          {(prefix) => <span class="mr-1 shrink-0 text-v2-text-text-faint">{prefix()}</span>}
+        </Show>
         <Show when={props.label.provider}>
           {(name) => (
             <>

@@ -203,6 +203,14 @@ El indicador de cuota en la barra inferior (junto al límite máximo de contexto
   - Solo consultan `AlibabaUsageRpc.sessionQuota` cuando la sesión está activa (`status === "running"`), usa un modelo Alibaba Token Plan y `footer_indicator` está habilitado; en caso contrario no consultan el gateway y muestran el estado inactivo (`quota no activo` / `quota inactive`).
   - Reutilizan el estado reactivo de `session.metadata.alibabaQuota` y refrescan cada `usage_poll_minutes` minutos, mostrando simultáneamente el consumo mensual global y el delta de la sesión actual (`quota 12.34% (+0.45%)`), con tooltip detallado en Web y ajustes sincronizados en `dialog-config.tsx` (TUI) y `settings/general/general.tsx` (Web).
 
+### 6.2 Selección dual de modelos Plan y Ejecución (`/modelPlan` y `/modelsExecution`)
+
+Para alinear el Protocolo de Objetivos entre TUI y Web/Desktop desde la pantalla inicial (Home / New Session) hasta la ejecución de cada sesión:
+
+- **Contrato compartido (`packages/schema/src/objectives.ts`, `packages/schema/src/surface-parity.ts`)**: `readSessionRoleModels`, `normalizeSessionModelRef`, `isObjectivesExecutionPhase`, `sameModelRef`, `extractLatestCompactionSummary` y `buildExecutionHandoffPrompt` gestionan los roles `session.metadata.planModel` / `session.metadata.executionModel` y el mensaje de traspaso compactado; ambos comandos (`/modelsExecution` y `/modelPlan`) están registrados en `SLASH_COMMAND_PARITY`.
+- **Cambio automático de fase y compactación previa (`packages/core/src/plugin/builtin/hierarchical-objectives.ts`, `dialog-plan-approval.tsx`, `plan-approval-dialog.tsx`)**: al aprobar un plan con un modelo ejecutor distinto al de planeación, se ejecuta primero `session.compact` (usando el `compaction.model` configurado) para resumir lo realizado, y luego se entrega el control al nuevo modelo ejecutor como mensaje de usuario (en la misma sesión ya compactada o inyectado en la nueva sesión fresca). Al refinar o revocar la aprobación, se mantiene/retorna el control al `planModel` sin compactar.
+- **Entrada en Home y barra inferior (`packages/tui/src/{app.tsx,context/local.tsx,component/dialog-model.tsx,component/prompt/metadata.tsx,component/prompt/index.tsx}`, `packages/app/src/{providers/models/role-models.ts,composer/composer.tsx,composer/commands.tsx,new-session/composer-adapter.ts}`)**: la barra inferior muestra ambos roles explícitamente (`Plan: <modelo> · Exec: <modelo>` en TUI; dos chips clicables en Web). Al crear una sesión nueva desde Home/New Session, arranca con `planModel` y persiste `{ planModel, executionModel }` en `session.metadata`; el modal de aprobación pre-selecciona `executionModel` y preserva ambos roles en handoffs a sesión fresca.
+
 ---
 
 ## 7. Build, checks y tests
