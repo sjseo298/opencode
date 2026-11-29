@@ -3622,6 +3622,57 @@ describe("hierarchical-objectives plugin", () => {
       expect(freshPo.secondaries[0].title).toBe("Backend API")
     })
 
+    test("Feature: plan approval carries an execution model independent from the planning model", async () => {
+      const { getRegisteredTool } = await setupPluginInstanceLocal()
+      const tool = getRegisteredTool()
+      const sid = uniqueSessionID("exec-model")
+      const freshSid = uniqueSessionID("exec-model-fresh")
+
+      await tool.execute(
+        {
+          action: "set_primary",
+          title: "Planned by one model, executed by another",
+          definitionOfDone: "Chosen execution model is recorded durably",
+          presentPlan: true,
+          secondaries: [
+            { title: "SO exec", rationale: "Runs on user-chosen model", delegation: { mode: "main", justification: "local execution" } },
+          ],
+        },
+        { sessionID: sid },
+      )
+
+      // same_session approval with an execution model persists it on the tree durably
+      const sameRes = await tool.execute(
+        { action: "approve_plan", approveMode: "same_session", executionModel: "anthropic/claude-sonnet-4-5#high" },
+        { sessionID: sid },
+      )
+      expect(sameRes.output.success).toBe(true)
+      expect(sameRes.output.message).toContain("Execution model set to 'anthropic/claude-sonnet-4-5#high'")
+      const po = getObjectives(sid)!
+      expect(po.executionModel).toEqual({ providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" })
+
+      // fresh handoff overrides with another model: payload + target tree + self-contained prompt
+      const handoffRes = await tool.execute(
+        { action: "handoff_plan", targetSessionID: freshSid, executionModel: "openai/gpt-5" },
+        { sessionID: sid },
+      )
+      expect(handoffRes.output.success).toBe(true)
+      expect(handoffRes.output.handoffPayload.executionModel).toEqual({ providerID: "openai", id: "gpt-5" })
+      expect(handoffRes.output.handoffPayload.tree.executionModel).toEqual({ providerID: "openai", id: "gpt-5" })
+      expect(handoffRes.output.handoffPayload.suggestedPrompt).toContain("Execution model (user-selected at approval")
+      expect(handoffRes.output.handoffPayload.suggestedPrompt).toContain("do NOT repeat that exploration")
+      expect(getObjectives(freshSid)!.executionModel).toEqual({ providerID: "openai", id: "gpt-5" })
+
+      // invalid model refs are ignored without breaking approval
+      const badRes = await tool.execute(
+        { action: "resume_plan", note: "User confirmed resume", executionModel: "not-a-valid-ref" },
+        { sessionID: sid },
+      )
+      expect(badRes.output.success).toBe(true)
+      expect(badRes.output.message).not.toContain("Execution model set to")
+      expect(getObjectives(sid)!.executionModel).toEqual({ providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" })
+    })
+
     test("Incremental plan construction: set_primary with plannedSecondaryCount does not freeze prematurely, permits draft secondaries and findings without draft: true, and freezes on present_plan", async () => {
       const { getRegisteredTool } = await setupPluginInstanceLocal()
       const tool = getRegisteredTool()

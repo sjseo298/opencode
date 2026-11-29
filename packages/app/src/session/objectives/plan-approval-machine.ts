@@ -9,6 +9,14 @@ export type PlanApprovalAction =
   | "revoke_approval"
   | "close"
 
+// Model chosen in the approval dialog to execute the plan; it may differ from the
+// model that authored it. Undefined means "keep the current session model".
+export type PlanApprovalExecutionModel = {
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string
+}
+
 export type PlanApprovalState =
   | {
       readonly status: "idle"
@@ -35,6 +43,7 @@ export type PlanApprovalEvent =
       readonly type: "action.selected"
       readonly action: PlanApprovalAction
       readonly sessionID: string
+      readonly model?: PlanApprovalExecutionModel
     }
   | {
       readonly type: "fresh.succeeded"
@@ -72,12 +81,14 @@ export type PlanApprovalEffect =
       readonly attempt: number
       readonly sessionID: string
       readonly timeoutMs: number
+      readonly model?: PlanApprovalExecutionModel
     }
   | {
       readonly type: "same.run"
       readonly attempt: number
       readonly sessionID: string
       readonly timeoutMs: number
+      readonly model?: PlanApprovalExecutionModel
     }
   | {
       readonly type: "revoke.run"
@@ -192,14 +203,18 @@ export function transitionPlanApproval(
     if (event.action === "fresh_session") {
       return {
         state: next,
-        effects: [{ type: "fresh.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS }],
+        effects: [
+          { type: "fresh.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: event.model },
+        ],
       }
     }
 
     if (event.action === "same_session") {
       return {
         state: next,
-        effects: [{ type: "same.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS }],
+        effects: [
+          { type: "same.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: event.model },
+        ],
       }
     }
 

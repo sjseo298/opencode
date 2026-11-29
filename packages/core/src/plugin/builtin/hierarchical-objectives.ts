@@ -130,12 +130,63 @@ export interface ContextMetrics {
   findingsCount: number
 }
 
+export interface ExecutionModelRef {
+  providerID: string
+  id: string
+  variant?: string
+}
+
 export interface PlanHandoffPayload {
   version: number
   originSessionID: string
   transferredAt: number
   tree: PrimaryObjective
   suggestedPrompt: string
+  executionModel?: ExecutionModelRef
+}
+
+// Parses 'provider/id#variant' strings (subagentModel precedent) or structured refs
+// into an ExecutionModelRef; returns undefined for invalid input.
+export function parseExecutionModelRef(input: unknown): ExecutionModelRef | undefined {
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    const raw = input as Record<string, unknown>
+    const providerID = typeof raw.providerID === "string" ? raw.providerID.trim() : ""
+    const id = typeof raw.id === "string" ? raw.id.trim() : ""
+    const variant = typeof raw.variant === "string" ? raw.variant.trim() : undefined
+    if (!providerID.includes("/") && providerID && id) return { providerID, id, ...(variant ? { variant } : {}) }
+    return undefined
+  }
+  if (typeof input !== "string") return undefined
+  const text = input.trim()
+  const providerEnd = text.indexOf("/")
+  if (providerEnd <= 0) return undefined
+  const providerID = text.slice(0, providerEnd)
+  const variantStart = text.indexOf("#", providerEnd + 1)
+  const id = text.slice(providerEnd + 1, variantStart === -1 ? undefined : variantStart)
+  const variant = variantStart === -1 ? undefined : text.slice(variantStart + 1)
+  if (!id || !providerID || providerID.includes("#") || (variant !== undefined && (!variant || variant.includes("#"))))
+    return undefined
+  return { providerID, id, ...(variant ? { variant } : {}) }
+}
+
+export function formatExecutionModelRef(model: ExecutionModelRef): string {
+  return model.providerID + "/" + model.id + (model.variant ? "#" + model.variant : "")
+}
+
+// Applies the chosen execution model to a session via the plugin session API
+// (idempotent: core treats an unchanged model as a no-op). Returns an error note on failure.
+export async function applyExecutionModel(sessionID: string, model: ExecutionModelRef): Promise<string | undefined> {
+  const session = activePluginContext?.session
+  if (!sessionID || sessionID === "default-session" || typeof session?.switchModel !== "function") return undefined
+  try {
+    await session.switchModel({
+      sessionID,
+      model: { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) },
+    })
+    return undefined
+  } catch (error) {
+    return "Could not switch session model to '" + formatExecutionModelRef(model) + "': " + String(error)
+  }
 }
 
 export interface PrimaryObjective {
@@ -154,6 +205,7 @@ export interface PrimaryObjective {
   config?: Partial<ObjectivesProtocolConfig> // Per-session protocol configuration overrides
   plannedSecondaryCount?: number // Declared expected count of secondaries for validation before presenting
   approvedByUser?: boolean // Internal unforgeable guard: tracks whether user approved the plan
+  executionModel?: ExecutionModelRef // Model chosen at plan approval to EXECUTE the plan; may differ from the planning model and survives fresh-session handoff
   planPresentedAt?: number // Timestamp when plan was presented to the user
   contextMetrics?: ContextMetrics // Diagnostic metrics computed upon presenting plan
   originSessionID?: string // Traceability link if this session was spawned from another
@@ -552,7 +604,7 @@ export const PROTOCOLO_OBJETIVOS_INSTRUCTIONS = [
   "13. Options & Closure: in multi-candidate investigations every candidate is an Option (`action: 'add_option'` / `action: 'update_option'`) whose Result column ALWAYS reflects the currently known state. At most one Option may be SUCCESSFUL (proof required); registering SUCCESSFUL auto-cancels the siblings in one operation. DISCARDED requires a reason. The Primary Objective CANNOT be completed while any option remains in 'PENDING' or 'EXPLORING' status — all options must reach a definitive conclusion (SUCCESSFUL, DISCARDED, or CANCELLED) before complete_primary.",
   "14. Definition of Done: decompose it into verifiable criteria (array of objects in 'dodCriteria' with separate fields { id, statement, verifiableBy, satisfiedBy, proofRef }, managed with action: 'update_dod' or 'proof_dod'). Criteria listing resolved secondary objectives in 'satisfiedBy' automatically inherit proofRef upon SO resolution. The Primary Objective cannot be resolved while any criterion lacks proofRef. The exact property name for proof is strictly 'proofRef'. Direct criterion proof assignment is supported via action 'proof_dod' (id + proofRef) or passing 'dodProofs: { D1: ... }' directly in 'complete_primary'. When a finding invalidates a criterion, edit the criterion with action: 'update_dod' at the moment of discovery — never reinterpret silently at the end.",
   "15. Compliance audit: the tool runs a mechanical audit on every resolved/blocked/discarded transition and on complete_primary (typed proof present, no unvalidated root-cause phrasing such as 'should pass' / 'logically' / 'the root cause is' without adjacent execution evidence, EXPLORING options have a live Result, findings are complete). A failed audit REJECTS the transition with the violation list — fix the violations and retry. Run `action: 'audit'` on demand to inspect the current violations.",
-  "16. Plan pause & checkpoints: before multi-step work present the plan with `action: 'present_plan'` (or `presentPlan: true` on `set_primary`) — the tree FREEZES until the user explicitly confirms, then resume with `action: 'resume_plan'` carrying the user's instruction. After each significant phase call `action: 'checkpoint'`: the report is derived ONLY from the objective tree (no parallel mental model), and the tree pauses until the user's next instruction.",
+  "16. Plan pause & checkpoints: before multi-step work present the plan with `action: 'present_plan'` (or `presentPlan: true` on `set_primary`) — the tree FREEZES until the user explicitly confirms, then resume with `action: 'resume_plan'` carrying the user's instruction; if the user selected a different execution model in the approval dialog, pass `executionModel: 'provider/id#variant'` to resume_plan/approve_plan (or handoff_plan) so it is persisted on the tree and applied to the session via switchModel. After each significant phase call `action: 'checkpoint'`: the report is derived ONLY from the objective tree (no parallel mental model), and the tree pauses until the user's next instruction.",
   "17. Blocker fingerprints & anti-loop: when a finding resolves a blocker, register its fingerprint with `action: 'add_fingerprint'` so future sessions answer 'did we solve this before?' in a lookup instead of re-analysis. The tool tracks repeated read actions per SO and warns on duplicates; opening an SO whose title matches a resolved/discarded fingerprint requires an explicit `justification`.",
   "18. Cross-session persistence: the whole tree (objectives, findings, options, fingerprints, DoD criteria) is auto-persisted and auto-hydrated; `action: 'export_tree'` returns the serialized document plus the auto-rendered EXPLORATION-style projection, and `action: 'import_tree'` hydrates a session from a topic key or a serialized document. The EXPLORATION document is ALWAYS an auto-rendered projection of the live tree — never a hand-maintained mirror with its own vocabulary. Only offer or export an exploration document for complex architectural, diagnostic, or deep engineering investigations; never ask or offer export for routine Q&A, ephemeral listings, or simple support queries.",
   "19. Iterative Objective Synchronization (mechanically enforced): Work strictly one Secondary Objective at a time. Transition it to `exploring` before beginning implementation, and only resolve it after validation with concrete proof. A `pending -> resolved` jump (anti-batch resolution) and a second simultaneous `exploring` SO (single active target invariant) are mechanically rejected by the tool. These gates govern the objective lifecycle without intrusive edit limits and without modifying `event.system`, preserving llama.cpp prefix-cache stability across turns.",
@@ -2216,12 +2268,17 @@ export function presentPlan(
   return { success: true, po, contextMetrics }
 }
 
-export function resumePlan(sessionID: string, note?: string): { success: boolean; error?: string; po?: PrimaryObjective } {
+export function resumePlan(
+  sessionID: string,
+  note?: string,
+  executionModel?: ExecutionModelRef,
+): { success: boolean; error?: string; po?: PrimaryObjective } {
   const po = sessionObjectives.get(sessionID)
   if (!po) {
     return { success: false, error: `No active objective tree found for session ${sessionID}.` }
   }
   const now = Date.now()
+  if (executionModel) po.executionModel = executionModel
   po.approvedByUser = true
   authenticatedApprovalSessions.add(sessionID)
   pendingPlanApprovalSessions.delete(sessionID)
@@ -2234,8 +2291,12 @@ export function resumePlan(sessionID: string, note?: string): { success: boolean
   return { success: true, po }
 }
 
-export function approvePlan(sessionID: string, note?: string): { success: boolean; error?: string; po?: PrimaryObjective } {
-  return resumePlan(sessionID, note)
+export function approvePlan(
+  sessionID: string,
+  note?: string,
+  executionModel?: ExecutionModelRef,
+): { success: boolean; error?: string; po?: PrimaryObjective } {
+  return resumePlan(sessionID, note, executionModel)
 }
 
 export function revokePlanApproval(
@@ -2260,6 +2321,7 @@ export function revokePlanApproval(
 export function createPlanHandoff(
   sessionID: string,
   targetSessionID?: string,
+  executionModel?: ExecutionModelRef,
 ): { success: boolean; error?: string; payload?: PlanHandoffPayload; targetSessionID?: string; po?: PrimaryObjective } {
   const po = sessionObjectives.get(sessionID)
   if (!po) {
@@ -2267,6 +2329,7 @@ export function createPlanHandoff(
   }
   const now = Date.now()
   const clonedTree: PrimaryObjective = JSON.parse(JSON.stringify(po))
+  if (executionModel) clonedTree.executionModel = executionModel
   clonedTree.status = "exploring"
   clonedTree.approvedByUser = true
   clonedTree.phase = { paused: false, since: now, checkpointAt: clonedTree.phase?.checkpointAt, reason: "Transferred to fresh session" }
@@ -2280,6 +2343,10 @@ export function createPlanHandoff(
     `Definition of Done: ${clonedTree.definitionOfDone}\n` +
     `Imported: ${clonedTree.secondaries.length} Secondary Objective(s), ${(clonedTree.findings ?? []).length} Finding(s).\n` +
     `Context headroom: 100% clean (0 prior conversational chat tokens).\n` +
+    (clonedTree.executionModel
+      ? `Execution model (user-selected at approval, may differ from the planning model): ${formatExecutionModelRef(clonedTree.executionModel)}. Apply it before running SO-1 via session model switch.\n`
+      : "") +
+    `The imported findings (F-NNN) carry the exploration-stage discoveries (files, commands, evidence): treat them as established facts and do NOT repeat that exploration.\n` +
     `Instruction: Begin execution of the first pending secondary objective (SO-1) immediately.\n` +
     `</plan-handoff>`
 
@@ -2289,6 +2356,7 @@ export function createPlanHandoff(
     transferredAt: now,
     tree: clonedTree,
     suggestedPrompt,
+    executionModel: clonedTree.executionModel,
   }
 
   if (targetSessionID?.trim()) {
@@ -2620,6 +2688,7 @@ export function renderObjectiveTree(po: PrimaryObjective, opts?: RenderObjective
       `  1. **[Fresh Session]** Approve plan and launch in a fresh execution session with clean context and all objectives/findings preserved.`,
       `  2. **[Same Session]** Approve plan and continue execution in the current session.`,
       `  3. **[Refine Plan]** Request adjustments (the agent will update the plan draft without executing code).`,
+      `  Note: the approval modal includes an execution-model selector; the plan may run on a different model than the one that authored it.`,
     )
   }
 
@@ -3715,6 +3784,14 @@ export const ObjectiveInputSchema = Schema.Struct({
       }),
     ),
   ),
+  executionModel: Schema.optional(
+    Schema.NullOr(Schema.String).pipe(
+      Schema.annotate({
+        description:
+          "Model reference 'provider/id#variant' chosen to EXECUTE the approved plan (approve_plan / resume_plan / handoff_plan). It may differ from the model that authored the plan: it is persisted as po.executionModel, applied via switchModel on same-session approval, and carried into fresh sessions through the handoff payload.",
+      }),
+    ),
+  ),
   config: Schema.optional(
     Schema.NullOr(Schema.Unknown).pipe(
       Schema.annotate({
@@ -4186,12 +4263,12 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
         {
           mode: "fresh_session",
           label: "Approve & launch in Fresh Session (Recommended to maximize token headroom)",
-          description: "Spawns a clean session with 100% token headroom, transferring all objectives and findings.",
+          description: "Spawns a clean session with 100% token headroom, transferring all objectives and findings; the modal's execution-model selector lets the user run the plan on a different model than the planner.",
         },
         {
           mode: "same_session",
           label: "Approve & continue in Current Session",
-          description: "Unfreezes execution in the current session thread.",
+          description: "Unfreezes execution in the current session thread; the execution model can be changed in the approval dialog.",
         },
         {
           mode: "refine_plan",
@@ -5051,12 +5128,12 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       {
         mode: "fresh_session",
         label: "Approve & launch in Fresh Session (Recommended to maximize token headroom)",
-        description: "Spawns a clean session with 100% token headroom, transferring all objectives and findings.",
+        description: "Spawns a clean session with 100% token headroom, transferring all objectives and findings; the modal's execution-model selector lets the user run the plan on a different model than the planner.",
       },
       {
         mode: "same_session",
         label: "Approve & continue in Current Session",
-        description: "Unfreezes execution in the current session thread.",
+        description: "Unfreezes execution in the current session thread; the execution model can be changed in the approval dialog.",
       },
       {
         mode: "refine_plan",
@@ -5109,17 +5186,26 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       }
     }
 
-    const resumed = resumePlan(sessionID, input.note)
+    const resumedExecModel = parseExecutionModelRef(input.executionModel)
+    const resumed = resumePlan(sessionID, input.note, resumedExecModel)
     if (!resumed.success) {
       return { output: { success: false, message: resumed.error || "Failed to resume plan.", tree: "" }, content: resumed.error || "Failed to resume plan." }
     }
+    const switchError = resumedExecModel ? await applyExecutionModel(sessionID, resumedExecModel) : undefined
     const tree = treeOf(sessionID)
-    const message = `Plan resumed${input.note ? ` — user instruction: ${input.note}` : ""}. Continue execution.`
+    const resumeSuffix =
+      resumedExecModel === undefined
+        ? ""
+        : switchError
+          ? ` ${switchError}`
+          : ` Execution model set to '${formatExecutionModelRef(resumedExecModel)}' (planning and execution models are independent).`
+    const message = `Plan resumed${input.note ? ` — user instruction: ${input.note}` : ""}. Continue execution.` + resumeSuffix
     return { output: { success: true, message, tree }, content: tree }
   }
 
   if (rawAction === "approve_plan") {
     const mode = input.approveMode || (input.targetSessionID ? "fresh_session" : "same_session")
+    const approvedExecModel = parseExecutionModelRef(input.executionModel)
     if (mode === "refine_plan") {
       const tree = treeOf(sessionID)
       const message = "Plan retained in draft mode for refinement. Update objectives using draft: true."
@@ -5127,10 +5213,12 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     }
 
     if (mode === "fresh_session") {
-      const handoff = createPlanHandoff(sessionID, input.targetSessionID)
+      const handoff = createPlanHandoff(sessionID, input.targetSessionID, approvedExecModel)
       if (!handoff.success) {
         return { output: { success: false, message: handoff.error || "Failed to create plan handoff.", tree: "" }, content: handoff.error || "Failed to create plan handoff." }
       }
+      if (approvedExecModel && input.targetSessionID?.trim())
+        await applyExecutionModel(input.targetSessionID.trim(), approvedExecModel)
       const tree = treeOf(sessionID)
       const message = input.targetSessionID
         ? `Plan approved and transferred to fresh session '${input.targetSessionID}'. Context is clean (100% headroom). Begin execution of SO-1 in the new session.`
@@ -5149,20 +5237,30 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     }
 
     // Default: same_session
-    const resumed = resumePlan(sessionID, input.note ?? "Approved by user in current session")
+    const resumed = resumePlan(sessionID, input.note ?? "Approved by user in current session", approvedExecModel)
     if (!resumed.success) {
       return { output: { success: false, message: resumed.error || "Failed to approve plan.", tree: "" }, content: resumed.error || "Failed to approve plan." }
     }
+    const approveSwitchError = approvedExecModel ? await applyExecutionModel(sessionID, approvedExecModel) : undefined
     const tree = treeOf(sessionID)
-    const message = "Plan approved. Tree unfrozen in current session. Continue execution."
+    const message =
+      "Plan approved. Tree unfrozen in current session. Continue execution." +
+      (approvedExecModel
+        ? approveSwitchError
+          ? " " + approveSwitchError
+          : ` Execution model set to '${formatExecutionModelRef(approvedExecModel)}' (planning and execution models are independent).`
+        : "")
     return { output: { success: true, message, tree, mode: "same_session" }, content: tree }
   }
 
   if (rawAction === "handoff_plan") {
-    const handoff = createPlanHandoff(sessionID, input.targetSessionID)
+    const handoffExecModel = parseExecutionModelRef(input.executionModel)
+    const handoff = createPlanHandoff(sessionID, input.targetSessionID, handoffExecModel)
     if (!handoff.success) {
       return { output: { success: false, message: handoff.error || "Failed to create plan handoff.", tree: "" }, content: handoff.error || "Failed to create plan handoff." }
     }
+    if (handoffExecModel && input.targetSessionID?.trim())
+      await applyExecutionModel(input.targetSessionID.trim(), handoffExecModel)
     const tree = treeOf(sessionID)
     const message = input.targetSessionID
       ? `Plan handed off into fresh session '${input.targetSessionID}' with 100% clean context. Execution ready.`
@@ -5396,6 +5494,8 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           (isPresentedForApproval && isCasualApprovalText && !isExplicitRefinementMetadata && !isExplicitRefinementText)
         ) {
           po.approvedByUser = true
+          const approvalExecModel = parseExecutionModelRef(event?.metadata?.planExecutionModel)
+          if (approvalExecModel) po.executionModel = approvalExecModel
           authenticatedApprovalSessions.add(sessionID)
           pendingPlanApprovalSessions.delete(sessionID)
           if (po.status === "presented_awaiting_confirmation" || po.status === "investigating") {
@@ -5405,7 +5505,10 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
               po.phase.reason = "Aprobado por el usuario"
             }
             persistSessionObjectives(sessionID)
+          } else if (approvalExecModel) {
+            persistSessionObjectives(sessionID)
           }
+          if (approvalExecModel) await applyExecutionModel(sessionID, approvalExecModel)
         } else if (
           isExplicitRefinementMetadata ||
           (isExplicitRefinementText && po.status === "presented_awaiting_confirmation")

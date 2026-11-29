@@ -68,6 +68,44 @@ describe("plan-approval-machine", () => {
     expect(failed.effects).toEqual([{ type: "toast.error", message: "network error" }])
   })
 
+  test("carries the user-selected execution model into same.run and fresh.run effects", () => {
+    const initial = createPlanApprovalState()
+    const model = { providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" }
+
+    const same = transitionPlanApproval(initial, {
+      type: "action.selected",
+      action: "same_session",
+      sessionID: "ses_1",
+      model,
+    })
+
+    expect(same.effects).toEqual([
+      { type: "same.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model },
+    ])
+
+    const fresh = transitionPlanApproval(createPlanApprovalState(), {
+      type: "action.selected",
+      action: "fresh_session",
+      sessionID: "ses_1",
+      model: { providerID: "openai", id: "gpt-5" },
+    })
+
+    expect(fresh.effects).toEqual([
+      { type: "fresh.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: { providerID: "openai", id: "gpt-5" } },
+    ])
+
+    // No selection means the current session model is kept: effects carry no model.
+    const plain = transitionPlanApproval(createPlanApprovalState(), {
+      type: "action.selected",
+      action: "same_session",
+      sessionID: "ses_1",
+    })
+
+    expect(plain.effects).toEqual([
+      { type: "same.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS },
+    ])
+  })
+
   test("close action closes dialog without setting refine flag", () => {
     const initial = createPlanApprovalState()
 

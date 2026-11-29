@@ -1687,6 +1687,11 @@ export const dict = {
   "dialog.planApproval.toast.refining": "Refinement mode enabled. Describe your adjustments to the plan.",
   "dialog.planApproval.toast.noPlan": "No active objective plan in this session.",
   "dialog.planApproval.defaultModel": "current model",
+  "dialog.planApproval.executionModel.label": "Execution model",
+  "dialog.planApproval.executionModel.current": "current",
+  "dialog.planApproval.executionModel.previous": "Previous execution model",
+  "dialog.planApproval.executionModel.next": "Next execution model",
+  "dialog.planApproval.executionModel.hint": "The model that planned the work is not required to execute it.",
 
   "command.alibaba.usage": "Alibaba Token Plan usage",
   "command.alibaba.usage.description": "Inspect Alibaba Token Plan monthly quota, estimated daily/weekly pace, and cutoff date",

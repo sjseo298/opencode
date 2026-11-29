@@ -1,7 +1,9 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useTerminalDimensions } from "@opentui/solid"
+import type { ModelInfo } from "@opencode/client"
 import { useData } from "../../context/data"
+import { useLocation } from "../../context/location"
 import { useRoute } from "../../context/route"
 import { useClient } from "../../context/client"
 import { useTheme } from "../../context/theme"
@@ -14,12 +16,15 @@ import { errorMessage } from "../../util/error"
 
 export type PlanApprovalAction = "fresh_session" | "same_session" | "refine_plan" | "revoke_approval" | "close"
 
+type ExecutionModelChoice = { providerID: string; id: string; variant?: string }
+
 export function DialogPlanApproval(props: {
   sessionID: string
   po?: any
   onRefine?: () => void
 }) {
   const data = useData()
+  const location = useLocation()
   const dialog = useDialog()
   const client = useClient()
   const route = useRoute()
@@ -54,11 +59,49 @@ export function DialogPlanApproval(props: {
 
   const contextMetrics = createMemo(() => po()?.contextMetrics)
 
-  const modelLabel = createMemo(() => {
+  // Execution model selector: the model that authored the plan is not forced to execute it.
+  // -1 means "keep the current session model"; left/right cycles through available chat models.
+  const [modelIndex, setModelIndex] = createSignal(-1)
+  const executorModels = createMemo(() =>
+    (data.location.model.list(location.ref) ?? [])
+      .filter((model: ModelInfo) => model.status !== "deprecated")
+      .map((model: ModelInfo) => ({ providerID: model.providerID, id: model.id })),
+  )
+  const currentModelRef = createMemo<ExecutionModelChoice | undefined>(() => {
     const session = data.session.get(props.sessionID)
-    if (!session?.model) return "modelo actual"
-    return `${session.model.providerID}/${session.model.id}${session.model.variant ? `#${session.model.variant}` : ""}`
+    return session?.model
+      ? { providerID: session.model.providerID, id: session.model.id, variant: session.model.variant }
+      : undefined
   })
+  const selectedModelRef = createMemo<ExecutionModelChoice | undefined>(() => {
+    const current = currentModelRef()
+    if (modelIndex() < 0) return current
+    const pick = executorModels()[Math.min(modelIndex(), executorModels().length - 1)]
+    if (!pick) return current
+    const sameBase = current && current.providerID === pick.providerID && current.id === pick.id
+    return sameBase ? { ...pick, variant: current?.variant } : pick
+  })
+  const modelChanged = createMemo(() => {
+    const selected = selectedModelRef()
+    const current = currentModelRef()
+    if (!selected || !current) return false
+    return (
+      selected.providerID !== current.providerID ||
+      selected.id !== current.id ||
+      (selected.variant ?? undefined) !== (current.variant ?? undefined)
+    )
+  })
+  const executorLabel = createMemo(() => {
+    const selected = selectedModelRef()
+    if (!selected) return "modelo actual"
+    const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+    return modelIndex() < 0 ? `${base} (actual)` : `${base} (ejecutor)`
+  })
+  const cycleModel = (delta: number) => {
+    const size = executorModels().length + 1
+    if (size <= 1) return
+    setModelIndex(((modelIndex() + 1 + delta + size) % size) - 1)
+  }
 
   const planHeight = createMemo(() => {
     const totalHeight = dimensions()?.height ?? 35
@@ -100,7 +143,7 @@ export function DialogPlanApproval(props: {
         title: isRecommended
           ? "🚀 Aprobar e Iniciar en Sesión Fresca (Recomendada)"
           : "🚀 Aprobar e Iniciar en Sesión Fresca",
-        description: `Inicia una sesión limpia 100% independiente (mismo directorio, sin parent, modelo: ${modelLabel()}) con 100% de tokens libres.`,
+        description: `Inicia una sesión limpia 100% independiente (mismo directorio, sin parent, modelo: ${executorLabel()}) con 100% de tokens libres.`,
       },
       {
         action: "same_session",
@@ -172,16 +215,34 @@ export function DialogPlanApproval(props: {
 
     if (choice === "same_session") {
       dialog.clear()
+      const selected = selectedModelRef()
+      if (selected && modelChanged()) {
+        await client.api.session
+          .switchModel({ sessionID: props.sessionID, model: { providerID: selected.providerID, id: selected.id, ...(selected.variant ? { variant: selected.variant } : {}) } as Parameters<typeof client.api.session.switchModel>[0]["model"] })
+          .catch((err) => {
+            toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
+          })
+      }
+      const executionModelRef =
+        selected && modelChanged()
+          ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+          : undefined
       await client.api.session
         .prompt({
           sessionID: props.sessionID,
           text: "Plan aprobado explícitamente por el usuario. Procede con la ejecución de SO-1.",
-          metadata: { planApproval: true },
+          metadata: { planApproval: true, ...(executionModelRef ? { planExecutionModel: executionModelRef } : {}) },
         })
         .catch((err) => {
           toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
         })
-      toast.show({ message: "Plan aprobado. Ejecutando en la sesión actual.", variant: "success", duration: 4000 })
+      toast.show({
+        message: executionModelRef
+          ? `Plan aprobado. Ejecutando en esta sesión con ${executionModelRef}.`
+          : "Plan aprobado. Ejecutando en la sesión actual.",
+        variant: "success",
+        duration: 4000,
+      })
       return
     }
 
@@ -189,10 +250,18 @@ export function DialogPlanApproval(props: {
       try {
         const session = data.session.get(props.sessionID)
         const location = session?.location ?? data.location.default()
+        const selected = selectedModelRef() ?? session?.model
         const clonedTree = currentPo ? JSON.parse(JSON.stringify(currentPo)) : {}
         clonedTree.status = "exploring"
         clonedTree.approvedByUser = true
         clonedTree.originSessionID = props.sessionID
+        if (selected) {
+          clonedTree.executionModel = {
+            providerID: selected.providerID,
+            id: selected.id,
+            ...(selected.variant ? { variant: selected.variant } : {}),
+          }
+        }
         if (clonedTree.phase) {
           clonedTree.phase.paused = false
           clonedTree.phase.reason = "Transferred to fresh session"
@@ -204,7 +273,7 @@ export function DialogPlanApproval(props: {
           parentID: undefined, // Standalone top-level session (no parent hierarchy)
           location: { directory: location.directory }, // Same working directory/environment
           agent: session?.agent,
-          model: session?.model,
+          model: selected as unknown as NonNullable<NonNullable<Parameters<typeof client.api.session.create>[0]>["model"]>,
           metadata: {
             objectives: clonedTree, // Tree migrated immediately in database and event stream!
           },
@@ -214,6 +283,9 @@ export function DialogPlanApproval(props: {
         const initialPrompt = [
           "Plan de objetivos aprobado por el usuario.",
           treeSummary,
+          selected
+            ? `Modelo ejecutor elegido por el usuario al aprobar: ${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}. No lo cambies salvo instrucción explícita.`
+            : "",
           "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
         ]
           .filter(Boolean)
@@ -282,6 +354,18 @@ export function DialogPlanApproval(props: {
         run: () => {
           setStore("activeIndex", Math.min(options().length - 1, store.activeIndex + 1))
         },
+      },
+      {
+        bind: "left",
+        title: "Previous executor model",
+        group: "Dialog",
+        run: () => cycleModel(-1),
+      },
+      {
+        bind: "right",
+        title: "Next executor model",
+        group: "Dialog",
+        run: () => cycleModel(1),
       },
       {
         bind: "1",
@@ -431,6 +515,17 @@ export function DialogPlanApproval(props: {
           <text fg={theme.text.muted}>
             <b>Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):</b>
           </text>
+          <Show when={!isAlreadyApproved() && executorModels().length > 0}>
+            <box flexDirection="column" gap={0} paddingLeft={1}>
+              <text fg={theme.text.muted}>
+                <b>🧠 Modelo ejecutor del plan (←/→ para cambiar):</b>{" "}
+                <span style={{ fg: modelChanged() ? theme.text.feedback.warning.base : theme.text.base }}>
+                  {executorLabel()}
+                </span>
+                <span style={{ fg: theme.text.muted }}> — quien planifica no está obligado a ejecutar</span>
+              </text>
+            </box>
+          </Show>
           <For each={options()}>
             {(opt, index) => {
               const isSelected = () => store.activeIndex === index()

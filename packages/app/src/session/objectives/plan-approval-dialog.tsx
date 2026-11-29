@@ -26,6 +26,7 @@ import {
   type PlanApprovalAction,
   type PlanApprovalEffect,
   type PlanApprovalEvent,
+  type PlanApprovalExecutionModel,
 } from "./plan-approval-machine"
 
 export type PlanApprovalOption = {
@@ -68,13 +69,67 @@ export function DialogPlanApproval(props: {
     Boolean(po()?.approvedByUser && po()?.status !== "presented_awaiting_confirmation"),
   )
 
-  const modelLabel = createMemo(() => {
+  // Execution-model selector: the model that authored the plan is not forced to execute it.
+  // -1 keeps the current session model; arrows cycle through the available chat models.
+  const [modelIndex, setModelIndex] = createSignal(-1)
+
+  const executorModels = createMemo(() =>
+    (data.location.model.list(location().ref) ?? [])
+      .filter((model) => model.status !== "deprecated")
+      .map((model) => ({ providerID: model.providerID, id: model.id })),
+  )
+
+  const currentModelRef = createMemo<PlanApprovalExecutionModel | undefined>(() => {
     const model = sessionInfo()?.model
 
-    if (!model) return language.t("dialog.planApproval.defaultModel")
-
-    return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+    return model ? { providerID: model.providerID, id: model.id, variant: model.variant } : undefined
   })
+
+  const selectedModelRef = createMemo<PlanApprovalExecutionModel | undefined>(() => {
+    const current = currentModelRef()
+
+    if (modelIndex() < 0) return current
+
+    const pick = executorModels()[Math.min(modelIndex(), executorModels().length - 1)]
+
+    if (!pick) return current
+
+    const sameBase = current && current.providerID === pick.providerID && current.id === pick.id
+
+    return sameBase ? { ...pick, variant: current?.variant } : pick
+  })
+
+  const modelChanged = createMemo(() => {
+    const selected = selectedModelRef()
+
+    const current = currentModelRef()
+
+    if (!selected || !current) return false
+
+    return (
+      selected.providerID !== current.providerID ||
+      selected.id !== current.id ||
+      (selected.variant ?? undefined) !== (current.variant ?? undefined)
+    )
+  })
+
+  const executorLabel = createMemo(() => {
+    const selected = selectedModelRef()
+
+    if (!selected) return language.t("dialog.planApproval.defaultModel")
+
+    const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+
+    return modelIndex() < 0 ? `${base} (${language.t("dialog.planApproval.executionModel.current")})` : base
+  })
+
+  const cycleModel = (delta: number) => {
+    const size = executorModels().length + 1
+
+    if (size <= 1) return
+
+    setModelIndex(((modelIndex() + 1 + delta + size) % size) - 1)
+  }
 
   const options = createMemo<readonly PlanApprovalOption[]>(() => {
     if (isAlreadyApproved()) {
@@ -110,7 +165,7 @@ export function DialogPlanApproval(props: {
           ? language.t("dialog.planApproval.option.freshSession.recommended")
           : language.t("dialog.planApproval.option.freshSession.title"),
         description: language.t("dialog.planApproval.option.freshSession.description", {
-          model: modelLabel(),
+          model: executorLabel(),
         }),
       },
       {
@@ -226,12 +281,30 @@ export function DialogPlanApproval(props: {
     })
 
     if (effect.type === "same.run") {
+      if (effect.model) {
+        const switchInput = {
+          sessionID: effect.sessionID,
+          model: { providerID: effect.model.providerID, id: effect.model.id, variant: effect.model.variant },
+        }
+
+        await serverSDK.api.session.switchModel(switchInput, { signal: controller.signal }).catch(() => {})
+      }
+
+      const approvalMetadata: Readonly<Record<string, string | boolean>> = effect.model
+        ? {
+            planApproval: true,
+            planExecutionModel: `${effect.model.providerID}/${effect.model.id}${
+              effect.model.variant ? `#${effect.model.variant}` : ""
+            }`,
+          }
+        : { planApproval: true }
+
       await serverSDK.api.session
         .prompt(
           {
             sessionID: effect.sessionID,
             text: "Plan aprobado explícitamente por el usuario. Procede con la ejecución de SO-1.",
-            metadata: { planApproval: true },
+            metadata: approvalMetadata,
           },
           { signal: controller.signal },
         )
@@ -313,7 +386,12 @@ export function DialogPlanApproval(props: {
       const info = sessionInfo()
       const directory = info?.location.directory ?? location().directory
       const currentPo = po()
-      const clonedTree = cloneObjectivesForFreshSession(info?.metadata, effect.sessionID)
+      const clonedRaw = cloneObjectivesForFreshSession(info?.metadata, effect.sessionID)
+
+      // SAFETY: the cloned objectives tree is a JSON object; executionModel is a JSON-serializable Model.Ref.
+      const clonedTree = effect.model
+        ? ({ ...(clonedRaw as object), executionModel: { ...effect.model } } as typeof clonedRaw)
+        : clonedRaw
 
       const created = await serverSDK.api.session.create(
         {
@@ -321,7 +399,7 @@ export function DialogPlanApproval(props: {
           parentID: undefined,
           location: { directory },
           agent: info?.agent,
-          model: info?.model,
+          model: effect.model ?? info?.model,
           metadata: {
             objectives: clonedTree,
           },
@@ -334,6 +412,9 @@ export function DialogPlanApproval(props: {
       const initialPrompt = [
         "Plan de objetivos aprobado por el usuario.",
         treeSummary,
+        effect.model
+          ? `Modelo ejecutor elegido por el usuario al aprobar: ${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}. No lo cambies salvo instrucción explícita.`
+          : "",
         "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
       ]
         .filter(Boolean)
@@ -385,6 +466,7 @@ export function DialogPlanApproval(props: {
       type: "action.selected",
       action,
       sessionID: props.sessionID,
+      model: modelChanged() ? selectedModelRef() : undefined,
     })
   }
 
@@ -402,6 +484,13 @@ export function DialogPlanApproval(props: {
     if (event.key === "ArrowDown") {
       event.preventDefault()
       dispatch({ type: "index.moved", delta: 1, count: list.length })
+
+      return
+    }
+
+    if (!isAlreadyApproved() && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault()
+      cycleModel(event.key === "ArrowLeft" ? -1 : 1)
 
       return
     }
@@ -621,6 +710,42 @@ export function DialogPlanApproval(props: {
                     }}
                   </For>
                 </div>
+                <Show when={!isAlreadyApproved() && executorModels().length > 0}>
+                  <div
+                    data-slot="plan-approval-execution-model"
+                    class="flex items-center gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-3 py-2 flex-wrap"
+                  >
+                    <div class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
+                      {language.t("dialog.planApproval.executionModel.label")}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={language.t("dialog.planApproval.executionModel.previous")}
+                        disabled={view().busy}
+                        class="rounded-md border border-v2-border-border-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base hover:bg-v2-background-bg-layer-01"
+                        onClick={() => cycleModel(-1)}
+                      >
+                        ‹
+                      </button>
+                      <span class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-base" dir="auto">
+                        {executorLabel()}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={language.t("dialog.planApproval.executionModel.next")}
+                        disabled={view().busy}
+                        class="rounded-md border border-v2-border-border-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base hover:bg-v2-background-bg-layer-01"
+                        onClick={() => cycleModel(1)}
+                      >
+                        ›
+                      </button>
+                    </div>
+                    <div class="text-[12px] leading-[var(--line-height-compact)] text-v2-text-text-muted">
+                      {language.t("dialog.planApproval.executionModel.hint")}
+                    </div>
+                  </div>
+                </Show>
               </div>
             </>
           )}

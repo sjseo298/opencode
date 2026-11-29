@@ -1,6 +1,7 @@
 export * as ObjectivesView from "./objectives.js"
 
 import { Option, Schema } from "effect"
+import { Model } from "./model.js"
 import { optional } from "./schema.js"
 import type { SessionMetadata } from "./session-metadata.js"
 
@@ -97,12 +98,21 @@ export interface ContextMetricsView {
   recommendFreshSession?: boolean
 }
 
+export interface ExecutionModelView {
+  providerID: string
+  id: string
+  variant?: string
+}
+
 export interface PrimaryObjectiveView {
   title: string
   status: PrimaryObjectiveStatus
   definitionOfDone: string
   approvedByUser?: boolean
   originSessionID?: string
+  // Model picked in the plan-approval dialog for executing the plan; it may
+  // differ from the model that authored the plan and survives fresh-session handoff.
+  executionModel?: ExecutionModelView
   secondaries: SecondaryObjectiveView[]
   dodCriteria?: DoDCriterionView[]
   findings?: FindingView[]
@@ -205,6 +215,7 @@ export const RawPrimaryObjectiveSchema = Schema.Struct({
   definitionOfDone: optional(Schema.String),
   approvedByUser: optional(Schema.Boolean),
   originSessionID: optional(Schema.String),
+  executionModel: optional(Model.Ref),
   secondaries: optional(Schema.Array(SecondarySchema)),
   dodCriteria: optional(Schema.Array(DodCriterionSchema)),
   dod: optional(Schema.Array(DodCriterionSchema)),
@@ -332,6 +343,7 @@ export function normalizePrimaryObjectiveView(rawObjectives: unknown): PrimaryOb
     definitionOfDone: raw.definitionOfDone ?? "",
     approvedByUser: raw.approvedByUser,
     originSessionID: raw.originSessionID,
+    executionModel: raw.executionModel ? { ...raw.executionModel } : undefined,
     secondaries,
     dodCriteria,
     findings,
@@ -399,6 +411,8 @@ export function cloneObjectivesForFreshSession(
       ? (JSON.parse(JSON.stringify(raw)) as Record<string, unknown>)
       : {}
 
+  // executionModel (if set at approval time) is preserved by the deep clone so the
+  // fresh session can switch to the model the user chose to execute the plan.
   return {
     ...cloned,
     status: "exploring",

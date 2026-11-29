@@ -120,17 +120,21 @@ describe("cross-surface shared contracts", () => {
       title: "Unify TUI and Web",
       status: "resolved",
       definitionOfDone: "Parity passes",
+      executionModel: { providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" },
       secondaries: [{ id: "SO-1", title: "Consolidate schemas", status: "exploring", rationale: "Single source" }],
     }
     const normalized = normalizePrimaryObjectiveView(raw)
     expect(normalized?.status).toBe("exploring")
     expect(normalizeSessionObjectives({ objectives: raw })?.secondaries).toHaveLength(1)
     expect(formatTreeSummary(normalized)).toContain("Unify TUI and Web")
+    expect(normalized?.executionModel).toEqual({ providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" })
+    expect(normalizePrimaryObjectiveView({ ...raw, executionModel: undefined })?.executionModel).toBeUndefined()
 
     const cloned = cloneObjectivesForFreshSession({ objectives: raw }, "ses_origin")
     expect(cloned.status).toBe("exploring")
     expect(cloned.approvedByUser).toBe(true)
     expect(cloned.originSessionID).toBe("ses_origin")
+    expect(cloned.executionModel).toEqual(raw.executionModel)
   })
 
   test("surface parity manifest has unique IDs, no duplicate triggers per surface, and explicit exception reasons", () => {
