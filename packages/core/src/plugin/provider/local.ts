@@ -1,11 +1,13 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
+import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Duration, Effect, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import photonWasm from "#photon-wasm"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
+import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
@@ -17,6 +19,8 @@ export type LocalModel = {
   readonly family?: string | null
   readonly tools?: boolean
   readonly vision?: boolean
+  readonly reasoning?: ConfigProvider.Reasoning
+  readonly interleaved?: boolean
   readonly context?: number | null
   /** Decision models answer typed questions through the host's System One endpoint (`/v1/systemone`). */
   readonly type?: "chat" | "decision" | "image"
@@ -97,7 +101,20 @@ export function createLocalProviderPlugin<Discovered>(input: {
                 // Image input follows `vision`: hosts that edit (e.g. llamacpp's sd engine) accept a source image.
                 return
               }
-              if (spec.type !== "decision") return
+              if (spec.type !== "decision") {
+                if (spec.interleaved) {
+                  model.compatibility = { ...model.compatibility, reasoningField: "reasoning_content" }
+                }
+                if (spec.reasoning?.supported) {
+                  model.variants = [
+                    ...Variant.resolve(
+                      { ...model, package: model.package ?? "@opencode/ai/providers/openai-compatible" },
+                      Variant.supports(spec.reasoning),
+                    ),
+                  ]
+                }
+                return
+              }
               model.type = "decision"
               model.package = "@opencode/ai/providers/openai-compatible/decisions"
               model.capabilities.output = ["decision"]

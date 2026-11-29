@@ -212,4 +212,39 @@ describe("LlamaCppPlugin", () => {
       expect(fake.requests.length).toBe(2)
     }),
   )
+
+  it.live("imports reasoning variants and thinking toggle from /v1/models", () =>
+    Effect.gen(function* () {
+      const qwen = {
+        id: "gguf/unsloth/Qwen3.8-27B-UD-Q5_K_XL.gguf",
+        name: "[gguf] unsloth/Qwen3.8-27B-UD-Q5_K_XL.gguf",
+        engine: "gguf",
+        capabilities: ["chat", "completion", "vision", "tools"],
+        output_modalities: ["text"],
+        context_length: 262144,
+        tool_call: true,
+        has_vision: true,
+        reasoning: true,
+        interleaved: true,
+        reasoning_toggle: true,
+        reasoning_effort_levels: ["none", "low", "medium", "xhigh"],
+      }
+      const fake = yield* fakeLlamaCpp([qwen, catalog[3]])
+      yield* addPlugin(fake.origin)
+      const models = yield* eventually(llamacppModels, (all) => all.length === 2)
+
+      const imported = required(models.find((model) => model.id === qwen.id))
+      expect(imported.compatibility?.reasoningField).toBe("reasoning_content")
+      expect(imported.variants.map((v) => String(v.id))).toEqual(["none", "low", "medium", "xhigh"])
+      expect(imported.variants.find((v) => String(v.id) === "none")?.body).toEqual({
+        chat_template_kwargs: { enable_thinking: false },
+      })
+      expect(imported.variants.find((v) => String(v.id) === "xhigh")?.body).toEqual({
+        chat_template_kwargs: { enable_thinking: true, reasoning_effort: "xhigh" },
+      })
+
+      const decision = required(models.find((model) => model.id === "gguf/clef-clefi-1b"))
+      expect(decision.variants).toEqual([])
+    }),
+  )
 })

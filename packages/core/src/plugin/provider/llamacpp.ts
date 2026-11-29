@@ -10,6 +10,10 @@ const RemoteModel = Schema.Struct({
   max_context_length: Schema.Int.pipe(Schema.optional),
   tool_call: Schema.Boolean.pipe(Schema.optional),
   has_vision: Schema.Boolean.pipe(Schema.optional),
+  reasoning: Schema.Boolean.pipe(Schema.optional),
+  interleaved: Schema.Boolean.pipe(Schema.optional),
+  reasoning_toggle: Schema.Boolean.pipe(Schema.optional),
+  reasoning_effort_levels: Schema.Array(Schema.String).pipe(Schema.optional),
   capabilities: Schema.Array(Schema.String).pipe(Schema.optional),
   sd_role: Schema.String.pipe(Schema.optional),
 })
@@ -39,12 +43,23 @@ export const make = createLocalProviderPlugin({
     // Decision-only models answer through /v1/systemone; granite-switch hybrids stay chat.
     const modalities = item.output_modalities ?? []
     const decision = modalities.includes("decisions") && !modalities.includes("text")
+    const levels = item.reasoning_effort_levels?.filter((v) => v.length > 0)
+    const reasoning =
+      !decision && item.reasoning
+        ? {
+            supported: true as const,
+            toggle: item.reasoning_toggle ?? true,
+            ...(levels && levels.length > 0 ? { effort: levels } : {}),
+          }
+        : undefined
     return {
       id: item.id,
       name: item.name || item.id,
       type: decision ? "decision" : "chat",
       tools: item.tool_call,
       vision: item.has_vision,
+      reasoning,
+      interleaved: !decision ? item.interleaved : undefined,
       context: item.context_length ?? item.max_context_length,
     }
   },

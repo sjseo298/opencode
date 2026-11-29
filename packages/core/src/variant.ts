@@ -254,8 +254,27 @@ const deepinfraChat: Protocol = (model, support) => {
   }
 }
 
+const llamacppChat: Protocol = (_, support) => {
+  if (support.type === "toggle") {
+    return toggle(
+      { body: { chat_template_kwargs: { enable_thinking: false } } },
+      { body: { chat_template_kwargs: { enable_thinking: true } } },
+    )
+  }
+  if (support.type !== "effort") return []
+  return efforts(support.values ?? ["none", "low", "medium", "xhigh"], (effort) => {
+    if (effort === "none") {
+      return { body: { chat_template_kwargs: { enable_thinking: false } } }
+    }
+    return {
+      body: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: effort } },
+    }
+  })
+}
+
 const openaiCompatible: Protocol = (model, support) => {
   if (model.providerID === "nvidia") return nvidiaChat(model, support)
+  if (model.providerID === "llamacpp") return llamacppChat(model, support)
   return openaiChat(model, support)
 }
 
