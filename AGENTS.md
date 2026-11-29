@@ -286,7 +286,8 @@ Every upstream sync MUST preserve all fork capabilities listed below (see [`UPST
    - Registries (`packages/core/src/plugin/internal.ts`, `packages/tui/src/plugin/builtins.ts`) and config surface (`packages/core/src/config.ts`, `normalize.ts`, `packages/schema/src/config.ts`): **Union merge** (keep both upstream and fork entries).
    - Fork-only files (`UPSTREAM_SYNC.md` §2 `FORK-NEW`) and this `Fork Maintenance & Upstream Sync` section in `AGENTS.md`: **Fork wins**.
    - Ensure zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) remain.
-3. **Mandatory Build**:
+3. **Mandatory Build — Ready-to-Use Binary**:
+   **Never finish a sync with only a git merge.** Always run `build.sh --skip-sync` so `packages/cli/dist/cli-darwin-arm64/bin/opencode` and `./scripts/opencode` are freshly compiled, linked, and ready to use for the new `HEAD`:
    ```sh
    bash ./build.sh --skip-sync
    ```
