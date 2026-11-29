@@ -583,6 +583,90 @@ describe("compaction-todo plugin", () => {
       // Clean up
       globalObjectives.delete(childID)
     })
+
+    test("appends snapshot to event.messages instead of event.system when messages array is present", async () => {
+      const sessionID = uniqueSessionID("kv-preserve-compaction")
+      const modulePath = require.resolve("../../../src/plugin/builtin/compaction-todo.js")
+      delete require.cache[modulePath]
+      const { default: plugin } = await import("../../../src/plugin/builtin/compaction-todo.js")
+
+      const sessionHooks: Record<string, ((event: any) => Promise<void> | void)[]> = {}
+      await plugin.setup({
+        options: {},
+        session: {
+          todo: async () => sampleOpenTodos,
+          get: async () => ({ id: sessionID }),
+          hook: async (name: string, handler: any) => {
+            sessionHooks[name] = sessionHooks[name] ?? []
+            sessionHooks[name].push(handler)
+          },
+        },
+        tool: { hook: async () => {} },
+      } as any)
+
+      const event = {
+        sessionID,
+        system: [{ type: "text", text: "base system prompt" }],
+        messages: [{ role: "user", content: [{ type: "text", text: "existing prompt" }] }] as any[],
+      }
+      for (const h of sessionHooks["compaction"] ?? []) {
+        await h(event)
+      }
+
+      // System prefix stays untouched for KV cache reuse; snapshot is appended at the end of messages
+      expect(event.system.length).toBe(1)
+      expect(event.messages.length).toBe(2)
+      const appended = event.messages[1]
+      expect(appended.role).toBe("user")
+      expect(appended.content[0].text).toContain("## Open Todo Snapshot")
+    })
+
+    test("skips duplicate objective snapshot when hierarchical-objectives already injected one", async () => {
+      const sessionID = uniqueSessionID("dedup-hierarchical-compaction")
+      const globalObjectives = ((globalThis as any).__OPENCODE_OBJECTIVES__ ??= new Map())
+      globalObjectives.set(sessionID, {
+        title: "Alibaba quota",
+        status: "exploring",
+        definitionOfDone: "Done",
+        secondaries: [{ id: "SO-1", title: "Step 1", status: "exploring" }],
+      })
+
+      try {
+        const modulePath = require.resolve("../../../src/plugin/builtin/compaction-todo.js")
+        delete require.cache[modulePath]
+        const { default: plugin } = await import("../../../src/plugin/builtin/compaction-todo.js")
+
+        const sessionHooks: Record<string, ((event: any) => Promise<void> | void)[]> = {}
+        await plugin.setup({
+          options: {},
+          session: {
+            todo: async () => [],
+            get: async () => ({ id: sessionID }),
+            hook: async (name: string, handler: any) => {
+              sessionHooks[name] = sessionHooks[name] ?? []
+              sessionHooks[name].push(handler)
+            },
+          },
+          tool: { hook: async () => {} },
+        } as any)
+
+        const event = {
+          sessionID,
+          system: [{ type: "text", text: "base system prompt" }],
+          messages: [
+            { role: "user", content: [{ type: "text", text: "## Protocolo de Objetivos - Mandatory Objective Snapshot (Insumo de Compactación)" }] },
+          ] as any[],
+        }
+        for (const h of sessionHooks["compaction"] ?? []) {
+          await h(event)
+        }
+
+        expect(event.system.length).toBe(1)
+        expect(event.messages.length).toBe(1)
+      } finally {
+        globalObjectives.delete(sessionID)
+      }
+    })
   })
 })
 

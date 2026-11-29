@@ -1,3 +1,4 @@
+import { Message } from "@opencode/ai/effect"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 
 const MAX_TODOS = 30
@@ -130,9 +131,33 @@ export const Plugin = OpenCodePlugin.define({
       if (!event.sessionID) return
       if (await isSubagentSession(event.sessionID)) return
 
+      // Skip duplicate objective injection when hierarchical-objectives already injected
+      // its full compaction snapshot (or its protocol is active in system).
+      const hasHierarchicalSnapshot =
+        event.system.some((part) => {
+          const text = part.text ?? ""
+          return text.includes("Insumo de Compactación") || text.includes("Protocolo de Objetivos (Objectives Protocol)")
+        }) ||
+        (Array.isArray(event.messages) &&
+          event.messages.some((message) =>
+            message.content.some((part) => part.type === "text" && part.text.includes("Insumo de Compactación")),
+          ))
+      if (hasHierarchicalSnapshot) {
+        postCompactionSessions.add(event.sessionID)
+        return
+      }
+
+      const appendSnapshot = (text: string) => {
+        if (Array.isArray(event.messages)) {
+          event.messages.push(Message.user(text))
+          return
+        }
+        event.system.push({ type: "text", text })
+      }
+
       const po = getObjectives(event.sessionID)
       if (po && (po.status !== "resolved" || po.secondaries?.some((s: any) => s.status !== "resolved"))) {
-        event.system.push({ type: "text", text: formatObjectivesSnapshot(po) })
+        appendSnapshot(formatObjectivesSnapshot(po))
         postCompactionSessions.add(event.sessionID)
         return
       }
@@ -141,7 +166,7 @@ export const Plugin = OpenCodePlugin.define({
       if (!Array.isArray(todos) || todos.length === 0) return
       const summary = openTodosText(todos)
       if (!summary) return
-      event.system.push({ type: "text", text: summary.block })
+      appendSnapshot(summary.block)
       postCompactionSessions.add(event.sessionID)
     })
 

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { Message } from "@opencode/ai/effect"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
@@ -5466,9 +5467,16 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
       // post-compaction resume hydrates from the store instead of an LLM summary.
       persistSessionObjectives(sessionID)
       postCompactionSessions.add(sessionID)
+      const snapshot = formatCompactionObjectivesInput(po)
+      // Append as a final user message instead of mutating event.system so the prompt's
+      // leading prefix ([system][tools][messages...]) remains intact for KV cache reuse.
+      if (Array.isArray(event.messages)) {
+        event.messages.push(Message.user(snapshot))
+        return
+      }
       event.system.push({
         type: "text",
-        text: formatCompactionObjectivesInput(po),
+        text: snapshot,
       })
     })
 

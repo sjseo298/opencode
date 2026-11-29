@@ -107,12 +107,15 @@ type Result = {
 
 type Failure = {
   readonly error: SessionError.Error
+  /** True when the failure can be recovered by shrinking the compaction request (e.g. context-capped output length). */
+  readonly shrinkable?: boolean
 }
 
 type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compaction"]>>
 
 type Streamed = {
   readonly text: string
+  readonly usage?: SessionUsage.Recorded
 }
 
 /** A summary run off the critical path: it covers only `messages`, streams no deltas, and bills into `usage`. */
@@ -300,18 +303,26 @@ export const layer = Layer.effect(
       otherTokens = 0,
       configuredModel?: Model.Ref,
     ) {
-      // Subagents must always compact with their currently loaded model so they do not trigger model switches on shared local backends.
-      const isSubagent = context.session.parentID !== undefined || context.agent.info.mode === "subagent"
-      const configured =
-        !isSubagent && configuredModel
-          ? yield* models
-              .resolve({ ...context.session, model: configuredModel }, catalog.available, {
-                kind: "compaction",
-                agent: context.agent.id,
-              })
-              .pipe(Effect.orElseSucceed(() => undefined))
-          : undefined
-      const agent = isSubagent || native || configured ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      // A configured compaction model applies to every session, subagents included, and must resolve: falling
+      // back silently to the session's model would compact with the very model the setting exists to avoid.
+      const configured = configuredModel
+        ? yield* models
+            .resolve({ ...context.session, model: configuredModel }, catalog.available, {
+              kind: "compaction",
+              agent: context.agent.id,
+            })
+            .pipe(
+              Effect.mapError(
+                (error): Failure => ({
+                  error: {
+                    type: "compaction.failed",
+                    message: `Configured compaction model ${configuredModel.providerID}/${configuredModel.id} is unavailable: ${error.message}`,
+                  },
+                }),
+              ),
+            )
+        : undefined
+      const agent = native || configured ? undefined : yield* agents.get(Agent.ID.make("compaction"))
       const model =
         configured ??
         (agent?.model &&
@@ -345,15 +356,26 @@ export const layer = Layer.effect(
         !due(context, ceiling, trigger.estimate)
       )
         return { status: "skipped" }
-      const held = precomputed.get(context.session.id)
-      precomputed.delete(context.session.id)
-      const model = yield* selectModel(
+      // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
+      // opens here, before any wait, so a background summary still being written shows as a running compaction.
+      if (trigger.reason !== "manual")
+        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+      const selection = yield* selectModel(
         context,
         settings.buffer,
         !settings.model && context.model.compaction?.type === "native",
         otherTokens,
         settings.model,
-      )
+      ).pipe(Effect.result)
+      if (Result.isFailure(selection)) {
+        // A held background summary stays untouched: the configured model may become available again before the
+        // next compaction, and the failed one must not silently summarize with the session's model.
+        yield* publish(trigger, selection.failure)
+        return { status: "failed", error: selection.failure.error }
+      }
+      const model = selection.success
+      const held = precomputed.get(context.session.id)
+      precomputed.delete(context.session.id)
       const native = model.context === context && context.model.compaction?.type === "native"
       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
       const budget =
@@ -362,10 +384,6 @@ export const layer = Layer.effect(
           : model.cap
 
       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
-      // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
-      // opens here, before any wait, so a background summary still being written shows as a running compaction.
-      if (trigger.reason !== "manual")
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
@@ -440,7 +458,16 @@ export const layer = Layer.effect(
       const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(anchor.time.created)
       if (age > cacheLifetime(context.model.cache?.ttl) - CACHE_MARGIN) return
 
-      const model = yield* selectModel(context, settings.buffer, false, 0, settings.model)
+      // A background summary must use the configured compaction model too; when it is unavailable, skip the
+      // summary instead of silently writing one with the session's model. The real compaction surfaces the error.
+      const model = yield* selectModel(context, settings.buffer, false, 0, settings.model).pipe(
+        Effect.catch((failure) =>
+          Effect.logWarning("background compaction skipped", { sessionID, cause: failure.error.message }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      )
+      if (!model) return
       const usage: SessionUsage.Recorded[] = []
       const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
@@ -556,12 +583,23 @@ export const layer = Layer.effect(
       )
       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
       const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
-      const prepared = yield* prepare(context, messages, budget)
+      const base = transcript(context, messages)
+      const prepared = yield* prepare(context, messages, budget, undefined, base)
+      const baseEstimate = estimateRequest({
+        system: base.system,
+        tools: context.tools.definitions,
+        messages: base.messages,
+      })
+      const hookDelta = Math.max(0, estimateRequest(prepared.request) - baseEstimate)
+      const hookTrailing = prepared.request.messages.slice(base.messages.length).filter((message) => !message.id)
       // Size the unchanged request with the number that decided to compact: the last response's count plus an
-      // estimate of what came after it. Characters overstate a conversation whose old reasoning the provider drops.
-      // A hook can still make this request larger than that count; the provider then rejects it and it is resent as
-      // text. An overflow already proved the count low, so it keeps the character estimate.
-      const measured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
+      // estimate of what came after it, plus any tokens appended by compaction hooks (such as objective snapshots).
+      // An overflow already proved the count low, so it keeps the character estimate.
+      const baseMeasured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
+      const measured =
+        baseMeasured && hookDelta > 0
+          ? { ...baseMeasured, estimated: baseMeasured.estimated + hookDelta }
+          : baseMeasured
 
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
       // template gets one reminder before it counts as a failure.
@@ -609,7 +647,7 @@ export const layer = Layer.effect(
         send,
         {
           fit: fit - overhead,
-          history: withoutTail(prepared.request, keepID),
+          history: withoutTail(prepared.request, keepID, hookTrailing),
           measured,
           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
           text: trigger.reason === "overflow",
@@ -742,16 +780,20 @@ export const layer = Layer.effect(
         const attempt = yield* Effect.result(send(request, size))
         if (Result.isSuccess(attempt)) return attempt.success
         const cause = attempt.failure
-        if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
-        const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
+        const shrinkableFailure = !(cause instanceof AIError) && cause.shrinkable === true
+        if (!(cause instanceof AIError) && !shrinkableFailure) return yield* Effect.fail(cause)
+        const error = cause instanceof AIError ? toSessionError(cause) : cause.error
+        const tooLarge =
+          cause instanceof AIError &&
+          cause.reason._tag === "InvalidRequest" &&
+          cause.reason.classification === "payload-too-large"
 
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }
 
-        if (tooLarge || isContextOverflowFailure(cause)) {
+        if (shrinkableFailure || tooLarge || isContextOverflowFailure(cause)) {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -763,6 +805,8 @@ export const layer = Layer.effect(
           rejections++
           continue
         }
+
+        if (!(cause instanceof AIError)) return yield* Effect.fail<Failure>({ error })
 
         const decision = yield* policy({
           cause,
@@ -879,9 +923,8 @@ export const layer = Layer.effect(
             }
 
             if (LLMEvent.is.stepFinish(event)) {
-              return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-                Effect.as(streamed),
-              )
+              const recorded = SessionUsage.record(event.usage, context.model.cost)
+              return spend(sessionID, recorded, background?.usage).pipe(Effect.as({ ...streamed, usage: recorded }))
             }
 
             if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
@@ -899,11 +942,24 @@ export const layer = Layer.effect(
                 return Effect.fail(
                   new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
                 )
-              case "length":
-                return unusable({
-                  type: "compaction.failed",
-                  message: "Compaction summary reached the output token limit",
+              case "length": {
+                // Local backends like llama-server accept prompts near n_ctx and silently cap generation
+                // at `n_ctx - prompt_tokens` instead of returning HTTP 400. When the window itself squeezed
+                // output (or usage was omitted), allow `deliver` to shrink the input and retry.
+                const window = inputWindow(context.model.limit)
+                const tokens = streamed.usage?.tokens
+                const used = tokens
+                  ? promptTokens(tokens) + tokens.output + tokens.reasoning
+                  : undefined
+                const squeezedByWindow = window > 0 && (used === undefined || used >= Math.floor(window * 0.9))
+                return Effect.fail<Failure>({
+                  error: {
+                    type: "compaction.failed",
+                    message: "Compaction summary reached the output token limit",
+                  },
+                  shrinkable: squeezedByWindow,
                 })
+              }
               case "content-filter":
                 return unusable(contentFilterError("Compaction summary was blocked by the provider", event.reason))
               default:
@@ -927,8 +983,8 @@ export const layer = Layer.effect(
       messages: ReadonlyArray<SessionMessage.Info>,
       budget: number,
       webSocket?: "session",
+      base = transcript(context, messages),
     ) => {
-      const base = transcript(context, messages)
       return requests.compaction({
         session: context.session,
         agent: context.agent.id,
@@ -1116,10 +1172,14 @@ const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: n
 }
 
 /** The request without the retained tail, which starts at the message with ID `from`. */
-const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) => {
+const withoutTail = (
+  request: LLMRequest,
+  from: SessionMessage.ID | undefined,
+  trailing: ReadonlyArray<Message> = [],
+) => {
   const index = from === undefined ? -1 : request.messages.findIndex((message) => message.id === from)
   if (index < 0) return request
-  return { ...request, messages: request.messages.slice(0, index) }
+  return { ...request, messages: [...request.messages.slice(0, index), ...trailing] }
 }
 
 const recentStart = (

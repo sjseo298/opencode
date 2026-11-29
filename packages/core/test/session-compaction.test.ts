@@ -57,6 +57,12 @@ let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
+let finishOverride:
+  | ((
+      request: LLMRequest,
+      attempt: number,
+    ) => { reason: "stop" | "length"; inputTokens?: number; outputTokens?: number } | undefined)
+  | undefined
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
@@ -82,6 +88,25 @@ const client = Layer.mock(LLMClient.Service)({
         }),
       )
     }
+    const override = finishOverride?.(request, requests.length)
+    const reason = override?.reason ?? "stop"
+    const usage = override
+      ? {
+          inputTokens: override.inputTokens ?? 15,
+          outputTokens: override.outputTokens ?? 6,
+          nonCachedInputTokens: override.inputTokens ?? 15,
+          cacheReadInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          reasoningTokens: 2,
+        }
+      : {
+          inputTokens: 15,
+          outputTokens: 6,
+          nonCachedInputTokens: 10,
+          cacheReadInputTokens: 3,
+          cacheWriteInputTokens: 2,
+          reasoningTokens: 2,
+        }
     return Stream.fromEffect(beforeResponse).pipe(
       Stream.drain,
       Stream.concat(
@@ -89,18 +114,11 @@ const client = Layer.mock(LLMClient.Service)({
           LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
           LLMEvent.stepFinish({
             index: 0,
-            reason: { normalized: "stop" },
-            usage: {
-              inputTokens: 15,
-              outputTokens: 6,
-              nonCachedInputTokens: 10,
-              cacheReadInputTokens: 3,
-              cacheWriteInputTokens: 2,
-              reasoningTokens: 2,
-            },
+            reason: { normalized: reason },
+            usage,
           }),
           LLMEvent.finish({
-            reason: { normalized: "stop" },
+            reason: { normalized: reason },
           }),
         ),
       ),
@@ -125,7 +143,16 @@ const dedicatedResolved = SessionRunnerModel.resolved(dedicatedCompactionModel, 
 })
 const runnerModelLayer = Layer.mock(SessionRunnerModel.Service)({
   resolve: (session) =>
-    session.model?.id === "dedicated-compactor" ? Effect.succeed(dedicatedResolved) : Effect.succeed(resolved),
+    session.model?.id === "dedicated-compactor"
+      ? Effect.succeed(dedicatedResolved)
+      : session.model?.id === "missing-compactor"
+        ? Effect.fail(
+            new SessionRunnerModel.ModelUnavailableError({
+              providerID: Provider.ID.make("test"),
+              modelID: Model.ID.make("missing-compactor"),
+            }),
+          )
+        : Effect.succeed(resolved),
 })
 const layer = AppNodeBuilder.build(
   LayerNode.group([
@@ -2072,12 +2099,12 @@ it.effect("uses configured compaction model only for compaction and keeps active
       })
       expect(currentContext.session.model).toEqual(activeRef)
 
-      // Subagents (with parentID or mode="subagent") must ignore the configured compaction model and use their loaded model
+      // Subagents (with parentID or mode="subagent") compact with the configured model too, never their loaded one
       requests = []
       const subagentID = Session.ID.make("ses_subagent_compaction_model")
       const subagentSession = yield* insertSession(subagentID, { parent_id: sessionID })
       const subagentContext = loaded({ ...subagentSession, model: activeRef }, [
-        textUser("Subagent conversation should compact with the loaded model."),
+        textUser("Subagent conversation should compact with the configured model."),
       ])
       const subOutcome = yield* compaction.compact({
         reason: "manual",
@@ -2086,7 +2113,55 @@ it.effect("uses configured compaction model only for compaction and keeps active
       })
       expect(subOutcome).toEqual({ status: "completed" })
       expect(requests).toHaveLength(1)
-      expect(requests[0]?.model.id).toBe(model.id)
+      expect(requests[0]?.model.id).toBe(dedicatedCompactionModel.id)
+    } finally {
+      yield* compaction.transform((editor) => editor.configure({ model: undefined }))
+    }
+  }),
+)
+
+it.effect("configured compaction model unavailable fails instead of falling back silently", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const providerID = Provider.ID.make("test")
+    const sessionID = Session.ID.make("ses_unavailable_compaction_model")
+    const session = yield* insertSession(sessionID)
+    const activeRef = Model.Ref.make({ providerID, id: Model.ID.make("summary-model") })
+    const missingRef = Model.Ref.make({ providerID, id: Model.ID.make("missing-compactor") })
+    yield* compaction.transform((editor) => editor.configure({ model: missingRef }))
+    try {
+      const currentContext = loaded({ ...session, model: activeRef }, [
+        textUser("Compact with the unavailable configured model."),
+      ])
+      const outcome = yield* compaction.compact({
+        reason: "manual",
+        context: currentContext,
+        inputID: SessionMessage.ID.create(),
+      })
+      expect(outcome.status).toBe("failed")
+      expect(requests).toHaveLength(0)
+      if (outcome.status !== "failed") return
+      expect(outcome.error.type).toBe("compaction.failed")
+      expect(outcome.error.message).toContain("Configured compaction model test/missing-compactor is unavailable")
+
+      // Subagents fail the same way instead of compacting with their loaded model.
+      requests = []
+      const subagentID = Session.ID.make("ses_subagent_unavailable_compaction")
+      const subagentSession = yield* insertSession(subagentID, { parent_id: sessionID })
+      const subOutcome = yield* compaction.compact({
+        reason: "manual",
+        context: loaded({ ...subagentSession, model: activeRef }, [textUser("Subagent must not fall back either.")]),
+        inputID: SessionMessage.ID.create(),
+      })
+      expect(subOutcome.status).toBe("failed")
+      expect(requests).toHaveLength(0)
+
+      // The background summary is skipped, not written with the session's model, and precompute never fails the turn.
+      requests = []
+      const history = precomputeHistory()
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      expect(requests).toHaveLength(0)
     } finally {
       yield* compaction.transform((editor) => editor.configure({ model: undefined }))
     }
@@ -2286,5 +2361,61 @@ flagged.effect("a fork drops the subagents and background jobs its parent's chec
     expect(forked).toMatchObject({ type: "compaction", metadata: { recent: "[User]: Kept question" } })
     expect(forked?.metadata).not.toHaveProperty("subagents")
     expect(forked?.metadata).not.toHaveProperty("background")
+  }),
+)
+
+it.effect("recovers from context-capped length finish by shrinking the compaction request", () =>
+  Effect.gen(function* () {
+    requests = []
+    finishOverride = (_req, attempt) =>
+      attempt === 1
+        ? { reason: "length", inputTokens: 126_092, outputTokens: 4_980 }
+        : { reason: "stop", inputTokens: 80_000, outputTokens: 1_200 }
+    try {
+      const session = yield* insertSession(Session.ID.make("ses_length_shrink_recover"))
+      const messages = [
+        textUser("Earlier turn " + "a".repeat(20_000)),
+        textUser("Second turn " + "b".repeat(20_000)),
+        textUser("Latest turn"),
+      ]
+      yield* storeMessages(session.id, messages)
+      const ctx = loaded(session, messages)
+      const limited = {
+        ...ctx,
+        model: { ...ctx.model, limit: { ...ctx.model.limit, context: 131_072, input: 131_072, output: 32_000 } },
+      }
+      const compaction = yield* SessionCompaction.Service
+      const result = yield* compaction.compact({ reason: "auto", context: limited, estimate: { measured: 112_000, estimated: 0 } })
+      expect(result).toEqual({ status: "completed" })
+      expect(requests.length).toBe(2)
+    } finally {
+      finishOverride = undefined
+    }
+  }),
+)
+
+it.effect("fails immediately on length finish when usage was well below the context window", () =>
+  Effect.gen(function* () {
+    requests = []
+    finishOverride = () => ({ reason: "length", inputTokens: 5_000, outputTokens: 32_000 })
+    try {
+      const session = yield* insertSession(Session.ID.make("ses_length_unrecoverable"))
+      const messages = [textUser("Short question"), textUser("Followup")]
+      yield* storeMessages(session.id, messages)
+      const ctx = loaded(session, messages)
+      const limited = {
+        ...ctx,
+        model: { ...ctx.model, limit: { ...ctx.model.limit, context: 131_072, input: 131_072, output: 32_000 } },
+      }
+      const compaction = yield* SessionCompaction.Service
+      const result = yield* compaction.compact({ reason: "auto", context: limited, estimate: { measured: 112_000, estimated: 0 } })
+      expect(result).toEqual({
+        status: "failed",
+        error: { type: "compaction.failed", message: "Compaction summary reached the output token limit" },
+      })
+      expect(requests.length).toBe(1)
+    } finally {
+      finishOverride = undefined
+    }
   }),
 )
