@@ -1,7 +1,7 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Duration, Effect, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import photonWasm from "#photon-wasm"
 import { Config } from "../../config.js"
@@ -180,8 +180,20 @@ export function createLocalProviderPlugin<Discovered>(input: {
         // Demand mode skips periodic polling: consumers refresh before reading the catalog, and the
         // discovery cache's interval becomes the anti-burst TTL between queries.
         if (input.demand) yield* ProviderRefresh.registerDemand(input.providerID, attempt)
-        const loop = input.demand ? attempt : attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
-        yield* loop.pipe(Effect.forkScoped)
+        const polling = yield* FiberHandle.make<void, never>()
+        const syncPolling = (immediate: boolean) =>
+          Effect.suspend(() => {
+            if (!source.current.endpoint) return FiberHandle.clear(polling)
+            if (input.demand) return immediate ? FiberHandle.run(polling, attempt, { onlyIfMissing: true }) : Effect.void
+            return FiberHandle.run(
+              polling,
+              immediate
+                ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
+                : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
+              { onlyIfMissing: true },
+            )
+          })
+        yield* syncPolling(true)
         // Event handlers start discovery without waiting on it, so a slow endpoint doesn't hold up the next event.
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
@@ -200,7 +212,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
           loaded.failing = false
           yield* ctx.integration.reload()
           yield* ctx.provider.reload()
-          yield* FiberSet.run(background, attempt)
+          if (source.current.endpoint) yield* FiberSet.run(background, attempt)
+          yield* syncPolling(false)
         })
         yield* ctx.event
           .subscribe({ types: ["config.updated"] })
