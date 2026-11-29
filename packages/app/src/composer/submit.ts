@@ -1,4 +1,5 @@
 import { SessionMessage } from "@opencode/schema/session-message"
+import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
@@ -911,21 +912,33 @@ async function applySelection(
 
     // Skip an unchanged model so a send never waits on that request. An agent switch or a revert can move the
     // model, and cached SSE state may lag this client's earlier switch, which must also match.
-    const model = `${selection.model.providerID}/${selection.model.modelID}/${selection.variant ?? ""}`
     const saved = current?.model && `${current.model.providerID}/${current.model.id}/${current.model.variant ?? ""}`
+
+    const roles = readSessionRoleModels(current?.metadata)
+    const inExecution = isObjectivesExecutionPhase(current?.metadata)
+
+    const targetModel = inExecution
+      ? roles.executionModel
+        ? { id: roles.executionModel.id, providerID: roles.executionModel.providerID, variant: roles.executionModel.variant }
+        : { id: selection.model.modelID, providerID: selection.model.providerID, variant: selection.variant }
+      : roles.planModel
+        ? { id: roles.planModel.id, providerID: roles.planModel.providerID, variant: roles.planModel.variant }
+        : { id: selection.model.modelID, providerID: selection.model.providerID, variant: selection.variant }
+
+    const targetKey = `${targetModel.providerID}/${targetModel.id}/${targetModel.variant ?? ""}`
 
     if (
       current?.agent === selection.agent &&
       !current.revert &&
-      saved === model &&
-      (switched.get(session.id) ?? model) === model
+      saved === targetKey &&
+      (switched.get(session.id) ?? targetKey) === targetKey
     )
       return
     await session.api.switchModel({
       sessionID: session.id,
-      model: { id: selection.model.modelID, providerID: selection.model.providerID, variant: selection.variant },
+      model: targetModel,
     })
-    switched.set(session.id, model)
+    switched.set(session.id, targetKey)
   } catch (error) {
     cancel?.()
     throw error

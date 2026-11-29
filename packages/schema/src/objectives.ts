@@ -241,6 +241,29 @@ export function buildExecutionHandoffPrompt(input: {
   return parts.join("\n\n")
 }
 
+/**
+ * Builds the canonical user handoff prompt delivered to the planning model when the execution
+ * model mechanically escalates a new request that requires a fresh planning cycle (`request_replan`).
+ */
+export function buildReplanHandoffPrompt(input: {
+  reason: string
+  userRequest: string
+  planModelLabel?: string
+}): string {
+  const parts: string[] = [
+    "Se ha solicitado un nuevo ciclo de planificación (escalación mecánica desde el modelo ejecutor tras compactar el contexto previo).",
+    `Motivo de la re-planificación: ${input.reason}`,
+    `Solicitud del usuario a planificar:\n${input.userRequest}`,
+  ]
+  if (input.planModelLabel) {
+    parts.push(`Ahora tienes el control como modelo de planificación (${input.planModelLabel}).`)
+  }
+  parts.push(
+    "Instrucción: Investiga lo necesario, define el nuevo Plan de Objetivos (`set_primary` / `add_secondary`) y preséntalo al usuario con `present_plan` antes de ejecutar cambios.",
+  )
+  return parts.join("\n\n")
+}
+
 export interface PrimaryObjectiveView {
   title: string
   status: PrimaryObjectiveStatus

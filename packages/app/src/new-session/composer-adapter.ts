@@ -266,11 +266,19 @@ export function createNewSessionComposerAdapter(props: {
             }
 
             if (effect.type === "session.promote") {
+              const planDefault = getPlanModelDefault()
+
+              const promotedModel = planDefault
+                ? { providerID: planDefault.providerID, modelID: planDefault.modelID }
+                : selection.model
+
+              const promotedVariant = planDefault ? planDefault.variant : selection.variant
+
               const cleanupReady = startTransition(() => {
                 local.session.promote(effect.directory, effect.sessionID, {
                   agent: selection.agent,
-                  model: selection.model,
-                  variant: selection.variant,
+                  model: promotedModel,
+                  variant: promotedVariant,
                   choices: model.remembered(),
                 })
                 submission.retarget(

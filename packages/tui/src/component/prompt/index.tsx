@@ -21,6 +21,7 @@ import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { useClipboard } from "../../context/clipboard"
 import { Spinner } from "../spinner"
 import { useClient } from "../../context/client"
+import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import { useRoute } from "../../context/route"
 import { usePromptRef } from "../../context/prompt"
 import { useSessionTabs } from "../../context/session-tabs"
@@ -1394,7 +1395,30 @@ export function Prompt(props: PromptProps) {
       }
     }
     const commitModel = () => {
-      const model = { providerID: selection.providerID, id: selection.modelID, variant }
+      const currentSession = session ?? data.session.get(target)
+      const inExecution = isObjectivesExecutionPhase(currentSession?.metadata)
+      const roles = readSessionRoleModels(currentSession?.metadata)
+      const planSel = local.model.plan.current()
+      const execSel = local.model.execution.current()
+      const model = inExecution
+        ? roles.executionModel
+          ? {
+              providerID: roles.executionModel.providerID,
+              id: roles.executionModel.id,
+              variant: roles.executionModel.variant,
+            }
+          : execSel
+            ? { providerID: execSel.providerID, id: execSel.modelID, variant: local.model.execution.variant.current() ?? variant }
+            : { providerID: selection.providerID, id: selection.modelID, variant }
+        : roles.planModel
+          ? {
+              providerID: roles.planModel.providerID,
+              id: roles.planModel.id,
+              variant: roles.planModel.variant,
+            }
+          : planSel
+            ? { providerID: planSel.providerID, id: planSel.modelID, variant: local.model.plan.variant.current() }
+            : { providerID: selection.providerID, id: selection.modelID, variant }
       const cancelCommit = local.model.trackSessionCommit(target, model, agent.id)
       return client.api.session.switchModel({ sessionID: target, model }).catch((error) => {
         cancelCommit()

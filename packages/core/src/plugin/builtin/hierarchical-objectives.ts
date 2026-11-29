@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { Message } from "@opencode/ai/effect"
+import { buildReplanHandoffPrompt, isObjectivesExecutionPhase } from "@opencode/schema/objectives"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
@@ -592,7 +593,7 @@ export const PROTOCOLO_OBJETIVOS_INSTRUCTIONS = [
   "2. Decompose the task into initial **Secondary Objectives (SO-N)** with the **Rationale** explaining why each subtask or blocker resolution is necessary.",
   "3. Incremental Plan Construction & Mandatory Plan Presentation: Construct the plan incrementally to avoid oversized monolithic payloads that risk token cutoff (stop reason: length) or long generation hangs. Call `objective_manage` with `action: 'set_primary'`, `title`, `definitionOfDone`, `dodCriteria`, and `plannedSecondaryCount: N` declaring the intended number of subtasks. Then register initial secondary objectives strictly ONE BY ONE via `add_secondary` and initial reconnaissance findings strictly ONE BY ONE via `add_finding` (batch addition is disallowed to prevent generation lag and token cutoff). Before presenting the plan, all declared planned secondaries must be registered. Once the draft is complete, call `action: 'present_plan'` to transition the tree to `presented_awaiting_confirmation`. Draft planning actions (`add_secondary` in pending, `add_finding`, `update_dod`) are automatically permitted during planning and review without requiring 'draft: true'. MANDATORY USER PLAN APPROVAL GUARD: You CANNOT start working on any objective (setting status to 'exploring' or 'resolved') or modify project files until the user explicitly reviews and approves the plan. The internal state 'approvedByUser' strictly guards execution: present the plan and wait for the user's explicit confirmation before beginning execution. MANDATORY PLAN PRESENTATION & STRICT ANTI-SIMULATION DIRECTIVE: Whenever the user requests planning ('presentame un plan', 'haz un plan', 'diseña un plan', etc.) or whenever a task requires planning/implementation, you MUST strictly use `objective_manage` to construct and present the plan. You MUST NEVER simulate informal proposals in markdown text, present numbered phase lists in chat, or ask conversational questions like '¿Deseas que implemente?' or '¿Cómo deseas proceder?'. Doing so bypasses the protocol and prevents OpenCode's native UI dialog (`DialogPlanApproval`) from appearing. Present the plan clearly in your response, pause your turn, and wait for confirmation via the native modal dialog (this paused state is explicitly exempt from the rule against ending turns with unresolved work). Once the user approves, call `action: 'resume_plan'` with their instructions to begin execution. If the user selects plan refinement/adjustments, modify the plan (`update_primary`, `set_primary`, `add_secondary`, `update_secondary`, `update_dod`) while in `investigating` mode and then call `action: 'present_plan'` again so the user can review and approve the updated plan.",
   "4. Dynamic Secondary Objective Discovery & Immediate Re-Planning: As you analyze, research, or execute secondary objectives, whenever you discover unforeseen subtasks, blockers, edge cases, or dependencies that were not anticipated in the initial plan, smoothly add them to the plan via `objective_manage` (`action: 'add_secondary'`). The plan evolves dynamically as findings emerge. This obligation holds even AFTER execution has started: whenever you discover new secondary or tertiary objectives, WHENEVER the user intervenes to refine or correct direction, scope, or approach of the CURRENT topic, OR when you yourself realize a required step is missing from the plan, IMMEDIATELY update the objective list via `objective_manage` (`action: 'add_secondary'` / `action: 'update_secondary'`) before continuing work. A stale plan is prohibited.",
-  "4b. Unrelated Topic Pivot & Mandatory New Objective Tree: If the user introduces a new request, task, or topic that is NOT causally or functionally related to the current Primary Objective, or if the previous Primary Objective was already resolved/completed, you MUST NOT append it as a Secondary Objective to the old tree. Instead, you MUST strictly initiate a clean, new objective tree by calling `objective_manage` with `action: 'set_primary'`, defining the new topic, its own Definition of Done, and declaring its own planned secondary count. Creating a frankenstein tree by piling unrelated tasks under a previous objective is strictly prohibited.",
+  "4b. Unrelated Topic Pivot, Minor Adjustments vs Mandatory Mechanical Escalation (`request_replan`): Distinguish clearly between (a) a minor modification, clarification, or follow-up on the SAME active plan — the execution model MAY handle this directly via `add_secondary` / `update_secondary` without switching models — and (b) a NEW plan, unrelated topic, major architectural pivot, or new feature that requires fresh planning (or when the previous Primary Objective was already resolved/completed). In case (b), the execution model MUST NOT author the new plan itself and MUST NOT pile unrelated tasks onto the old tree: instead, IMMEDIATELY invoke `objective_manage` with `action: 'request_replan'`, `reason`, and `userRequest` (the user's request verbatim or faithfully summarized), then STOP and yield control. `request_replan` mechanically runs compaction (using the configured compaction model), switches the session to the configured Planning LLM (`planModel`), and hands off the compacted context + user request so the planning cycle starts cleanly (`set_primary` -> `present_plan`). Before any plan is approved (including at the start of a new conversation), the session ALWAYS runs on the Planning LLM (`planModel`).",
   "5. Subtasks / Level-3 Decomposition (Cardinality Note): A Secondary Objective may be decomposed into Level-3 subtasks (TO-N) ONLY when it proves too large to execute as a single unit (broad scope, multiple independent steps, or high context cost). CARDINALITY RULE: 'Tertiary' refers strictly to the 3rd hierarchical depth level (PO [1] -> SO [2] -> TO [3]), NEVER a fixed quantity of 3. You may and should create as many subtasks (`SO-N-T1`, `SO-N-T2` ... `SO-N-TN`, e.g. 2, 4, 7, 10...) as needed so each fits safely within the subagent budget. Do NOT pre-create subtasks for small secondaries. They are FIRST-CLASS children of their parent SO: register them with `objective_manage` (`action: 'add_tertiary'`, passing the parent SO id in `id`, e.g. `SO-2`, plus title and rationale) and manage them with `action: 'update_tertiary'` using each tertiary's own id (e.g. `SO-2-T1`). They inherit every protocol rule: rationale, Done-means-Done validation proof, reconciliation, and subagent candidacy. CLOSURE RULE (NO SHORTCUTS): a secondary objective can only be resolved when ALL of its tertiary objectives are closed (resolved/discarded/cancelled), and the Primary Objective can only be completed when EVERY secondary objective — including all of their tertiary objectives — is closed; the tool rejects both shortcuts.",
   "6. Mandatory Documentation Update Objective: When ANY Primary or Secondary objective makes relevant modifications to the repository (changes affecting public behavior, APIs, configuration schemas, user-facing features, or plugin/SDK surfaces), you MUST create a dedicated Secondary Objective that updates the affected documentation (READMEs, API docs, specification/methodology documents, changelogs) and resolve it with concrete proof. The Primary Objective MUST NOT be closed while relevant repository modifications remain undocumented. The tool auto-creates this documentation objective when it detects public-surface file changes and no documentation objective exists.",
   "7. Enforce 'Done means Done': NEVER conclude or mark any objective resolved without executing real commands and attaching concrete proof (`validationProof`).",
@@ -3302,6 +3303,7 @@ const ObjectiveActionSchema = Schema.Union([
   Schema.Literal("revoke_approval"),
   Schema.Literal("unapprove_plan"),
   Schema.Literal("handoff_plan"),
+  Schema.Literal("request_replan"),
   Schema.Literal("checkpoint"),
   Schema.Literal("note_progress"),
   Schema.Literal("audit"),
@@ -3789,6 +3791,14 @@ export const ObjectiveInputSchema = Schema.Struct({
       Schema.annotate({
         description:
           "Model reference 'provider/id#variant' chosen to EXECUTE the approved plan (approve_plan / resume_plan / handoff_plan). It may differ from the model that authored the plan: it is persisted as po.executionModel, applied via switchModel on same-session approval, and carried into fresh sessions through the handoff payload.",
+      }),
+    ),
+  ),
+  userRequest: Schema.optional(
+    Schema.NullOr(Schema.String).pipe(
+      Schema.annotate({
+        description:
+          "For 'request_replan': the user's new request that requires a fresh planning cycle. Delivered to the planning model after automatic compaction and model switch.",
       }),
     ),
   ),
@@ -5277,6 +5287,81 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     }
   }
 
+  if (rawAction === "request_replan") {
+    const reason = (typeof input.reason === "string" ? input.reason : typeof input.note === "string" ? input.note : "").trim()
+    const userRequest = (typeof input.userRequest === "string" ? input.userRequest : "").trim()
+    if (!reason || !userRequest) {
+      return {
+        output: {
+          success: false,
+          message: "request_replan requires both 'reason' (why a new planning cycle is needed) and 'userRequest' (the user request to hand off to the planning model).",
+          tree: treeOf(sessionID),
+        },
+        content: "request_replan requires both 'reason' and 'userRequest'.",
+      }
+    }
+
+    const existingPo = sessionObjectives.get(sessionID)
+    if (existingPo) {
+      existingPo.approvedByUser = false
+      existingPo.status = "investigating"
+      existingPo.planPresentedAt = undefined
+      authenticatedApprovalSessions.delete(sessionID)
+      pendingPlanApprovalSessions.delete(sessionID)
+      existingPo.phase = { paused: false, since: Date.now(), reason: `Re-planificación solicitada: ${reason}` }
+      persistSessionObjectives(sessionID)
+    }
+
+    const sessionApi = activePluginContext?.session
+    const sess =
+      sessionID && sessionID !== "default-session" && typeof sessionApi?.get === "function"
+        ? await sessionApi.get({ sessionID }).catch(() => undefined)
+        : undefined
+    const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
+    const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
+
+    // Mechanical async handoff: compact previous context with the configured compaction model,
+    // wait for compaction to settle, switch to the planning LLM, and deliver the user's request.
+    if (sessionID && sessionID !== "default-session" && sessionApi) {
+      void (async () => {
+        try {
+          if (typeof sessionApi.compact === "function") {
+            await sessionApi.compact({ sessionID, delivery: "steer" }).catch(() => undefined)
+            if (typeof sessionApi.wait === "function") {
+              await sessionApi.wait({ sessionID }).catch(() => undefined)
+            }
+          }
+          if (planModel) {
+            await applyExecutionModel(sessionID, planModel)
+          }
+          if (typeof sessionApi.prompt === "function") {
+            await sessionApi
+              .prompt({
+                sessionID,
+                text: buildReplanHandoffPrompt({ reason, userRequest, planModelLabel }),
+                metadata: { planReplan: true },
+              })
+              .catch(() => undefined)
+          }
+        } catch {}
+      })()
+    }
+
+    const message =
+      `REPLAN_INITIATED: Compaction and handoff to the planning model` +
+      (planModelLabel ? ` (${planModelLabel})` : "") +
+      ` have been triggered mechanically. STOP IMMEDIATELY — do not perform any further tool calls or edits; yield control now so compaction and planning can begin.`
+    return {
+      output: {
+        success: true,
+        message,
+        tree: treeOf(sessionID),
+        mode: "request_replan",
+      },
+      content: message,
+    }
+  }
+
   if (rawAction === "revoke_approval" || rawAction === "unapprove_plan") {
     const revoked = revokePlanApproval(sessionID, input.reason || input.note)
     if (!revoked.success) {
@@ -5449,8 +5534,26 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         actionWarnings.delete(sessionID)
         activeCodeModeCalls.delete(sessionID)
 
+        const sess =
+          typeof (ctx.session as any)?.get === "function"
+            ? await (ctx.session as any).get({ sessionID }).catch(() => undefined)
+            : undefined
+
         const po = sessionObjectives.get(sessionID) ?? (await hydrateSessionObjectives(sessionID))
-        if (!po) return
+        if (!po) {
+          // Brand-new conversation (no objective tree yet): always ensure the configured planModel is active.
+          const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
+          if (
+            sessionPlanModel &&
+            (!sess?.model ||
+              sess.model.providerID !== sessionPlanModel.providerID ||
+              sess.model.id !== sessionPlanModel.id ||
+              (sess.model.variant ?? undefined) !== (sessionPlanModel.variant ?? undefined))
+          ) {
+            await applyExecutionModel(sessionID, sessionPlanModel)
+          }
+          return
+        }
 
         const rawText =
           typeof event?.text === "string"
@@ -5463,11 +5566,6 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         const isRevocationText =
           /^(invalidar(\s+la)?\s+aprobaci[oó]n|desaprobar(\s+el)?\s+plan|revocar(\s+la)?\s+aprobaci[oó]n|unapprove|revoke\s+approval)\b/i.test(promptText)
 
-        const sess =
-          typeof (ctx.session as any)?.get === "function"
-            ? await (ctx.session as any).get({ sessionID }).catch(() => undefined)
-            : undefined
-
         if (isExplicitRevocationMetadata || isRevocationText) {
           revokePlanApproval(sessionID, promptText || "Aprobación invalidada por el usuario")
           const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
@@ -5479,6 +5577,21 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         const isExplicitDialogApprovalText = promptText.includes("Plan aprobado explícitamente por el usuario")
         const isCasualApprovalText =
           /^(plan\s+aprobado|aprobado|aprobar|proceder|adelante|approved|proceed)\b/i.test(promptText)
+
+        // Core safety net: before any plan is approved (new session or planning phase), always
+        // enforce the configured planModel so a new conversation never starts on the execution model.
+        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !isObjectivesExecutionPhase(sess?.metadata)) {
+          const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
+          if (
+            sessionPlanModel &&
+            (!sess?.model ||
+              sess.model.providerID !== sessionPlanModel.providerID ||
+              sess.model.id !== sessionPlanModel.id ||
+              (sess.model.variant ?? undefined) !== (sessionPlanModel.variant ?? undefined))
+          ) {
+            await applyExecutionModel(sessionID, sessionPlanModel)
+          }
+        }
 
         const isExplicitRefinementMetadata = Boolean(
           event?.metadata?.planRefinement || sess?.metadata?.planRefinementRequested,
