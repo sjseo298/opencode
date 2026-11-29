@@ -1,5 +1,12 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
+import {
+  AlibabaUsageRpc,
+  formatFooterQuota,
+  isAlibabaTokenPlanProvider,
+  normalizeSessionQuota,
+  type SessionQuota,
+} from "@opencode/schema/alibaba-usage"
+import { createEffect, createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
 import { useTerminalDimensions } from "@opentui/solid"
 import { TextAttributes } from "@opentui/core"
@@ -31,33 +38,142 @@ export function PromptFooter(props: {
   const scripts = createMemo(() => label(counts().scripts, "script"))
   const subagents = createMemo(() => label(counts().subagents, "subagent"))
   const shells = createMemo(() => label(counts().shells, "shell"))
+
+  const session = createMemo(() => (props.sessionID ? props.context.data.session.get(props.sessionID) : undefined))
+  const models = createMemo(() => {
+    const current = session()
+    return current ? props.context.data.location.model.list(current.location) : undefined
+  })
+  const usage = createMemo(() => {
+    const current = session()
+    if (!current) return undefined
+    return contextUsage(props.context.data.session.message.list(props.sessionID!), models(), current.revert?.messageID)
+  })
+  const cost = createMemo(() => (props.sessionID ? props.context.data.session.cost(props.sessionID) : 0))
+  const selected = createMemo(() => props.context.ui?.model?.current?.())
+  const activeModel = createMemo(() => {
+    const list = models()
+    const current = session()
+    const selection = selected()
+    const sessionModel = current?.model
+    return (
+      (selection ? list?.find((m) => m.providerID === selection.providerID && m.id === selection.modelID) : undefined) ??
+      (sessionModel ? list?.find((m) => m.providerID === sessionModel.providerID && m.id === sessionModel.id) : undefined) ??
+      (usage()?.modelProviderID && usage()?.modelID
+        ? list?.find((m) => m.providerID === usage()?.modelProviderID && m.id === usage()?.modelID)
+        : undefined)
+    )
+  })
+
+  const max = createMemo(() => {
+    const contextLimit = activeModel()?.limit?.context ?? usage()?.contextLimit
+    return contextLimit ? `max ${Locale.number(contextLimit)}` : undefined
+  })
+
+  // Token-plan quota indicator for the active Alibaba session. Only queries the gateway while the
+  // session is running with an Alibaba model, otherwise it renders the "not active" state.
+  // Displays both the global monthly usage and the current session consumption delta from baseline.
+  const isActive = createMemo(() =>
+    props.sessionID ? props.context.data.session.status(props.sessionID) === "running" : false,
+  )
+  const isAlibaba = createMemo(() => isAlibabaTokenPlanProvider(activeModel()?.providerID))
+  const location = () => props.context.location ?? props.context.data.location.default()
+  const alibabaConfig = createMemo(() => {
+    const data = props.context.data as {
+      location?: {
+        config?: { list?: (location?: unknown) => Array<{ type?: string; info?: unknown }> | undefined }
+        default?: () => unknown
+      }
+    }
+    const list = data.location?.config?.list
+    if (typeof list !== "function") return undefined
+    const loc = props.context.location ?? data.location?.default?.()
+    if (!loc) return undefined
+    let entries: Array<{ type?: string; info?: unknown }>
+    try {
+      entries = list(loc) ?? []
+    } catch {
+      return undefined
+    }
+    const merged: { usage_poll_minutes?: unknown; footer_indicator?: unknown } = {}
+    let found = false
+    for (const entry of entries) {
+      if (entry?.type !== "document") continue
+      const alibaba = (
+        entry.info as { alibaba?: { usage_poll_minutes?: unknown; footer_indicator?: unknown } } | undefined
+      )?.alibaba
+      if (!alibaba) continue
+      found = true
+      if (alibaba.usage_poll_minutes !== undefined) merged.usage_poll_minutes = alibaba.usage_poll_minutes
+      if (alibaba.footer_indicator !== undefined) merged.footer_indicator = alibaba.footer_indicator
+    }
+    return found ? merged : undefined
+  })
+  const pollMinutes = createMemo(() => {
+    const value = alibabaConfig()?.usage_poll_minutes
+    return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : 10
+  })
+  const alibabaEnabled = createMemo(() => alibabaConfig()?.footer_indicator !== false)
+  const gated = createMemo(() => Boolean(props.sessionID) && isActive() && isAlibaba() && alibabaEnabled())
+
+  const persistedQuota = createMemo(() => normalizeSessionQuota(session()?.metadata?.alibabaQuota))
+  const [polledQuota, setPolledQuota] = createSignal<SessionQuota | undefined>()
+  const [quotaOffline, setQuotaOffline] = createSignal(false)
+
+  createEffect(() => {
+    setPolledQuota(undefined)
+    setQuotaOffline(false)
+    if (!gated()) return
+    const sessionID = props.sessionID
+    if (!sessionID) return
+    const rpc = props.context.client.rpc(AlibabaUsageRpc)
+    const loc = location()
+    const intervalMs = pollMinutes() * 60_000
+    let cancelled = false
+    const poll = async (refresh: boolean) => {
+      try {
+        const result = await rpc.sessionQuota(
+          refresh ? { sessionID, refresh: true } : { sessionID, minIntervalMs: intervalMs },
+          { location: loc },
+        )
+        if (cancelled) return
+        if (result.snapshot) setPolledQuota(result.snapshot)
+        setQuotaOffline(!result.ok || Boolean(result.needsAuth))
+      } catch {
+        if (!cancelled) setQuotaOffline(true)
+      }
+    }
+    void poll(false)
+    const timer = setInterval(() => void poll(true), intervalMs)
+    onCleanup(() => {
+      cancelled = true
+      clearInterval(timer)
+    })
+  })
+
+  const activeQuota = createMemo(() => {
+    const persisted = persistedQuota()
+    const polled = polledQuota()
+    if (!persisted) return polled
+    if (!polled) return persisted
+    return polled.updatedAt >= persisted.updatedAt ? polled : persisted
+  })
+
+  const quotaLabel = createMemo(() => {
+    if (!alibabaEnabled() || !isAlibaba()) return undefined
+    if (!isActive()) return "quota no activo"
+    const current = activeQuota()
+    if (quotaOffline() && !current) return "quota no conectado"
+    if (!current) return "quota …"
+    return formatFooterQuota(current)
+  })
+
   const status = createMemo(() => {
     if (!props.sessionID) return []
-    const session = props.context.data.session.get(props.sessionID)
-    if (!session) return []
-    const models = props.context.data.location.model.list(session.location)
-    const usage = contextUsage(
-      props.context.data.session.message.list(props.sessionID),
-      models,
-      session.revert?.messageID,
+    if (!session()) return []
+    return [max(), quotaLabel(), usage() ? formatContextUsage(usage()!.tokens, usage()!.percent) : undefined, cost() > 0 ? money.format(cost()) : undefined].filter(
+      (item): item is string => Boolean(item),
     )
-    const cost = props.context.data.session.cost(props.sessionID)
-    const selected = props.context.ui?.model?.current?.()
-    const sessionModel = session.model
-    const activeModel =
-      (selected ? models?.find((m) => m.providerID === selected.providerID && m.id === selected.modelID) : undefined) ??
-      (sessionModel ? models?.find((m) => m.providerID === sessionModel.providerID && m.id === sessionModel.id) : undefined) ??
-      (usage?.modelProviderID && usage?.modelID
-        ? models?.find((m) => m.providerID === usage.modelProviderID && m.id === usage.modelID)
-        : undefined)
-
-    const contextLimit = activeModel?.limit?.context ?? usage?.contextLimit
-    const max = contextLimit ? `max ${Locale.number(contextLimit)}` : undefined
-    return [
-      max,
-      usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
-      cost > 0 ? money.format(cost) : undefined,
-    ].filter((item): item is string => Boolean(item))
   })
   const live = createMemo(() => [scripts(), subagents(), shells()].filter((item): item is string => Boolean(item)))
   const goal = createGoal(props.context, () => props.sessionID)

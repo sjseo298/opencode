@@ -18,7 +18,7 @@ export class Info extends Schema.Class<Info>("Config.Compaction")({
   auto: Schema.Boolean.pipe(optional),
   model: ConfigModel.Selection.pipe(optional).annotate({
     description:
-      "Model to use for conversation compaction. When omitted, the session's active model performs compaction.",
+      "Model to use for conversation compaction, for subagents included. When omitted, the session's active model performs compaction. When configured, compaction fails with an error if that model is unavailable instead of falling back.",
   }),
   background: Schema.Boolean.pipe(optional).annotate({
     description:

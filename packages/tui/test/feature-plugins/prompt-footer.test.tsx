@@ -358,3 +358,81 @@ test("prompt footer counts scripts, subagents with jobs, and shells and opens th
     app.renderer.destroy()
   }
 })
+
+test("prompt footer shows Alibaba quota inactive when idle and monthly + session delta when running", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const [status, setStatus] = createSignal<"idle" | "running">("idle")
+  const [footerIndicator, setFooterIndicator] = createSignal(true)
+  const calls: Array<{ sessionID: string; refresh?: boolean; minIntervalMs?: number }> = []
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: { shortcuts: () => [] },
+    ui: { model: { current: () => ({ providerID: "alibaba-token-plan", modelID: "qwen3-coder-plus" }) } },
+    client: {
+      rpc: () => ({
+        get: () => Promise.resolve(null),
+        events: { on: () => () => {} },
+        sessionQuota: async (input: { sessionID: string; refresh?: boolean; minIntervalMs?: number }) => {
+          calls.push(input)
+          return {
+            ok: true,
+            snapshot: {
+              baselinePercent: 12.0,
+              baselineAt: 1_000,
+              currentPercent: 12.45,
+              updatedAt: 601_000,
+            },
+            sessionUsedPercent: 0.45,
+            monthlyUsedPercent: 12.45,
+          }
+        },
+      }),
+    },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => status(),
+        get: () => ({ id: "session", location: { directory: "/workspace" } }),
+        cost: () => 0,
+        message: { list: () => [] },
+      },
+      job: { list: () => [] },
+      shell: { list: () => [] },
+      location: {
+        default: () => ({ directory: "/workspace" }),
+        config: {
+          list: () => [{ type: "document", info: { alibaba: { usage_poll_minutes: 10, footer_indicator: footerIndicator() } } }],
+        },
+        model: {
+          list: () => [{ providerID: "alibaba-token-plan", id: "qwen3-coder-plus", limit: { context: 131_072 } }],
+        },
+      },
+    },
+  } as unknown as Context
+
+  const app = await testRender(
+    () => <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />,
+    { width: 100, height: 2 },
+  )
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("max 131.1K · quota no activo")
+    expect(calls).toHaveLength(0)
+
+    setStatus("running")
+    await Promise.resolve()
+    await app.renderOnce()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toEqual({ sessionID: "session", minIntervalMs: 600_000 })
+    expect(app.captureCharFrame()).toContain("max 131.1K · quota 12.45% (+0.45%)")
+
+    setFooterIndicator(false)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("quota")
+  } finally {
+    app.renderer.destroy()
+  }
+})

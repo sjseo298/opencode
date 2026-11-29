@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test"
-import { computeNightWindowInfo } from "../src/alibaba-usage.js"
+import {
+  computeNightWindowInfo,
+  computeSessionQuotaDelta,
+  formatFooterQuota,
+  formatSessionQuotaDelta,
+  isAlibabaTokenPlanProvider,
+  normalizeSessionQuota,
+  reconcileSessionQuota,
+  type TokenPlan,
+} from "../src/alibaba-usage.js"
 
 // The night window is 14:00–00:00 UTC daily (22:00–08:00 UTC+8). isActive and the
 // countdown are pure UTC math, so they are deterministic regardless of the host
@@ -40,4 +49,56 @@ test("window flips to inactive exactly at the 00:00 UTC end boundary", () => {
   const info = computeNightWindowInfo(Date.UTC(2026, 10, 24, 0, 0, 0))
   expect(info.isActive).toBe(false)
   expect(info.countdown.trim()).toBe("14h 0m")
+})
+
+test("identifies Alibaba Token Plan provider IDs", () => {
+  expect(isAlibabaTokenPlanProvider("alibaba-token-plan")).toBe(true)
+  expect(isAlibabaTokenPlanProvider("alibaba-token-plan-cn")).toBe(true)
+  expect(isAlibabaTokenPlanProvider("openai")).toBe(false)
+  expect(isAlibabaTokenPlanProvider(undefined)).toBe(false)
+})
+
+test("reconcileSessionQuota captures baseline, accumulates session delta, and re-anchors on cycle reset", () => {
+  const plan = (usedPercent: number, checkedAt: number, resetAt = 2_000_000): TokenPlan => ({
+    ok: true,
+    hasQuotaData: true,
+    usedPercent,
+    remainingPercent: 100 - usedPercent,
+    resetAt,
+    checkedAt,
+  })
+
+  const initial = reconcileSessionQuota(undefined, plan(12.0, 1_000))
+  expect(initial).toEqual({
+    baselinePercent: 12.0,
+    baselineAt: 1_000,
+    baselineResetAt: 2_000_000,
+    currentPercent: 12.0,
+    updatedAt: 1_000,
+    resetAt: 2_000_000,
+  })
+  expect(computeSessionQuotaDelta(initial)).toBe(0)
+  expect(formatSessionQuotaDelta(0)).toBe("+0%")
+  expect(formatFooterQuota(initial)).toBe("quota 12.00% (+0%)")
+
+  const updated = reconcileSessionQuota(initial, plan(12.45, 601_000))
+  expect(updated.baselinePercent).toBe(12.0)
+  expect(updated.baselineAt).toBe(1_000)
+  expect(updated.currentPercent).toBe(12.45)
+  expect(computeSessionQuotaDelta(updated)).toBeCloseTo(0.45, 6)
+  expect(formatFooterQuota(updated)).toBe("quota 12.45% (+0.45%)")
+
+  // Next billing cycle resets baseline cleanly
+  const nextCycle = reconcileSessionQuota(updated, plan(0.15, 3_000_000, 5_000_000))
+  expect(nextCycle.baselinePercent).toBe(0.15)
+  expect(nextCycle.baselineResetAt).toBe(5_000_000)
+  expect(computeSessionQuotaDelta(nextCycle)).toBe(0)
+
+  // Rollover (lower percent without resetAt change) also re-anchors cleanly
+  const rolled = reconcileSessionQuota(updated, plan(1.0, 700_000))
+  expect(rolled.baselinePercent).toBe(1.0)
+  expect(computeSessionQuotaDelta(rolled)).toBe(0)
+
+  expect(normalizeSessionQuota(updated)).toEqual(updated)
+  expect(normalizeSessionQuota({ invalid: true })).toBeUndefined()
 })

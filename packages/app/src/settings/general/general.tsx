@@ -24,9 +24,12 @@ import { SettingsRow } from "@/settings/row"
 import { createShellOptions } from "./behavior"
 import {
   createOptimisticSetting,
+  createServerAlibabaController,
   createServerCompactionModelController,
   createServerObjectivesController,
+  DEFAULT_ALIBABA_UI_CONFIG,
   DEFAULT_OBJECTIVES_UI_CONFIG,
+  type AlibabaSettingsController,
   type CompactionModelSettingsController,
   type ObjectivesSettingsController,
   type ShellSettingsController,
@@ -749,11 +752,62 @@ const LanguageSetting = () => {
   )
 }
 
+export const AlibabaSettingsSection: Component<{
+  controller: AlibabaSettingsController
+}> = (props) => {
+  const language = useLanguage()
+
+  const pollIntervalOptions = createMemo(() =>
+    [1, 5, 10, 15, 30, 60].map((v) => ({
+      value: v,
+      label: `${v} ${language.t("settings.alibaba.suffix.minutes")}${v === DEFAULT_ALIBABA_UI_CONFIG.usage_poll_minutes ? " (default)" : ""}`,
+    })),
+  )
+
+  return (
+    <section class="settings-section" aria-label={language.t("settings.alibaba.section.title")}>
+      <h3 class="settings-section-title">{language.t("settings.alibaba.section.title")}</h3>
+      <SettingsList>
+        <SettingsRow
+          title={language.t("settings.alibaba.row.pollInterval.title")}
+          description={language.t("settings.alibaba.row.pollInterval.description")}
+        >
+          <Select
+            data-action="settings-alibaba-usage-poll-minutes"
+            options={pollIntervalOptions()}
+            current={
+              pollIntervalOptions().find((o) => o.value === props.controller.current().usage_poll_minutes) ??
+              pollIntervalOptions()[2]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("usage_poll_minutes", o.value)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.alibaba.row.quotaIndicator.title")}
+          description={language.t("settings.alibaba.row.quotaIndicator.description")}
+        >
+          <div data-action="settings-alibaba-footer-indicator">
+            <Switch
+              checked={props.controller.current().footer_indicator}
+              onChange={(checked) => props.controller.update("footer_indicator", checked)}
+            />
+          </div>
+        </SettingsRow>
+      </SettingsList>
+    </section>
+  )
+}
+
 export const SettingsGeneral: Component = () => {
   const language = useLanguage()
   const platform = usePlatform()
   const settings = useSettings()
   const surface = useSettingsSurface()
+  const alibabaController = createServerAlibabaController(() => surface.server()?.connection)
   const objectivesController = createServerObjectivesController(() => surface.server()?.connection)
   const compactionModelController = createServerCompactionModelController(() => surface.server()?.connection)
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -963,6 +1017,8 @@ export const SettingsGeneral: Component = () => {
         </section>
 
         <ObjectivesProtocolSection controller={objectivesController} />
+
+        <AlibabaSettingsSection controller={alibabaController} />
 
         <PluginSettingsSections page="general" />
       </div>

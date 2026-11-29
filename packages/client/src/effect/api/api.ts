@@ -1515,6 +1515,7 @@ export type ExperimentalGenerateImageInput = {
   readonly n?: number | undefined
   readonly aspect?: Generate.ImageAspect | undefined
   readonly resolution?: Generate.ImageResolution | undefined
+  readonly providerOptions?: { readonly [x: string]: unknown } | undefined
 }
 export type ExperimentalGenerateImageOutput = Generate.ImageResult
 export type ExperimentalGenerateImageOperation<E = never> = (
@@ -3092,6 +3093,12 @@ export type ExperimentalConfigUpdateInput = {
         readonly llamacpp_kv_offload?: boolean | null | undefined
         readonly llamacpp_slot_save_path?: string | null | undefined
         readonly subagent_model?: string | null | undefined
+      }
+    | undefined
+  readonly alibaba?:
+    | {
+        readonly usage_poll_minutes?: number | null | undefined
+        readonly footer_indicator?: boolean | null | undefined
       }
     | undefined
 }

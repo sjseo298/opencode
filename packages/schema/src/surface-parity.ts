@@ -114,4 +114,6 @@ export const SHARED_SERVER_SETTINGS: readonly SettingParityEntry[] = [
   { path: "objectives.llamacpp_kv_offload", surfaces: ["tui", "web"] },
   { path: "objectives.llamacpp_slot_save_path", surfaces: ["tui", "web"] },
   { path: "objectives.subagent_model", surfaces: ["tui", "web"] },
+  { path: "alibaba.usage_poll_minutes", surfaces: ["tui", "web"] },
+  { path: "alibaba.footer_indicator", surfaces: ["tui", "web"] },
 ]

@@ -187,6 +187,22 @@ Tokens de tema por rol semántico (no por color) con esquema extensible del tema
 - **Agentes / skills / commands**: definidos y resueltos en Core — `core/src/{agent.ts, skill/, command.ts}`; sus superficies de configuración son grupos del Protocol (`agent`, `model`, `skill`, `command`), con scoping por *Location* (directorio + workspace opcional) a través de la capa de servicios instanciada (`core/src/instance/*`).
 - **MCP**: integración con el cliente oficial en `packages/core/src/mcp/{client.ts:28, stdio.ts:3, oauth.ts:17}` (transporte stdio + OAuth); expuesto como recurso `mcp` del API (list/add/remove/connect/disconnect/resource).
 
+### 6.1 Seguimiento de cuota de Alibaba Token Plan (global mensual + consumo de sesión)
+
+El indicador de cuota en la barra inferior (junto al límite máximo de contexto) sigue el principio de **contrato único en `@opencode/schema` + persistencia durable en `session.metadata` + propagación por SSE**, manteniendo paridad estricta entre TUI y Web/Desktop:
+
+- **Contrato y lógica pura (`packages/schema/src/alibaba-usage.ts`, `packages/schema/src/config/alibaba.ts`)**:
+  - `SessionQuotaSchema` define el estado durable guardado en `session.metadata.alibabaQuota` (`baselinePercent`, `baselineAt`, `baselineResetAt`, `currentPercent`, `updatedAt`, `resetAt`).
+  - `AlibabaUsageRpc.sessionQuota` expone el método tipado `{ sessionID, refresh?, minIntervalMs? } → SessionQuotaResult`.
+  - Helpers puros compartidos: `isAlibabaTokenPlanProvider` (`alibaba-token-plan` y `alibaba-token-plan-cn`), `normalizeSessionQuota`, `reconcileSessionQuota` (conserva la línea base de inicio de sesión y re-ancla automáticamente si cambia el ciclo mensual o hace rollover), `computeSessionQuotaDelta`, `formatSessionQuotaDelta` y `formatFooterQuota` (`quota <mensual> (+<sesión>)`).
+  - Configuración parametrizable `Config.Alibaba` (`alibaba.usage_poll_minutes`, default `10`; `alibaba.footer_indicator`, default `true`), declarada en `SHARED_SERVER_SETTINGS` (`packages/schema/src/surface-parity.ts`).
+- **Persistencia y captura en Core (`packages/core/src/config.ts`, `packages/core/src/config/normalize.ts`, `packages/core/src/plugin/builtin/alibaba-usage.ts`)**:
+  - `Config.update` persiste parches `patch.alibaba` sobre `opencode.jsonc`; `normalizeAlibaba` acepta tanto `snake_case` como alias `camelCase` (`usagePollMinutes`, `footerIndicator`).
+  - El plugin builtin `opencode.alibaba.usage` implementa `pollSessionQuota`: respeta `minIntervalMs` para evitar consultas redundantes al reanudar una sesión dentro de la ventana de polling, actualiza `session.metadata.alibabaQuota` mediante `ctx.session.update` (emitiendo `session.metadata.updated` por SSE a todos los clientes conectados) y captura la línea base inicial de forma asíncrona (no bloqueante, `Effect.forkDetach`) en el hook `model.request` de la primera petición primaria a Alibaba.
+- **Superficies UI (`packages/tui/src/feature-plugins/prompt/footer.tsx`, `packages/app/src/composer/status-footer.tsx`)**:
+  - Solo consultan `AlibabaUsageRpc.sessionQuota` cuando la sesión está activa (`status === "running"`), usa un modelo Alibaba Token Plan y `footer_indicator` está habilitado; en caso contrario no consultan el gateway y muestran el estado inactivo (`quota no activo` / `quota inactive`).
+  - Reutilizan el estado reactivo de `session.metadata.alibabaQuota` y refrescan cada `usage_poll_minutes` minutos, mostrando simultáneamente el consumo mensual global y el delta de la sesión actual (`quota 12.34% (+0.45%)`), con tooltip detallado en Web y ajustes sincronizados en `dialog-config.tsx` (TUI) y `settings/general/general.tsx` (Web).
+
 ---
 
 ## 7. Build, checks y tests
@@ -220,6 +236,7 @@ Tokens de tema por rol semántico (no por color) con esquema extensible del tema
 | ¿Ejecución y recovery tras crash? | `core/src/session/execution.ts`, `run-coordinator.ts`, `execution/restart.ts` (claim write-ahead) |
 | ¿Un paso = una llamada al modelo? | `packages/core/src/session/runner/step.ts:107` (`llm.stream`) |
 | ¿Dónde está la extensión por plugins/MCP? | `packages/plugin/src/*`; `core/src/{plugin.ts,tool/,agent.ts,mcp/}` |
+| ¿Cómo funciona la cuota de Alibaba Token Plan en footer? | `packages/schema/src/{alibaba-usage.ts,config/alibaba.ts}`; `packages/core/src/plugin/builtin/alibaba-usage.ts`; `packages/tui/src/feature-plugins/prompt/footer.tsx`; `packages/app/src/composer/status-footer.tsx` |
 | ¿Orden de builds y tareas CI? | `turbo.json`; scripts en `package.json` raíz |
 
 ---

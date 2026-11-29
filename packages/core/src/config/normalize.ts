@@ -12,6 +12,7 @@ import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { ConfigAlibaba } from "@opencode/schema/config/alibaba"
 import { ConfigObjectives } from "@opencode/schema/config/objectives"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
@@ -212,6 +213,7 @@ export function normalize(input: unknown): Result {
   normalizeMcp(input, encoded, diagnostics)
   normalizeCompaction(input, encoded, diagnostics)
   normalizeObjectives(input, encoded, diagnostics)
+  normalizeAlibaba(input, encoded, diagnostics)
   normalizePolicies(input, encoded, diagnostics)
   normalizeExperimental(input, encoded, diagnostics)
   normalizeWatcher(input, encoded, diagnostics)
@@ -516,6 +518,36 @@ function normalizeObjectives(
     if (value !== undefined) result[key] = value
   }
   if (Object.keys(result).length || !Object.keys(input.objectives).length) encoded.objectives = result
+}
+
+const alibabaCamelAliases: Readonly<Record<string, keyof typeof ConfigAlibaba.Info.fields>> = {
+  usagePollMinutes: "usage_poll_minutes",
+  footerIndicator: "footer_indicator",
+}
+
+function normalizeAlibaba(
+  input: Record<string, unknown>,
+  encoded: Record<string, unknown>,
+  diagnostics: Diagnostic[],
+) {
+  if (!own(input, "alibaba")) return
+  if (!isRecord(input.alibaba)) {
+    invalid(["alibaba"], diagnostics)
+    return
+  }
+  const raw = { ...input.alibaba }
+  for (const [camel, snake] of Object.entries(alibabaCamelAliases)) {
+    if (own(raw, camel) && !own(raw, snake)) {
+      raw[snake] = raw[camel]
+    }
+  }
+  const result: Record<string, unknown> = {}
+  for (const [key, schema] of Object.entries(ConfigAlibaba.Info.fields)) {
+    if (!own(raw, key)) continue
+    const value = decodeEncoded(schema, raw[key], ["alibaba", key], diagnostics)
+    if (value !== undefined) result[key] = value
+  }
+  if (Object.keys(result).length || !Object.keys(input.alibaba).length) encoded.alibaba = result
 }
 
 // V1 provider lists and `experimental.policies` stay supported and merge into

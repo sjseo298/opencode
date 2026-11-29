@@ -13,6 +13,7 @@ import { ConfigFormatter } from "./config/formatter.js"
 import { ConfigLSP } from "./config/lsp.js"
 import { ConfigMCP } from "./config/mcp.js"
 import { ConfigModel } from "./config/model.js"
+import { ConfigAlibaba } from "./config/alibaba.js"
 import { ConfigObjectives } from "./config/objectives.js"
 import { ConfigPlugin } from "./config/plugin.js"
 import { ConfigPolicy } from "./config/policy.js"
@@ -96,6 +97,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   objectives: ConfigObjectives.Info.pipe(optional).annotate({
     description: "Protocolo de Objetivos (Objectives Protocol) thresholds and behavior settings",
   }),
+  alibaba: ConfigAlibaba.Info.pipe(optional).annotate({
+    description: "Alibaba Token Plan usage indicator settings",
+  }),
   skills: Schema.String.pipe(Schema.Array, optional).annotate({
     description: "Additional paths or URLs to discover skills from",
   }),
@@ -130,6 +134,7 @@ export const Patch = Schema.Struct({
     model: Schema.NullOr(Schema.String).pipe(optional),
   }).pipe(optional),
   objectives: ConfigObjectives.Patch.pipe(optional),
+  alibaba: ConfigAlibaba.Patch.pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

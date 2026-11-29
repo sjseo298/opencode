@@ -1243,6 +1243,7 @@ export function make(options: ClientOptions) {
                 n: input["n"],
                 aspect: input["aspect"],
                 resolution: input["resolution"],
+                providerOptions: input["providerOptions"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],
@@ -2101,7 +2102,12 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], compaction: input?.["compaction"], objectives: input?.["objectives"] },
+              body: {
+                shell: input?.["shell"],
+                compaction: input?.["compaction"],
+                objectives: input?.["objectives"],
+                alibaba: input?.["alibaba"],
+              },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

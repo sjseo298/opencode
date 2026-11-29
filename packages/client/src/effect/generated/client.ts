@@ -986,6 +986,7 @@ const EndpointExperimentalGenerateImage =
           n: input["n"],
           aspect: input["aspect"],
           resolution: input["resolution"],
+          providerOptions: input["providerOptions"],
         },
       }).pipe(
         Effect.mapError(mapClientError),
@@ -2217,7 +2218,12 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
     raw["config.update"]({
-      payload: { shell: input?.["shell"], compaction: input?.["compaction"], objectives: input?.["objectives"] },
+      payload: {
+        shell: input?.["shell"],
+        compaction: input?.["compaction"],
+        objectives: input?.["objectives"],
+        alibaba: input?.["alibaba"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 

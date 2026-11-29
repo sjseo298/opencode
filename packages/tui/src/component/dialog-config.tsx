@@ -170,7 +170,8 @@ export const settings: Setting[] = [
     title: "Compaction model",
     category: "Session",
     path: ["compaction", "model"],
-    description: "Model used for conversation compaction; defaults to the active session model",
+    description:
+      "Model used for conversation compaction, subagents included; an unavailable configured model fails compaction instead of falling back",
     default: "active",
     format: (value) => (!value || value === "active" ? "active model (default)" : String(value)),
     keywords: ["compact", "summary", "llm", "compaction model"],
@@ -613,6 +614,28 @@ export const settings: Setting[] = [
         />
       )),
   },
+  {
+    title: "Token-plan poll interval",
+    category: "Alibaba Token Plan",
+    path: ["alibaba", "usage_poll_minutes"],
+    description: "Minutes between token-plan quota usage polls while the session is active (default: 10 min)",
+    default: 10,
+    step: 1,
+    min: 1,
+    max: 120,
+    format: (value) => `${value} min (def: 10 min)`,
+    keywords: ["alibaba", "token-plan", "quota", "usage", "poll", "interval", "usage_poll_minutes"],
+  },
+  {
+    title: "Token-plan quota indicator",
+    category: "Alibaba Token Plan",
+    path: ["alibaba", "footer_indicator"],
+    description: "Show the token-plan quota consumption in the footer next to the max context (default: on)",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on (def)"],
+    keywords: ["alibaba", "token-plan", "quota", "indicator", "footer", "footer_indicator"],
+  },
 ]
 
 export function settingID(setting: Setting) {
@@ -657,6 +680,18 @@ export function DialogConfig(props: { current?: string }) {
       .at(-1)
   })
 
+  const serverAlibabaConfig = createMemo(() => {
+    const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
+    const merged: Record<string, unknown> = {}
+    for (const entry of entries) {
+      if (entry.type !== "document" || !entry.info.alibaba) continue
+      for (const [k, v] of Object.entries(entry.info.alibaba)) {
+        if (v !== undefined) merged[k] = v
+      }
+    }
+    return merged
+  })
+
   const serverObjectivesConfig = createMemo(() => {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     const merged: Record<string, unknown> = {}
@@ -685,6 +720,9 @@ export function DialogConfig(props: { current?: string }) {
     if (setting.path.join(".") === "compaction.model") return serverCompactionModel() ?? current ?? setting.default
     if (setting.path[0] === "objectives" && setting.path[1]) {
       return serverObjectivesConfig()[setting.path[1]] ?? current ?? setting.default
+    }
+    if (setting.path[0] === "alibaba" && setting.path[1]) {
+      return serverAlibabaConfig()[setting.path[1]] ?? current ?? setting.default
     }
     return current ?? setting.default
   }
@@ -735,6 +773,7 @@ export function DialogConfig(props: { current?: string }) {
     setSaving(true)
     const isCompactionModel = setting.path.join(".") === "compaction.model"
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
+    const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
 
     await Promise.all([
       config.update((draft) => {
@@ -755,6 +794,13 @@ export function DialogConfig(props: { current?: string }) {
         ? [
             client.api.experimental.config.update({
               objectives: { [setting.path[1]!]: next === "" ? null : next },
+            }),
+          ]
+        : []),
+      ...(isAlibabaSetting && client
+        ? [
+            client.api.experimental.config.update({
+              alibaba: { [setting.path[1]!]: next === "" ? null : next },
             }),
           ]
         : []),

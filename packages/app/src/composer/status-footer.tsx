@@ -1,10 +1,22 @@
-import { createMemo, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import {
+  AlibabaUsageRpc,
+  computeSessionQuotaDelta,
+  formatQuotaPercent,
+  formatSessionQuotaDelta,
+  isAlibabaTokenPlanProvider,
+  normalizeSessionQuota,
+  type SessionQuota,
+} from "@opencode/schema/alibaba-usage"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { formatContextLimitCompact, resolveModelContextLimit } from "@/providers/models/context-limit"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useData } from "@/runtime/server/current"
+import { useServerSDK } from "@/runtime/server/client"
+import { useWorkspaceLocation } from "@/workspaces/location"
 
 export function ComposerStatusBar(props: {
   model: ModelSelection
@@ -17,10 +29,141 @@ export function ComposerStatusBar(props: {
 }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const data = useData()
+  const sdk = useServerSDK()
+  const workspace = useWorkspaceLocation()
 
   const activeModel = createMemo(() => props.model.current())
 
   const contextLimit = createMemo(() => resolveModelContextLimit(activeModel()))
+
+  // Token-plan quota indicator for the active Alibaba session, mirroring the TUI footer. Only
+  // queries the gateway while the session is running with an Alibaba model; otherwise it renders
+  // the "not active" state without querying. Shows both global monthly usage and session delta.
+  const isAlibaba = createMemo(() => isAlibabaTokenPlanProvider(activeModel()?.provider.id))
+  const isRunning = createMemo(() => (props.sessionID ? data.session.status(props.sessionID) === "running" : false))
+  const session = createMemo(() => (props.sessionID ? data.session.get(props.sessionID) : undefined))
+  const documents = createMemo(() => data.location.config.list({ directory: workspace().directory }))
+
+  const alibabaConfig = createMemo(() => {
+    const docs = documents()
+
+    if (docs === undefined) return undefined
+
+    let usagePollMinutes: number | undefined
+    let footerIndicator: boolean | undefined
+    let found = false
+
+    for (const entry of docs) {
+      if (entry.type !== "document" || entry.info.alibaba === undefined) continue
+      found = true
+
+      if (entry.info.alibaba.usage_poll_minutes !== undefined) {
+        usagePollMinutes = entry.info.alibaba.usage_poll_minutes
+      }
+
+      if (entry.info.alibaba.footer_indicator !== undefined) {
+        footerIndicator = entry.info.alibaba.footer_indicator
+      }
+    }
+
+    if (!found) return undefined
+
+    return { usage_poll_minutes: usagePollMinutes, footer_indicator: footerIndicator }
+  })
+
+  const pollMinutes = createMemo(() => {
+    const value = alibabaConfig()?.usage_poll_minutes
+
+    return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : 10
+  })
+
+  const footerEnabled = createMemo(() => alibabaConfig()?.footer_indicator !== false)
+  const gated = createMemo(() => Boolean(props.sessionID) && isRunning() && isAlibaba() && footerEnabled())
+
+  const persistedQuota = createMemo(() => normalizeSessionQuota(session()?.metadata?.alibabaQuota))
+  const [polledQuota, setPolledQuota] = createSignal<SessionQuota | undefined>()
+  const [quotaOffline, setQuotaOffline] = createSignal(false)
+
+  createEffect(() => {
+    setPolledQuota(undefined)
+    setQuotaOffline(false)
+
+    if (!gated()) return
+    const sessionID = props.sessionID
+
+    if (!sessionID) return
+    const rpc = sdk.api.rpc(AlibabaUsageRpc)
+    const directory = workspace().directory
+    const intervalMs = pollMinutes() * 60_000
+    let cancelled = false
+
+    const poll = async (refresh: boolean) => {
+      try {
+        const result = await rpc.sessionQuota(
+          refresh ? { sessionID, refresh: true } : { sessionID, minIntervalMs: intervalMs },
+          { location: { directory } },
+        )
+
+        if (cancelled) return
+
+        if (result.snapshot) setPolledQuota(result.snapshot)
+        setQuotaOffline(!result.ok || Boolean(result.needsAuth))
+      } catch {
+        if (!cancelled) setQuotaOffline(true)
+      }
+    }
+
+    void poll(false)
+    const timer = setInterval(() => void poll(true), intervalMs)
+
+    onCleanup(() => {
+      cancelled = true
+      clearInterval(timer)
+    })
+  })
+
+  const activeQuota = createMemo(() => {
+    const persisted = persistedQuota()
+    const polled = polledQuota()
+
+    if (!persisted) return polled
+
+    if (!polled) return persisted
+
+    return polled.updatedAt >= persisted.updatedAt ? polled : persisted
+  })
+
+  const quotaLabel = createMemo(() => {
+    if (!props.sessionID) return undefined
+
+    if (!footerEnabled() || !isAlibaba()) return undefined
+
+    if (!isRunning()) return language.t("composer.footer.quotaNotActive")
+    const current = activeQuota()
+
+    if (quotaOffline() && !current) return language.t("composer.footer.quotaOffline")
+
+    if (!current) return language.t("composer.footer.quotaPending")
+
+    return language.t("composer.footer.quota", {
+      monthly: formatQuotaPercent(current.currentPercent),
+      session: formatSessionQuotaDelta(computeSessionQuotaDelta(current)),
+    })
+  })
+
+  const quotaTooltip = createMemo(() => {
+    const current = activeQuota()
+
+    if (!isRunning() || !current) return undefined
+
+    return language.t("composer.footer.quota.tooltip", {
+      monthly: formatQuotaPercent(current.currentPercent),
+      session: formatSessionQuotaDelta(computeSessionQuotaDelta(current)),
+      baseline: formatQuotaPercent(current.baselinePercent),
+      minutes: String(pollMinutes()),
+    })
+  })
 
   const percent = createMemo(() => {
     const limit = contextLimit()
@@ -31,7 +174,7 @@ export function ComposerStatusBar(props: {
     return Math.round((used / limit) * 100)
   })
 
-  const visible = createMemo(() => Boolean(contextLimit() || props.autoApprove?.active || (props.tokens ?? 0) > 0))
+  const visible = createMemo(() => Boolean(contextLimit() || props.autoApprove?.active || (props.tokens ?? 0) > 0 || quotaLabel()))
 
   const openContextLimit = async () => {
     const current = activeModel()
@@ -68,8 +211,41 @@ export function ComposerStatusBar(props: {
               </Tooltip>
             )}
           </Show>
+          <Show when={quotaLabel()}>
+            {(label) => (
+              <>
+                <Show when={contextLimit()}>
+                  <span aria-hidden="true" class="text-v2-text-text-faint">
+                    ·
+                  </span>
+                </Show>
+                <Show
+                  when={quotaTooltip()}
+                  fallback={
+                    <span
+                      data-slot="composer-alibaba-quota"
+                      class="inline-flex h-5 items-center whitespace-nowrap font-mono text-[12px] leading-[var(--line-height-compact)] tabular-nums text-v2-text-text-faint"
+                    >
+                      {label()}
+                    </span>
+                  }
+                >
+                  {(tooltip) => (
+                    <Tooltip placement="top" value={tooltip()}>
+                      <span
+                        data-slot="composer-alibaba-quota"
+                        class="inline-flex h-5 items-center whitespace-nowrap font-mono text-[12px] leading-[var(--line-height-compact)] tabular-nums text-v2-text-text-faint"
+                      >
+                        {label()}
+                      </span>
+                    </Tooltip>
+                  )}
+                </Show>
+              </>
+            )}
+          </Show>
           <Show when={(props.tokens ?? 0) > 0}>
-            <Show when={contextLimit()}>
+            <Show when={contextLimit() || quotaLabel()}>
               <span aria-hidden="true" class="text-v2-text-text-faint">
                 ·
               </span>

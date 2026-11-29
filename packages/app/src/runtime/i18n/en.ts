@@ -1819,10 +1819,17 @@ export const dict = {
   "composer.footer.maxContext.tooltip": "Context window limit: {{limit}} tokens (click to adjust)",
   "composer.footer.autoApprove": "Auto-approve",
   "composer.footer.autoApprove.tooltip": "Auto-approve mode active — permission prompts are skipped (click to disable)",
+  "composer.footer.quotaNotActive": "quota inactive",
+  "composer.footer.quotaOffline": "quota not connected",
+  "composer.footer.quotaPending": "quota …",
+  "composer.footer.percent": "quota {{percent}}",
+  "composer.footer.quota": "quota {{monthly}} ({{session}})",
+  "composer.footer.quota.tooltip":
+    "Alibaba Token Plan — Monthly: {{monthly}} · Session: {{session}} (start: {{baseline}}) · Poll every {{minutes}} min",
 
   "settings.compactionModel.title": "Compaction model",
   "settings.compactionModel.description":
-    "LLM used for conversation compaction; returns to the session's active model once compaction completes.",
+    "LLM used for conversation compaction, subagents included; fails with an error when unavailable instead of falling back. When unset, the session's active model compacts.",
   "settings.compactionModel.activeDefault": "Active model (default)",
 
   "settings.objectives.section.title": "Objectives Protocol",
@@ -1890,6 +1897,14 @@ export const dict = {
   "settings.objectives.row.subagentModel.description":
     "Model used when spawning child subagents; defaults to the parent session's active model.",
   "settings.objectives.row.subagentModel.default": "Parent session model (default)",
+  "settings.alibaba.section.title": "Alibaba Token Plan",
+  "settings.alibaba.row.pollInterval.title": "Usage poll interval (usage_poll_minutes)",
+  "settings.alibaba.row.pollInterval.description":
+    "Minutes between token-plan quota usage polls while the session is active (default: 10 min).",
+  "settings.alibaba.row.quotaIndicator.title": "Token-plan quota indicator (footer_indicator)",
+  "settings.alibaba.row.quotaIndicator.description":
+    "Show the token-plan quota consumption in the footer next to the max context (default: on).",
+  "settings.alibaba.suffix.minutes": "min",
 }
 
 export default dict

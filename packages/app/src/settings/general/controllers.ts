@@ -527,6 +527,92 @@ export function createServerObjectivesController(server: Accessor<ServerConnecti
   }
 }
 
+export type AlibabaSettingsValues = {
+  usage_poll_minutes: number
+  footer_indicator: boolean
+}
+
+export const DEFAULT_ALIBABA_UI_CONFIG: AlibabaSettingsValues = {
+  usage_poll_minutes: 10,
+  footer_indicator: true,
+}
+
+export function createServerAlibabaController(server: Accessor<ServerConnection.Any | undefined>) {
+  const language = useLanguage()
+
+  let lastSynced: AlibabaSettingsValues = { ...DEFAULT_ALIBABA_UI_CONFIG }
+
+  const setting = createOptimisticSetting({
+    source: useServerCtx(server),
+    initial: DEFAULT_ALIBABA_UI_CONFIG,
+    initialMeta: Array.of<unknown>(),
+    load: async (context) => {
+      const entries = await context.sdk.api.config.get().catch(() => [])
+
+      const merged: AlibabaSettingsValues = { ...DEFAULT_ALIBABA_UI_CONFIG }
+
+      for (const entry of entries) {
+        if (entry.type !== "document" || !entry.info.alibaba) continue
+        const obj = entry.info.alibaba
+
+        if (obj.usage_poll_minutes !== undefined) merged.usage_poll_minutes = obj.usage_poll_minutes
+
+        if (obj.footer_indicator !== undefined) merged.footer_indicator = obj.footer_indicator
+      }
+
+      lastSynced = { ...merged }
+
+      return {
+        meta: Array.of<unknown>(),
+        value: merged,
+      }
+    },
+    write: async (value, context) => {
+      const keys: Array<keyof AlibabaSettingsValues> = ["usage_poll_minutes", "footer_indicator"]
+
+      const patch: { [K in keyof AlibabaSettingsValues]?: AlibabaSettingsValues[K] | null } = {}
+
+      const assign = <K extends keyof AlibabaSettingsValues>(key: K) => {
+        const next = value[key]
+
+        patch[key] = next ?? null
+      }
+
+      for (const key of keys) {
+        if (value[key] !== lastSynced[key]) {
+          assign(key)
+        }
+      }
+
+      if (Object.keys(patch).length === 0) return
+
+      await context.sdk.api.experimental.config.update({ alibaba: patch })
+      lastSynced = { ...value }
+    },
+    onError: (failure) =>
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description:
+          failure.kind === "timeout"
+            ? language.t("home.sessions.load.timeout")
+            : failure.message || language.t("common.requestFailed"),
+      }),
+  })
+
+  return {
+    current: setting.value,
+    update: <K extends keyof AlibabaSettingsValues>(key: K, value: AlibabaSettingsValues[K]) => {
+      setting.select({ ...setting.value(), [key]: value })
+    },
+    resetDefaults: () => {
+      setting.select({ ...DEFAULT_ALIBABA_UI_CONFIG })
+    },
+  }
+}
+
+export type AlibabaSettingsController = ReturnType<typeof createServerAlibabaController>
+
 export type ShellSettingsController = ReturnType<typeof createServerShellController>
 
 export type CompactionModelSettingsController = ReturnType<typeof createServerCompactionModelController>

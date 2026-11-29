@@ -1,6 +1,6 @@
 export * as AlibabaUsage from "./alibaba-usage.js"
 
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { Rpc } from "./rpc.js"
 import { optional } from "./schema.js"
 
@@ -61,12 +61,49 @@ export const LoginStatusSchema = Schema.Struct({
   message: optional(Schema.String),
 }).annotate({ identifier: "AlibabaUsage.LoginStatus" })
 
+/**
+ * Durable per-session Alibaba Token Plan quota state stored under `session.metadata.alibabaQuota`.
+ * Captures the monthly `usedPercent` baseline when the session starts using an Alibaba model and
+ * updates `currentPercent` on each periodic poll while the session is active.
+ */
+export const SessionQuotaSchema = Schema.Struct({
+  baselinePercent: Schema.Number,
+  baselineAt: Schema.Number,
+  baselineResetAt: optional(Schema.Number),
+  currentPercent: Schema.Number,
+  updatedAt: Schema.Number,
+  resetAt: optional(Schema.Number),
+}).annotate({ identifier: "AlibabaUsage.SessionQuota" })
+
+export type SessionQuota = typeof SessionQuotaSchema.Type
+
+export const SessionQuotaResultSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  needsAuth: optional(Schema.Boolean),
+  snapshot: optional(SessionQuotaSchema),
+  sessionUsedPercent: optional(Schema.Number),
+  monthlyUsedPercent: optional(Schema.Number),
+  error: optional(Schema.String),
+}).annotate({ identifier: "AlibabaUsage.SessionQuotaResult" })
+
+export type SessionQuotaResult = typeof SessionQuotaResultSchema.Type
+
 export const AlibabaUsageRpc = Rpc.define({
   id: "alibaba.usage",
   methods: {
     tokenPlan: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ refresh: optional(Schema.Boolean) })),
       output: Schema.toStandardSchemaV1(TokenPlanSchema),
+    },
+    sessionQuota: {
+      input: Schema.toStandardSchemaV1(
+        Schema.Struct({
+          sessionID: Schema.String,
+          refresh: optional(Schema.Boolean),
+          minIntervalMs: optional(Schema.Number),
+        }),
+      ),
+      output: Schema.toStandardSchemaV1(SessionQuotaResultSchema),
     },
     discountedModels: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ refresh: optional(Schema.Boolean) })),
@@ -288,6 +325,72 @@ export function formatQuotaPercent(value: number): string {
   if (clamped === 100) return "100%"
   if (clamped < 0.01) return "<0.01%"
   return `${clamped.toFixed(2)}%`
+}
+
+/** Returns true when the given provider ID belongs to Alibaba Token Plan. */
+export function isAlibabaTokenPlanProvider(providerID: string | undefined): boolean {
+  return providerID === "alibaba-token-plan" || providerID === "alibaba-token-plan-cn"
+}
+
+const decodeSessionQuotaOption = Schema.decodeUnknownOption(SessionQuotaSchema)
+
+/** Safely decodes a persisted `session.metadata.alibabaQuota` value. */
+export function normalizeSessionQuota(raw: unknown): SessionQuota | undefined {
+  return Option.getOrUndefined(decodeSessionQuotaOption(raw))
+}
+
+/**
+ * Reconciles an existing per-session quota snapshot with a fresh `TokenPlan` reading.
+ * Preserves the initial session baseline across polls, and re-anchors the baseline if the
+ * monthly billing cycle resets or the cumulative percentage rolls over.
+ */
+export function reconcileSessionQuota(existing: SessionQuota | undefined, next: TokenPlan): SessionQuota {
+  const cycleChanged =
+    existing?.baselineResetAt !== undefined &&
+    next.resetAt !== undefined &&
+    existing.baselineResetAt !== next.resetAt
+  const rolledOver = existing !== undefined && next.usedPercent < existing.baselinePercent
+
+  if (!existing || cycleChanged || rolledOver) {
+    return {
+      baselinePercent: next.usedPercent,
+      baselineAt: next.checkedAt,
+      ...(next.resetAt !== undefined ? { baselineResetAt: next.resetAt } : {}),
+      currentPercent: next.usedPercent,
+      updatedAt: next.checkedAt,
+      ...(next.resetAt !== undefined ? { resetAt: next.resetAt } : {}),
+    }
+  }
+
+  return {
+    baselinePercent: existing.baselinePercent,
+    baselineAt: existing.baselineAt,
+    ...(existing.baselineResetAt !== undefined
+      ? { baselineResetAt: existing.baselineResetAt }
+      : next.resetAt !== undefined
+        ? { baselineResetAt: next.resetAt }
+        : {}),
+    currentPercent: next.usedPercent,
+    updatedAt: next.checkedAt,
+    ...(next.resetAt !== undefined ? { resetAt: next.resetAt } : {}),
+  }
+}
+
+/** Computes the quota percentage consumed during this session since its baseline was captured. */
+export function computeSessionQuotaDelta(snapshot: SessionQuota): number {
+  return Math.min(100, Math.max(0, snapshot.currentPercent - snapshot.baselinePercent))
+}
+
+/** Formats the session consumption delta with a leading `+`, e.g. `+0%`, `+<0.01%`, `+0.45%`. */
+export function formatSessionQuotaDelta(delta: number): string {
+  return `+${formatQuotaPercent(delta)}`
+}
+
+/** Formats both global monthly usage and current session delta for compact footer bars. */
+export function formatFooterQuota(snapshot: SessionQuota): string {
+  const monthly = formatQuotaPercent(snapshot.currentPercent)
+  const session = formatSessionQuotaDelta(computeSessionQuotaDelta(snapshot))
+  return `quota ${monthly} (${session})`
 }
 
 /** Night-window promotion hours used by Token Plan discounts, in UTC+8. */

@@ -541,11 +541,17 @@ export const layer = (options?: Options) =>
                       withShell,
                       modify(withShell, ["compaction", "model"], patch.compaction.model ?? undefined, options),
                     )
-              if (!patch.objectives) return withCompaction
-              return Object.entries(patch.objectives).reduce((acc, [key, val]) => {
+              const withObjectives = !patch.objectives
+                ? withCompaction
+                : Object.entries(patch.objectives).reduce((acc, [key, val]) => {
+                    if (val === undefined) return acc
+                    return applyEdits(acc, modify(acc, ["objectives", key], val ?? undefined, options))
+                  }, withCompaction)
+              if (!patch.alibaba) return withObjectives
+              return Object.entries(patch.alibaba).reduce((acc, [key, val]) => {
                 if (val === undefined) return acc
-                return applyEdits(acc, modify(acc, ["objectives", key], val ?? undefined, options))
-              }, withCompaction)
+                return applyEdits(acc, modify(acc, ["alibaba", key], val ?? undefined, options))
+              }, withObjectives)
             },
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })

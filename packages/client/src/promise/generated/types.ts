@@ -2723,6 +2723,7 @@ export type ConfigEntry =
           llamacpp_slot_save_path?: string
           subagent_model?: string
         }
+        alibaba?: { usage_poll_minutes?: number; footer_indicator?: boolean }
         skills?: Array<string>
         commands?: {
           [x: string]: {
@@ -4270,6 +4271,7 @@ export type ExperimentalGenerateImageInput = {
   readonly n?: number | undefined
   readonly aspect?: `${number}${":"}${number}` | undefined
   readonly resolution?: ("1K" | "2K" | "4K" | (string & {})) | undefined
+  readonly providerOptions?: { readonly [x: string]: JsonValue } | null | undefined
 }
 
 export type ExperimentalGenerateImageOutput = GenerateImageResponse["data"]
@@ -5307,6 +5309,9 @@ export type ExperimentalConfigUpdateInput = {
         readonly llamacpp_slot_save_path?: string | null
         readonly subagent_model?: string | null
       }
+    | undefined
+  readonly alibaba?:
+    | { readonly usage_poll_minutes?: number | null; readonly footer_indicator?: boolean | null }
     | undefined
 }
 

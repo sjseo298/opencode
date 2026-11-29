@@ -23,6 +23,7 @@ describe("cross-surface shared contracts", () => {
       "discountedModels",
       "loginStatus",
       "logout",
+      "sessionQuota",
       "startLogin",
       "tokenPlan",
     ])

@@ -39,6 +39,7 @@ import http from "node:http"
 import { Model } from "@opencode/core/model"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AlibabaUsage, AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
+import { Session } from "@opencode/schema/session"
 import { Clock, Effect, Option, Schema } from "effect"
 import { ProviderRefresh } from "../provider/refresh.js"
 import PROMPT_ALIBABA_LOGIN from "./alibaba-login.txt"
@@ -771,6 +772,7 @@ export const Plugin = define({
     let mediaModels: readonly TokenPlanMediaModel[] = []
     let mediaLoaded = false
     const pendingLogins = new Map<string, PendingLogin>()
+    const seededSessions = new Set<string>()
 
     const readSession = Effect.fn("AlibabaUsagePlugin.readSession")(function* () {
       return Option.getOrUndefined(decodeStoredSession(yield* ctx.storage.get(STORAGE_KEY)))
@@ -781,6 +783,7 @@ export const Plugin = define({
       cached = undefined
       cachedModels = undefined
       cachedMedia = undefined
+      seededSessions.clear()
     })
 
     const fetchUsage = Effect.fn("AlibabaUsagePlugin.fetch")(function* (refresh?: boolean) {
@@ -821,6 +824,68 @@ export const Plugin = define({
 
       if (result.ok) cached = result
       return result
+    })
+
+    const pollSessionQuota = Effect.fn("AlibabaUsagePlugin.pollSessionQuota")(function* (input: {
+      sessionID: string
+      refresh?: boolean
+      minIntervalMs?: number
+    }): Effect.fn.Return<AlibabaUsage.SessionQuotaResult> {
+      const sessionID = Session.ID.make(input.sessionID)
+      const now = yield* Clock.currentTimeMillis
+      const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
+      const existing = AlibabaUsage.normalizeSessionQuota(session?.metadata?.alibabaQuota)
+
+      if (
+        existing &&
+        !input.refresh &&
+        input.minIntervalMs !== undefined &&
+        input.minIntervalMs > 0 &&
+        now - existing.updatedAt < input.minIntervalMs
+      ) {
+        return {
+          ok: true,
+          snapshot: existing,
+          sessionUsedPercent: AlibabaUsage.computeSessionQuotaDelta(existing),
+          monthlyUsedPercent: existing.currentPercent,
+        }
+      }
+
+      const usage: AlibabaUsage.TokenPlan = yield* fetchUsage(true)
+      if (!usage.ok || usage.needsAuth || !usage.hasQuotaData) {
+        return {
+          ok: false,
+          ...(usage.needsAuth ? { needsAuth: true } : {}),
+          ...(usage.error ? { error: usage.error } : {}),
+          ...(existing
+            ? {
+                snapshot: existing,
+                sessionUsedPercent: AlibabaUsage.computeSessionQuotaDelta(existing),
+                monthlyUsedPercent: existing.currentPercent,
+              }
+            : {}),
+        }
+      }
+
+      const next = AlibabaUsage.reconcileSessionQuota(existing, usage)
+      if (session) {
+        yield* ctx.session
+          .update({
+            sessionID,
+            metadata: {
+              ...(session.metadata ?? {}),
+              alibabaQuota: next,
+            },
+          })
+          .pipe(Effect.ignore)
+      }
+
+      return {
+        ok: true,
+        snapshot: next,
+        sessionUsedPercent: AlibabaUsage.computeSessionQuotaDelta(next),
+        monthlyUsedPercent: next.currentPercent,
+      }
     })
 
     const fetchDiscountedModels = Effect.fn("AlibabaUsagePlugin.fetchDiscountedModels")(function* (refresh?: boolean) {
@@ -1062,6 +1127,7 @@ export const Plugin = define({
     yield* ctx.rpc
       .register(AlibabaUsageRpc, {
         tokenPlan: (input) => fetchUsage(input.refresh),
+        sessionQuota: (input) => pollSessionQuota(input),
         discountedModels: (input) => fetchDiscountedModels(input.refresh),
         startLogin: () => startLogin(),
         loginStatus: (input) =>
@@ -1147,6 +1213,26 @@ export const Plugin = define({
           ),
       })
       .pipe(Effect.orDie)
+
+    // Seed the session's Alibaba Token Plan quota baseline asynchronously on its first primary
+    // Alibaba model request so session-delta tracking starts accurately without adding request latency.
+    yield* ctx.session.hook("model.request", (event) =>
+      Effect.gen(function* () {
+        if (event.kind !== "primary") return
+        if (!AlibabaUsage.isAlibabaTokenPlanProvider(event.model.providerID)) return
+        if (seededSessions.has(event.sessionID)) return
+        seededSessions.add(event.sessionID)
+        yield* Effect.forkDetach(
+          Effect.gen(function* () {
+            const session = Option.getOrUndefined(
+              yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.option),
+            )
+            if (AlibabaUsage.normalizeSessionQuota(session?.metadata?.alibabaQuota)) return
+            yield* pollSessionQuota({ sessionID: event.sessionID, refresh: true })
+          }).pipe(Effect.ignore),
+        )
+      }),
+    )
 
     yield* ctx.command.transform((editor) => {
       editor.add({
