@@ -743,12 +743,13 @@ export function DialogConfig(props: { current?: string }) {
     }, config.data)
     // The theme context resolves aliases and missing themes, so it names what is actually shown.
     if (setting.path.join(".") === "theme.name") return themes.selected
-    if (setting.path.join(".") === "compaction.model") return serverCompactionModel() ?? current ?? setting.default
+    // Server-backed settings must reflect the server's opencode.jsonc only (never stale cli.json).
+    if (setting.path.join(".") === "compaction.model") return serverCompactionModel() ?? setting.default
     if (setting.path[0] === "objectives" && setting.path[1]) {
-      return serverObjectivesConfig()[setting.path[1]] ?? current ?? setting.default
+      return serverObjectivesConfig()[setting.path[1]] ?? setting.default
     }
     if (setting.path[0] === "alibaba" && setting.path[1]) {
-      return serverAlibabaConfig()[setting.path[1]] ?? current ?? setting.default
+      return serverAlibabaConfig()[setting.path[1]] ?? setting.default
     }
     return current ?? setting.default
   }
@@ -900,7 +901,7 @@ function DialogCompactionModel(props: { onClose?: () => void }) {
           : [`${m.providerID}/${m.model}${m.variant ? `#${m.variant}` : ""}`]
       })
       .at(-1)
-    return fromServer ?? config.data.compaction?.model ?? "active"
+    return fromServer ?? "active"
   })
 
   const options = createMemo(() => {
