@@ -771,6 +771,7 @@ export const Plugin = define({
     let cachedMedia: TokenPlanMediaModels | undefined
     let mediaModels: readonly TokenPlanMediaModel[] = []
     let mediaLoaded = false
+    let inFlightUsage: Promise<AlibabaUsage.TokenPlan> | undefined
     const pendingLogins = new Map<string, PendingLogin>()
     const seededSessions = new Set<string>()
 
@@ -808,7 +809,14 @@ export const Plugin = define({
       }
 
       const result = yield* Effect.tryPromise({
-        try: () => callTokenPlanGateway(session),
+        try: () => {
+          if (!inFlightUsage) {
+            inFlightUsage = callTokenPlanGateway(session).finally(() => {
+              inFlightUsage = undefined
+            })
+          }
+          return inFlightUsage
+        },
         catch: (error) =>
           ({
             ok: false,
@@ -835,14 +843,9 @@ export const Plugin = define({
       const now = yield* Clock.currentTimeMillis
       const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
       const existing = AlibabaUsage.normalizeSessionQuota(session?.metadata?.alibabaQuota)
+      const throttleMs = input.minIntervalMs !== undefined && input.minIntervalMs > 0 ? input.minIntervalMs : 0
 
-      if (
-        existing &&
-        !input.refresh &&
-        input.minIntervalMs !== undefined &&
-        input.minIntervalMs > 0 &&
-        now - existing.updatedAt < input.minIntervalMs
-      ) {
+      if (existing && !input.refresh && throttleMs > 0 && now - existing.updatedAt < throttleMs) {
         return {
           ok: true,
           snapshot: existing,
@@ -851,7 +854,12 @@ export const Plugin = define({
         }
       }
 
-      const usage: AlibabaUsage.TokenPlan = yield* fetchUsage(true)
+      // Global rate-limit across all open clients and concurrent sessions: reuse the cached
+      // gateway reading if it is still within the configured poll interval.
+      const usage: AlibabaUsage.TokenPlan =
+        !input.refresh && throttleMs > 0 && cached?.ok && cached.hasQuotaData && now - cached.checkedAt < throttleMs
+          ? cached
+          : yield* fetchUsage(true)
       if (!usage.ok || usage.needsAuth || !usage.hasQuotaData) {
         return {
           ok: false,
@@ -1228,7 +1236,7 @@ export const Plugin = define({
               yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.option),
             )
             if (AlibabaUsage.normalizeSessionQuota(session?.metadata?.alibabaQuota)) return
-            yield* pollSessionQuota({ sessionID: event.sessionID, refresh: true })
+            yield* pollSessionQuota({ sessionID: event.sessionID, minIntervalMs: CACHE_TTL_MS })
           }).pipe(Effect.ignore),
         )
       }),

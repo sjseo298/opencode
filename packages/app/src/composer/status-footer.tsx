@@ -98,12 +98,9 @@ export function ComposerStatusBar(props: {
     const intervalMs = pollMinutes() * 60_000
     let cancelled = false
 
-    const poll = async (refresh: boolean) => {
+    const poll = async (minIntervalMs: number) => {
       try {
-        const result = await rpc.sessionQuota(
-          refresh ? { sessionID, refresh: true } : { sessionID, minIntervalMs: intervalMs },
-          { location: { directory } },
-        )
+        const result = await rpc.sessionQuota({ sessionID, minIntervalMs }, { location: { directory } })
 
         if (cancelled) return
 
@@ -114,8 +111,8 @@ export function ComposerStatusBar(props: {
       }
     }
 
-    void poll(false)
-    const timer = setInterval(() => void poll(true), intervalMs)
+    void poll(intervalMs)
+    const timer = setInterval(() => void poll(Math.max(1_000, intervalMs - 2_000)), intervalMs)
 
     onCleanup(() => {
       cancelled = true
