@@ -287,9 +287,45 @@ export const ObjectivesHandoffOutputSchema = Schema.Struct({
 
 export type ObjectivesHandoffOutput = typeof ObjectivesHandoffOutputSchema.Type
 
+export type ReplanContextMode = "compact" | "keep_full"
+
+export const PendingReplanRequestSchema = Schema.Struct({
+  id: Schema.String,
+  reason: Schema.String,
+  userRequest: Schema.String,
+  planModelLabel: optional(Schema.String),
+  executionModelLabel: optional(Schema.String),
+  requestedAt: Schema.Number,
+}).annotate({ identifier: "ObjectivesView.PendingReplanRequest" })
+
+export type PendingReplanRequestView = typeof PendingReplanRequestSchema.Type
+
+const decodePendingReplanOption = Schema.decodeUnknownOption(PendingReplanRequestSchema)
+
+/** Safely decodes `session.metadata.pendingReplan` when a replanning context choice is awaiting user input. */
+export function readPendingReplanRequest(
+  metadata: SessionMetadata | undefined,
+): PendingReplanRequestView | undefined {
+  if (!metadata?.pendingReplan) return undefined
+  return Option.getOrUndefined(decodePendingReplanOption(metadata.pendingReplan))
+}
+
+export const ObjectivesReplanConfirmInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+  contextMode: Schema.Literals(["compact", "keep_full"]),
+}).annotate({ identifier: "ObjectivesView.ReplanConfirmInput" })
+
+export const ObjectivesReplanCancelInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+}).annotate({ identifier: "ObjectivesView.ReplanCancelInput" })
+
+export const ObjectivesReplanCancelOutputSchema = Schema.Struct({
+  ok: Schema.Boolean,
+}).annotate({ identifier: "ObjectivesView.ReplanCancelOutput" })
+
 /**
- * Canonical server-owned RPC for atomic plan approval + compaction barrier + execution handoff.
- * Guarantees fail-closed ordering: settle -> compact (wait for session.compaction.ended) ->
+ * Canonical server-owned RPC for atomic plan approval / replanning context handoff.
+ * Guarantees fail-closed ordering: settle -> optional compact (wait for session.compaction.ended) ->
  * switchModel / session.create -> deliver handoff prompt.
  */
 export const ObjectivesHandoffRpc = Rpc.define({
@@ -298,6 +334,14 @@ export const ObjectivesHandoffRpc = Rpc.define({
     approveAndHandoff: {
       input: Schema.toStandardSchemaV1(ObjectivesHandoffInputSchema),
       output: Schema.toStandardSchemaV1(ObjectivesHandoffOutputSchema),
+    },
+    confirmReplan: {
+      input: Schema.toStandardSchemaV1(ObjectivesReplanConfirmInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesHandoffOutputSchema),
+    },
+    cancelReplan: {
+      input: Schema.toStandardSchemaV1(ObjectivesReplanCancelInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesReplanCancelOutputSchema),
     },
   },
   events: {},
@@ -308,11 +352,13 @@ export function buildReplanHandoffPrompt(input: {
   userRequest: string
   planModelLabel?: string
   compactionSummary?: string
+  contextMode?: ReplanContextMode
 }): string {
-  const parts: string[] = [
-    "Se ha solicitado un nuevo ciclo de planificación (escalación mecánica desde el modelo ejecutor tras compactar el contexto previo).",
-    `Motivo de la re-planificación: ${input.reason}`,
-  ]
+  const modeNote =
+    input.contextMode === "keep_full"
+      ? "Se ha solicitado un nuevo ciclo de planificación (escalación mecánica desde el modelo ejecutor conservando TODO el contexto completo de la sesión actual por decisión del usuario, sin compactar)."
+      : "Se ha solicitado un nuevo ciclo de planificación (escalación mecánica desde el modelo ejecutor tras compactar el contexto previo)."
+  const parts: string[] = [modeNote, `Motivo de la re-planificación: ${input.reason}`]
   if (input.compactionSummary) {
     parts.push(
       `Resumen de lo realizado anteriormente (compactación previa al regreso al modelo de planificación):\n\n${input.compactionSummary}`,
@@ -323,7 +369,7 @@ export function buildReplanHandoffPrompt(input: {
     parts.push(`Ahora tienes el control como modelo de planificación (${input.planModelLabel}).`)
   }
   parts.push(
-    "Instrucción: Investiga lo necesario, define el nuevo Plan de Objetivos (`set_primary` / `add_secondary`) y preséntalo al usuario con `present_plan` antes de ejecutar cambios.",
+    "Instrucción: Investiga lo necesario (exploración de solo lectura permitida), define el nuevo Plan de Objetivos (`set_primary` / `add_secondary`) y preséntalo al usuario con `present_plan` antes de ejecutar cambios.",
   )
   return parts.join("\n\n")
 }

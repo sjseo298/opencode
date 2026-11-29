@@ -71,6 +71,8 @@ import { statusLabel } from "../../component/dialog-workspace-file-changes"
 import { DialogMessage } from "./dialog-message"
 import { DialogFork } from "./dialog-fork"
 import { DialogPlanApproval } from "./dialog-plan-approval"
+import { DialogReplanContext } from "./dialog-replan-context"
+import { readPendingReplanRequest } from "@opencode/schema/objectives"
 import { DialogTimeline } from "./dialog-timeline"
 import { DialogGoUpsell } from "../../component/dialog-go-upsell"
 import { UsageLimitNotice, useLimitNotice, useUsageAlerts } from "../../component/usage"
@@ -803,6 +805,29 @@ export function Session(props: {
       }
     } else if (currentStatus !== "presented_awaiting_confirmation") {
       lastPlanStatus = currentStatus
+    }
+  })
+
+  // One-shot Event Trigger: When the execution model requests a new planning cycle on an active
+  // session, automatically deploy DialogReplanContext so the user chooses whether to compact
+  // the previous context or share it in full with the planning model.
+  let lastReplanID: string | undefined = undefined
+  createEffect(() => {
+    const pendingReplan = readPendingReplanRequest(session()?.metadata)
+    const isRunning = data.session.status(route.sessionID) === "running"
+
+    if (!isRunning && pendingReplan && lastReplanID !== pendingReplan.id) {
+      if (dialog.stack.length === 0) {
+        lastReplanID = pendingReplan.id
+        dialog.replace(() => (
+          <DialogReplanContext
+            sessionID={route.sessionID}
+            request={pendingReplan}
+          />
+        ))
+      }
+    } else if (!pendingReplan) {
+      lastReplanID = undefined
     }
   })
 

@@ -3,6 +3,7 @@ import { lastAssistantWithUsage } from "@opencode/client/solid"
 import type { ShellOutputInput } from "@opencode/client/promise"
 import { getFilename, sameDirectory } from "@opencode/util/path"
 import { useDialog } from "@opencode/ui/context/dialog"
+import { readPendingReplanRequest } from "@opencode/schema/objectives"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scroll-view"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -414,6 +415,38 @@ export function createActiveSessionRegion(input: {
     } else if (currentStatus !== "presented_awaiting_confirmation") {
       if (currentStatus) lastPlanStatusBySession.set(sessionID, currentStatus)
       else lastPlanStatusBySession.delete(sessionID)
+    }
+  })
+
+  // One-shot Event Trigger: When the execution model escalates a new planning cycle on an active
+  // session, automatically deploy DialogReplanContext so the user chooses whether to compact the
+  // previous context or share it in full with the planning model.
+  const lastReplanIdBySession = new Map<string, string>()
+
+  createEffect(() => {
+    const sessionID = input.session.identity.params.id
+
+    if (!sessionID) return
+
+    const pendingReplan = readPendingReplanRequest(data.session.get(sessionID)?.metadata)
+    const isRunning = input.session.data.working()
+    const previousId = lastReplanIdBySession.get(sessionID)
+
+    if (!isRunning && pendingReplan && previousId !== pendingReplan.id) {
+      if (!dialog.active) {
+        lastReplanIdBySession.set(sessionID, pendingReplan.id)
+        void import("../objectives/replan-context-dialog").then(({ DialogReplanContext }) => {
+          if (dialog.active || input.session.identity.params.id !== sessionID) return
+          dialog.show(() => (
+            <DialogReplanContext
+              sessionID={sessionID}
+              request={pendingReplan}
+            />
+          ))
+        })
+      }
+    } else if (!pendingReplan) {
+      lastReplanIdBySession.delete(sessionID)
     }
   })
 

@@ -2,9 +2,12 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { Tool } from "@opencode/schema/tool"
 import {
   HierarchicalObjectivesPlugin,
+  cancelMechanicalReplan,
   executeMechanicalPlanHandoff,
+  executeMechanicalReplanHandoff,
   pendingForcedReplanSessions,
   pendingReplanHandoffSessions,
+  pendingReplanRequests,
   setPrimaryObjective,
   addSecondaryObjective,
   updateSecondaryObjective,
@@ -5649,6 +5652,7 @@ describe("hierarchical-objectives plugin", () => {
     afterEach(() => {
       pendingForcedReplanSessions.clear()
       pendingReplanHandoffSessions.clear()
+      pendingReplanRequests.clear()
     })
 
     test("blocks execution model from calling set_primary and present_plan when a distinct planModel is configured", async () => {
@@ -5753,7 +5757,7 @@ describe("hierarchical-objectives plugin", () => {
         ),
       ).resolves.toBeUndefined()
 
-      // Executing request_replan clears forced lock
+      // Executing request_replan clears forced lock and queues interactive user context choice
       const tool = getRegisteredTool()
       const replanRes = await tool.execute(
         {
@@ -5764,9 +5768,124 @@ describe("hierarchical-objectives plugin", () => {
         { sessionID: sid },
       )
       expect(replanRes.output.success).toBe(true)
-      expect(replanRes.output.message).toContain("REPLAN_INITIATED")
+      expect(replanRes.output.message).toContain("REPLAN_AWAITING_USER_CHOICE")
       expect(pendingForcedReplanSessions.has(sid)).toBe(false)
+      expect(pendingReplanRequests.has(sid)).toBe(true)
+      expect(sessionStore[sid].metadata.pendingReplan?.userRequest).toBe("leer los commits del 10 al 15")
       clearSessionObjectives(sid)
+    })
+
+    test("executeMechanicalReplanHandoff respects user choice: compact vs keep_full context", async () => {
+      const sidCompact = "replan-choice-compact"
+      const sidFull = "replan-choice-full"
+      clearSessionObjectives(sidCompact)
+      clearSessionObjectives(sidFull)
+
+      const calls: string[] = []
+      const sessions: Record<string, any> = {
+        [sidCompact]: {
+          id: sidCompact,
+          model: execModel,
+          metadata: {
+            planModel,
+            executionModel: execModel,
+            pendingReplan: {
+              id: "rp-1",
+              reason: "Nuevo plan",
+              userRequest: "Plan A",
+              requestedAt: Date.now(),
+            },
+          },
+        },
+        [sidFull]: {
+          id: sidFull,
+          model: execModel,
+          metadata: {
+            planModel,
+            executionModel: execModel,
+            pendingReplan: {
+              id: "rp-2",
+              reason: "Nuevo plan con contexto completo",
+              userRequest: "Plan B",
+              requestedAt: Date.now(),
+            },
+          },
+        },
+      }
+
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => sessions[sessionID],
+          update: async ({ sessionID, metadata }: { sessionID: string; metadata: any }) => {
+            sessions[sessionID] = { ...sessions[sessionID], metadata }
+          },
+          wait: async () => undefined,
+          compact: async ({ sessionID }: { sessionID: string }) => {
+            calls.push(`compact:${sessionID}`)
+            return { id: `cmp-${sessionID}` }
+          },
+          switchModel: async ({ sessionID, model }: any) => {
+            calls.push(`switch:${sessionID}:${model.id}`)
+          },
+          prompt: async ({ sessionID, text }: any) => {
+            calls.push(
+              `prompt:${sessionID}:${text.includes("sin compactar") ? "keep_full" : "compact"}`,
+            )
+          },
+          hook: async () => undefined,
+        },
+        event: {
+          subscribe: async function* () {
+            yield {
+              type: "session.compaction.ended",
+              data: { sessionID: sidCompact, inputID: `cmp-${sidCompact}`, text: "Resumen limpio" },
+            }
+          },
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+
+      // Choice 1: compact -> compacts first, switches to planModel, delivers compacted summary
+      const resCompact = await executeMechanicalReplanHandoff({
+        sessionID: sidCompact,
+        contextMode: "compact",
+      })
+      expect(resCompact.ok).toBe(true)
+      expect(resCompact.compacted).toBe(true)
+      expect(calls).toEqual([
+        `compact:${sidCompact}`,
+        `switch:${sidCompact}:${planModel.id}`,
+        `prompt:${sidCompact}:compact`,
+      ])
+      expect(sessions[sidCompact].metadata.pendingReplan).toBeUndefined()
+
+      // Choice 2: keep_full -> skips compaction, switches directly to planModel, shares full context
+      calls.length = 0
+      const resFull = await executeMechanicalReplanHandoff({
+        sessionID: sidFull,
+        contextMode: "keep_full",
+      })
+      expect(resFull.ok).toBe(true)
+      expect(resFull.compacted).toBe(false)
+      expect(calls).toEqual([
+        `switch:${sidFull}:${planModel.id}`,
+        `prompt:${sidFull}:keep_full`,
+      ])
+      expect(sessions[sidFull].metadata.pendingReplan).toBeUndefined()
+
+      // Cancel clears pendingReplan cleanly
+      sessions[sidFull].metadata.pendingReplan = {
+        id: "rp-3",
+        reason: "Cancel test",
+        userRequest: "Plan C",
+        requestedAt: Date.now(),
+      }
+      const cancelled = await cancelMechanicalReplan(sidFull)
+      expect(cancelled.ok).toBe(true)
+      expect(sessions[sidFull].metadata.pendingReplan).toBeUndefined()
     })
 
     test("executeMechanicalPlanHandoff still compacts when dual plan/execution roles are configured", async () => {

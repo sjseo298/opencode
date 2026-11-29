@@ -8,9 +8,12 @@ import {
   isExplicitNewPlanPrompt,
   isObjectivesExecutionPhase,
   ObjectivesHandoffRpc,
+  readPendingReplanRequest,
   readSessionRoleModels,
   sameModelRef,
   type ObjectivesHandoffOutput,
+  type PendingReplanRequestView,
+  type ReplanContextMode,
 } from "@opencode/schema/objectives"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { Tool } from "@opencode/schema/tool"
@@ -489,6 +492,121 @@ export async function executeMechanicalPlanHandoff(input: {
   } finally {
     activeMechanicalHandoffs.delete(sessionID)
   }
+}
+
+export const pendingReplanRequests = new Map<string, PendingReplanRequestView>()
+
+async function clearPendingReplanMetadata(sessionID: string): Promise<void> {
+  pendingReplanRequests.delete(sessionID)
+  pendingReplanHandoffSessions.delete(sessionID)
+  pendingForcedReplanSessions.delete(sessionID)
+  const sessionApi = activePluginContext?.session
+  if (!sessionID || sessionID === "default-session" || typeof sessionApi?.get !== "function" || typeof sessionApi?.update !== "function") {
+    return
+  }
+  const sess = await sessionApi.get({ sessionID }).catch(() => undefined)
+  if (!sess?.metadata || !("pendingReplan" in sess.metadata)) return
+  const nextMetadata: Record<string, unknown> = { ...sess.metadata }
+  delete nextMetadata.pendingReplan
+  await sessionApi.update({ sessionID, metadata: nextMetadata }).catch(() => undefined)
+}
+
+/**
+ * Atomic, fail-closed server-side replan handoff triggered after the user chooses in the native
+ * dialog whether to compact the previous context (`compact`) or share the full context (`keep_full`)
+ * with the planning model.
+ */
+export async function executeMechanicalReplanHandoff(input: {
+  sessionID: string
+  contextMode: ReplanContextMode
+}): Promise<ObjectivesHandoffOutput> {
+  const { sessionID, contextMode } = input
+  if (!sessionID || sessionID === "default-session") {
+    return { ok: false, compacted: false, error: "Invalid sessionID." }
+  }
+  if (activeMechanicalHandoffs.has(sessionID)) {
+    return { ok: false, compacted: false, error: "A handoff is already in progress for this session." }
+  }
+  const sessionApi = activePluginContext?.session
+  if (!sessionApi) {
+    return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
+  }
+
+  activeMechanicalHandoffs.add(sessionID)
+  try {
+    if (typeof sessionApi.wait === "function") {
+      await sessionApi.wait({ sessionID }).catch(() => undefined)
+    }
+
+    const sess =
+      typeof sessionApi.get === "function" ? await sessionApi.get({ sessionID }).catch(() => undefined) : undefined
+    const pending = readPendingReplanRequest(sess?.metadata) ?? pendingReplanRequests.get(sessionID)
+    if (!pending) {
+      return { ok: false, compacted: false, error: "No pending replanning request found for this session." }
+    }
+
+    const roles = readSessionRoleModels(sess?.metadata)
+    const planModel = roles.planModel
+    const planModelLabel = planModel ? formatExecutionModelRef(planModel) : pending.planModelLabel
+
+    let compacted = false
+    let compactionSummary: string | undefined
+    if (contextMode === "compact") {
+      const barrier = await runCompactionBarrier(sessionID)
+      if (!barrier.ok) {
+        return {
+          ok: false,
+          compacted: false,
+          error: `Compactación previa fallida — re-planificación cancelada para proteger el contexto: ${barrier.error}`,
+        }
+      }
+      compacted = true
+      compactionSummary = barrier.summary || undefined
+    }
+
+    await clearPendingReplanMetadata(sessionID)
+
+    if (planModel) {
+      const switchErr = await applyExecutionModel(sessionID, planModel)
+      if (switchErr) {
+        return { ok: false, compacted, error: switchErr }
+      }
+    }
+
+    if (typeof sessionApi.prompt === "function") {
+      await sessionApi.prompt({
+        sessionID,
+        text: buildReplanHandoffPrompt({
+          reason: pending.reason,
+          userRequest: pending.userRequest,
+          planModelLabel,
+          compactionSummary,
+          contextMode,
+        }),
+        metadata: { planReplan: true },
+      })
+    }
+
+    return {
+      ok: true,
+      targetSessionID: sessionID,
+      compacted,
+      ...(compactionSummary ? { compactionSummary } : {}),
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      compacted: false,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  } finally {
+    activeMechanicalHandoffs.delete(sessionID)
+  }
+}
+
+export async function cancelMechanicalReplan(sessionID: string): Promise<{ ok: boolean }> {
+  await clearPendingReplanMetadata(sessionID)
+  return { ok: true }
 }
 
 export interface PrimaryObjective {
@@ -5698,57 +5816,76 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
         : undefined
     const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
     const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
+    const executionModelLabel = sess?.model
+      ? formatExecutionModelRef({
+          providerID: sess.model.providerID,
+          id: sess.model.id,
+          ...(sess.model.variant ? { variant: sess.model.variant } : {}),
+        })
+      : undefined
 
-    // Mechanical async handoff: lock this execution turn immediately via pendingReplanHandoffSessions,
-    // wait for current execution turn to finish, run strict fail-closed compaction barrier
-    // (configured compaction.model), switch to planModel (via LocalModelGuard),
-    // and deliver the compacted summary + user's request to restart the planning cycle.
+    const cfg = getObjectivesConfig(sessionID)
+    const isUnattended =
+      existingPo?.unattended === true ||
+      cfg.unattended === true ||
+      (typeof process !== "undefined" &&
+        (process.env.OPENCODE_UNATTENDED === "true" || process.env.UNATTENDED === "true"))
+
+    const pendingRequest: PendingReplanRequestView = {
+      id: `replan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      reason,
+      userRequest,
+      ...(planModelLabel ? { planModelLabel } : {}),
+      ...(executionModelLabel ? { executionModelLabel } : {}),
+      requestedAt: Date.now(),
+    }
+    pendingReplanRequests.set(sessionID, pendingRequest)
+
+    // In unattended / headless mode there is no human to click the dialog: auto-compact & hand off.
+    if (isUnattended) {
+      if (sessionID && sessionID !== "default-session" && sessionApi) {
+        pendingReplanHandoffSessions.add(sessionID)
+        void executeMechanicalReplanHandoff({ sessionID, contextMode: "compact" }).finally(() => {
+          pendingReplanHandoffSessions.delete(sessionID)
+        })
+      }
+      const message =
+        `REPLAN_INITIATED: Compaction and handoff to the planning model` +
+        (planModelLabel ? ` (${planModelLabel})` : "") +
+        ` have been triggered mechanically (unattended mode). STOP IMMEDIATELY — yield control now.`
+      return {
+        output: {
+          success: true,
+          message,
+          tree: treeOf(sessionID),
+          mode: "request_replan",
+        },
+        content: message,
+      }
+    }
+
+    // Interactive mode: persist pendingReplan in session metadata so TUI & Web/Desktop open the
+    // native context-choice dialog (compact context vs share full context with planning model),
+    // and lock this execution turn immediately via pendingReplanHandoffSessions.
     if (sessionID && sessionID !== "default-session" && sessionApi) {
       pendingReplanHandoffSessions.add(sessionID)
-      void (async () => {
-        try {
-          const barrier = await runCompactionBarrier(sessionID)
-          if (!barrier.ok) {
-            if (typeof sessionApi.prompt === "function") {
-              await sessionApi
-                .prompt({
-                  sessionID,
-                  text: `⚠️ [REPLAN ABORTADO — FALLO DE COMPACTACIÓN]: No se pudo completar la compactación previa al cambio al modelo de planificación (${barrier.error}). Intenta compactar con /compact o reintenta la solicitud.`,
-                  metadata: { planReplanError: true },
-                })
-                .catch(() => undefined)
-            }
-            return
-          }
-          if (planModel) {
-            await applyExecutionModel(sessionID, planModel)
-          }
-          if (typeof sessionApi.prompt === "function") {
-            await sessionApi
-              .prompt({
-                sessionID,
-                text: buildReplanHandoffPrompt({
-                  reason,
-                  userRequest,
-                  planModelLabel,
-                  compactionSummary: barrier.summary || undefined,
-                }),
-                metadata: { planReplan: true },
-              })
-              .catch(() => undefined)
-          }
-        } catch {
-          // Handled above; always release turn lock in finally.
-        } finally {
-          pendingReplanHandoffSessions.delete(sessionID)
-        }
-      })()
+      if (typeof sessionApi.update === "function") {
+        await sessionApi
+          .update({
+            sessionID,
+            metadata: {
+              ...(sess?.metadata ?? {}),
+              pendingReplan: pendingRequest,
+            },
+          })
+          .catch(() => undefined)
+      }
     }
 
     const message =
-      `REPLAN_INITIATED: Compaction and handoff to the planning model` +
+      `REPLAN_AWAITING_USER_CHOICE: Se ha desplegado el diálogo nativo para que el usuario elija si desea COMPACTAR el contexto actual (recomendado, sin ruido) o COMPARTIR TODO el contexto actual con el modelo de planificación` +
       (planModelLabel ? ` (${planModelLabel})` : "") +
-      ` have been triggered mechanically. STOP IMMEDIATELY — do not perform any further tool calls or edits; yield control now so compaction and planning can begin.`
+      `. DETENTE INMEDIATAMENTE — no ejecutes ninguna otra herramienta ni edición; cede el turno ahora para que el usuario decida en el diálogo.`
     return {
       output: {
         success: true,
@@ -5931,6 +6068,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         antiLoopWarnings.delete(sessionID)
         actionWarnings.delete(sessionID)
         activeCodeModeCalls.delete(sessionID)
+        pendingReplanHandoffSessions.delete(sessionID)
 
         const sess =
           typeof (ctx.session as any)?.get === "function"
@@ -6465,7 +6603,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         }
       }
     })
-    // Register canonical server-owned atomic plan-approval + compaction + handoff RPC
+    // Register canonical server-owned atomic plan-approval + replanning context handoff RPC
     await (ctx as { rpc?: { register?: (def: unknown, handlers: unknown) => Promise<unknown> | unknown } }).rpc?.register?.(
       ObjectivesHandoffRpc,
       {
@@ -6475,6 +6613,12 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           executionModel?: ExecutionModelRef
         }) {
           return executeMechanicalPlanHandoff(input)
+        },
+        async confirmReplan(input: { sessionID: string; contextMode: ReplanContextMode }) {
+          return executeMechanicalReplanHandoff(input)
+        },
+        async cancelReplan(input: { sessionID: string }) {
+          return cancelMechanicalReplan(input.sessionID)
         },
       },
     )
