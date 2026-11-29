@@ -5,9 +5,11 @@ import {
   buildReplanHandoffPrompt,
   cloneObjectivesForFreshSession,
   formatTreeSummary,
+  isExplicitNewPlanPrompt,
   isObjectivesExecutionPhase,
   ObjectivesHandoffRpc,
   readSessionRoleModels,
+  sameModelRef,
   type ObjectivesHandoffOutput,
 } from "@opencode/schema/objectives"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
@@ -332,19 +334,16 @@ export async function executeMechanicalPlanHandoff(input: {
         }
       : undefined
     const targetModel = input.executionModel ?? roles.executionModel ?? po?.executionModel ?? currentModel
-    const modelDiffers = Boolean(
-      targetModel &&
-        (!currentModel ||
-          targetModel.providerID !== currentModel.providerID ||
-          targetModel.id !== currentModel.id ||
-          (targetModel.variant ?? undefined) !== (currentModel.variant ?? undefined)),
-    )
+    const modelDiffers = Boolean(targetModel && (!currentModel || !sameModelRef(targetModel, currentModel)))
+    const dualRolesConfigured = Boolean(roles.planModel && targetModel && !sameModelRef(roles.planModel, targetModel))
+    const shouldCompact = modelDiffers || dualRolesConfigured
     const executionModelLabel = targetModel ? formatExecutionModelRef(targetModel) : undefined
+    const planModelLabel = roles.planModel ? formatExecutionModelRef(roles.planModel) : undefined
 
-    // Step 2: HARD COMPACTION BARRIER when execution model differs from planning model
+    // Step 2: HARD COMPACTION BARRIER whenever execution model differs from current or planning model
     let compactionSummary: string | undefined
     let compacted = false
-    if (modelDiffers) {
+    if (shouldCompact) {
       const barrier = await runCompactionBarrier(sessionID)
       if (!barrier.ok) {
         return {
@@ -400,11 +399,12 @@ export async function executeMechanicalPlanHandoff(input: {
         text: buildExecutionHandoffPrompt({
           mode: "same_session",
           compactionSummary,
-          executionModelLabel: modelDiffers ? executionModelLabel : undefined,
+          executionModelLabel: shouldCompact ? executionModelLabel : undefined,
+          planModelLabel: shouldCompact ? planModelLabel : undefined,
         }),
         metadata: {
           planApproval: true,
-          ...(modelDiffers && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
+          ...(shouldCompact && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
         },
       })
 
@@ -470,6 +470,7 @@ export async function executeMechanicalPlanHandoff(input: {
         compactionSummary,
         treeSummary,
         executionModelLabel,
+        planModelLabel,
       }),
     })
 
@@ -522,6 +523,43 @@ export const sessionObjectives: Map<string, PrimaryObjective> =
 export const postCompactionSessions = new Set<string>()
 export const pendingPlanApprovalSessions = new Set<string>()
 export const authenticatedApprovalSessions = new Set<string>()
+export const pendingForcedReplanSessions = new Map<
+  string,
+  { userRequest: string; reason: string; planModelLabel: string; currentModelLabel: string }
+>()
+export const pendingReplanHandoffSessions = new Set<string>()
+
+/**
+ * Mechanical role guard: when a distinct `planModel` is configured for this session and the active
+ * `session.model` does NOT match `planModel` (i.e. we are running on the execution model), block
+ * planning-only actions (`set_primary`, `present_plan`) and instruct the execution LLM to invoke
+ * `request_replan` instead.
+ */
+async function checkPlanningRoleGuard(sessionID: string, actionName: string): Promise<string | undefined> {
+  const sessionApi = activePluginContext?.session
+  if (!sessionID || sessionID === "default-session" || typeof sessionApi?.get !== "function") return undefined
+  const sess = await sessionApi.get({ sessionID }).catch(() => undefined)
+  if (!sess?.model) return undefined
+  const roles = readSessionRoleModels(sess.metadata)
+  if (!roles.planModel) return undefined
+  const currentModel: ExecutionModelRef = {
+    providerID: sess.model.providerID,
+    id: sess.model.id,
+    ...(sess.model.variant ? { variant: sess.model.variant } : {}),
+  }
+  if (sameModelRef(roles.planModel, currentModel)) return undefined
+  const currentLabel = formatExecutionModelRef(currentModel)
+  const planLabel = formatExecutionModelRef(roles.planModel)
+  return (
+    `🛑 [PLANNING_ROLE_VIOLATION — BLOQUEO MECÁNICO]: Eres el modelo EJECUTOR (${currentLabel}), NO el modelo de PLANIFICACIÓN configurado (${planLabel}). ` +
+    `Tienes ESTRICTAMENTE PROHIBIDO llamar a '${actionName}' para crear o presentar un nuevo plan. ` +
+    `Acción obligatoria AHORA:\n` +
+    `1. Si el usuario solicitó un NUEVO plan o una nueva tarea que requiere planificación, invoca INMEDIATAMENTE:\n` +
+    `   objective_manage({ action: "request_replan", reason: "<por qué se requiere un nuevo plan>", userRequest: "<solicitud literal del usuario>" })\n` +
+    `   y DETENTE inmediatamente (no llames más herramientas). OpenCode compactará el contexto con el modelo de compactación y devolverá el control a ${planLabel}.\n` +
+    `2. Si solo necesitas un ajuste menor sobre el plan activo actual, usa 'add_secondary' o 'update_secondary' en lugar de '${actionName}'.`
+  )
+}
 
 export const sessionSubagentCache = new Map<string, boolean>()
 
@@ -893,7 +931,7 @@ export const PROTOCOLO_OBJETIVOS_INSTRUCTIONS = [
   "2. Decompose the task into initial **Secondary Objectives (SO-N)** with the **Rationale** explaining why each subtask or blocker resolution is necessary.",
   "3. Incremental Plan Construction & Mandatory Plan Presentation: Construct the plan incrementally to avoid oversized monolithic payloads that risk token cutoff (stop reason: length) or long generation hangs. Call `objective_manage` with `action: 'set_primary'`, `title`, `definitionOfDone`, `dodCriteria`, and `plannedSecondaryCount: N` declaring the intended number of subtasks. Then register initial secondary objectives strictly ONE BY ONE via `add_secondary` and initial reconnaissance findings strictly ONE BY ONE via `add_finding` (batch addition is disallowed to prevent generation lag and token cutoff). Before presenting the plan, all declared planned secondaries must be registered. Once the draft is complete, call `action: 'present_plan'` to transition the tree to `presented_awaiting_confirmation`. Draft planning actions (`add_secondary` in pending, `add_finding`, `update_dod`) are automatically permitted during planning and review without requiring 'draft: true'. MANDATORY USER PLAN APPROVAL GUARD: You CANNOT start working on any objective (setting status to 'exploring' or 'resolved') or modify project files until the user explicitly reviews and approves the plan. The internal state 'approvedByUser' strictly guards execution: present the plan and wait for the user's explicit confirmation before beginning execution. MANDATORY PLAN PRESENTATION & STRICT ANTI-SIMULATION DIRECTIVE: Whenever the user requests planning ('presentame un plan', 'haz un plan', 'diseña un plan', etc.) or whenever a task requires planning/implementation, you MUST strictly use `objective_manage` to construct and present the plan. You MUST NEVER simulate informal proposals in markdown text, present numbered phase lists in chat, or ask conversational questions like '¿Deseas que implemente?' or '¿Cómo deseas proceder?'. Doing so bypasses the protocol and prevents OpenCode's native UI dialog (`DialogPlanApproval`) from appearing. Present the plan clearly in your response, pause your turn, and wait for confirmation via the native modal dialog (this paused state is explicitly exempt from the rule against ending turns with unresolved work). Once the user approves, call `action: 'resume_plan'` with their instructions to begin execution. If the user selects plan refinement/adjustments, modify the plan (`update_primary`, `set_primary`, `add_secondary`, `update_secondary`, `update_dod`) while in `investigating` mode and then call `action: 'present_plan'` again so the user can review and approve the updated plan.",
   "4. Dynamic Secondary Objective Discovery & Immediate Re-Planning: As you analyze, research, or execute secondary objectives, whenever you discover unforeseen subtasks, blockers, edge cases, or dependencies that were not anticipated in the initial plan, smoothly add them to the plan via `objective_manage` (`action: 'add_secondary'`). The plan evolves dynamically as findings emerge. This obligation holds even AFTER execution has started: whenever you discover new secondary or tertiary objectives, WHENEVER the user intervenes to refine or correct direction, scope, or approach of the CURRENT topic, OR when you yourself realize a required step is missing from the plan, IMMEDIATELY update the objective list via `objective_manage` (`action: 'add_secondary'` / `action: 'update_secondary'`) before continuing work. A stale plan is prohibited.",
-  "4b. Unrelated Topic Pivot, Minor Adjustments vs Mandatory Mechanical Escalation (`request_replan`): Distinguish clearly between (a) a minor modification, clarification, or follow-up on the SAME active plan — the execution model MAY handle this directly via `add_secondary` / `update_secondary` without switching models — and (b) a NEW plan, unrelated topic, major architectural pivot, or new feature that requires fresh planning (or when the previous Primary Objective was already resolved/completed). In case (b), the execution model MUST NOT author the new plan itself and MUST NOT pile unrelated tasks onto the old tree: instead, IMMEDIATELY invoke `objective_manage` with `action: 'request_replan'`, `reason`, and `userRequest` (the user's request verbatim or faithfully summarized), then STOP and yield control. `request_replan` mechanically runs compaction (using the configured compaction model), switches the session to the configured Planning LLM (`planModel`), and hands off the compacted context + user request so the planning cycle starts cleanly (`set_primary` -> `present_plan`). Before any plan is approved (including at the start of a new conversation), the session ALWAYS runs on the Planning LLM (`planModel`).",
+  "4b. Unrelated Topic Pivot, Minor Adjustments vs Mandatory Mechanical Escalation (`request_replan`): Distinguish clearly between (a) a minor modification, clarification, or follow-up on the SAME active plan — the execution model MAY handle this directly via `add_secondary` / `update_secondary` without switching models — and (b) a NEW plan, unrelated topic, major architectural pivot, or new feature that requires fresh planning (or when the previous Primary Objective was already resolved/completed). In case (b), the execution model is MECHANICALLY BLOCKED (`PLANNING_ROLE_VIOLATION`) from calling `set_primary` or `present_plan` whenever a distinct `planModel` is configured, and MUST NOT pile unrelated tasks onto the old tree: instead, IMMEDIATELY invoke `objective_manage` with `action: 'request_replan'`, `reason`, and `userRequest` (the user's request verbatim or faithfully summarized), then STOP and yield control. `request_replan` mechanically locks the turn, runs compaction (using the configured compaction model), switches the session to the configured Planning LLM (`planModel`), and hands off the compacted context + user request so the planning cycle starts cleanly (`set_primary` -> `present_plan`). Before any plan is approved (including at the start of a new conversation), the session ALWAYS runs on the Planning LLM (`planModel`).",
   "5. Subtasks / Level-3 Decomposition (Cardinality Note): A Secondary Objective may be decomposed into Level-3 subtasks (TO-N) ONLY when it proves too large to execute as a single unit (broad scope, multiple independent steps, or high context cost). CARDINALITY RULE: 'Tertiary' refers strictly to the 3rd hierarchical depth level (PO [1] -> SO [2] -> TO [3]), NEVER a fixed quantity of 3. You may and should create as many subtasks (`SO-N-T1`, `SO-N-T2` ... `SO-N-TN`, e.g. 2, 4, 7, 10...) as needed so each fits safely within the subagent budget. Do NOT pre-create subtasks for small secondaries. They are FIRST-CLASS children of their parent SO: register them with `objective_manage` (`action: 'add_tertiary'`, passing the parent SO id in `id`, e.g. `SO-2`, plus title and rationale) and manage them with `action: 'update_tertiary'` using each tertiary's own id (e.g. `SO-2-T1`). They inherit every protocol rule: rationale, Done-means-Done validation proof, reconciliation, and subagent candidacy. CLOSURE RULE (NO SHORTCUTS): a secondary objective can only be resolved when ALL of its tertiary objectives are closed (resolved/discarded/cancelled), and the Primary Objective can only be completed when EVERY secondary objective — including all of their tertiary objectives — is closed; the tool rejects both shortcuts.",
   "6. Mandatory Documentation Update Objective: When ANY Primary or Secondary objective makes relevant modifications to the repository (changes affecting public behavior, APIs, configuration schemas, user-facing features, or plugin/SDK surfaces), you MUST create a dedicated Secondary Objective that updates the affected documentation (READMEs, API docs, specification/methodology documents, changelogs) and resolve it with concrete proof. The Primary Objective MUST NOT be closed while relevant repository modifications remain undocumented. The tool auto-creates this documentation objective when it detects public-surface file changes and no documentation objective exists.",
   "7. Enforce 'Done means Done': NEVER conclude or mark any objective resolved without executing real commands and attaching concrete proof (`validationProof`).",
@@ -4438,6 +4476,17 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
   }
 
   if (rawAction === "set_primary" || rawAction === "init" || rawAction === "set_objectives") {
+    const roleViolation = await checkPlanningRoleGuard(sessionID, rawAction)
+    if (roleViolation) {
+      return {
+        output: {
+          success: false,
+          message: roleViolation,
+          tree: treeOf(sessionID),
+        },
+        content: roleViolation,
+      }
+    }
     const title = input.title?.trim()
     const dod = input.definitionOfDone?.trim()
     if (!title || !dod) {
@@ -4733,13 +4782,31 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       !isComplete && current.status === "investigating" && !current.approvedByUser
         ? " Plan updated in draft/refinement mode (status: 'investigating'). Once all adjustments are complete, call objective_manage(action: 'present_plan') to present the updated plan for user approval."
         : ""
+    let roleCompletionNotice = ""
+    if ((isComplete || targetStatus === "resolved") && activePluginContext?.session?.get && sessionID !== "default-session") {
+      const sess = await activePluginContext.session.get({ sessionID }).catch(() => undefined)
+      const roles = readSessionRoleModels(sess?.metadata)
+      if (sess?.model && roles.planModel) {
+        const currentModel: ExecutionModelRef = {
+          providerID: sess.model.providerID,
+          id: sess.model.id,
+          ...(sess.model.variant ? { variant: sess.model.variant } : {}),
+        }
+        if (!sameModelRef(roles.planModel, currentModel)) {
+          roleCompletionNotice =
+            `\n\nℹ️ [Rol de Modelo — EJECUTOR (${formatExecutionModelRef(currentModel)})]: Has completado este plan. ` +
+            `Si en el siguiente turno el usuario solicita un NUEVO plan o una nueva tarea que requiera planificación, NO llames a 'set_primary' ni 'present_plan' (bloqueados mecánicamente para el ejecutor); ` +
+            `invoca inmediatamente objective_manage({ action: "request_replan", reason, userRequest }) para compactar el contexto y devolver el control al modelo de planificación (${formatExecutionModelRef(roles.planModel)}).`
+        }
+      }
+    }
     return {
       output: {
         success: true,
-        message: `Primary Objective successfully ${isComplete || targetStatus === "resolved" ? `marked as ${current.status.toUpperCase()}` : "updated"}.${refinementNotice}`,
+        message: `Primary Objective successfully ${isComplete || targetStatus === "resolved" ? `marked as ${current.status.toUpperCase()}` : "updated"}.${refinementNotice}${roleCompletionNotice}`,
         tree,
       },
-      content: tree + refinementNotice,
+      content: tree + refinementNotice + roleCompletionNotice,
     }
   }
 
@@ -5388,6 +5455,17 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
   }
 
   if (rawAction === "present_plan") {
+    const roleViolation = await checkPlanningRoleGuard(sessionID, "present_plan")
+    if (roleViolation) {
+      return {
+        output: {
+          success: false,
+          message: roleViolation,
+          tree: treeOf(sessionID),
+        },
+        content: roleViolation,
+      }
+    }
     const currentPo = sessionObjectives.get(sessionID)
     if (currentPo && currentPo.plannedSecondaryCount !== undefined && currentPo.secondaries.length < currentPo.plannedSecondaryCount) {
       const missingCount = currentPo.plannedSecondaryCount - currentPo.secondaries.length
@@ -5611,6 +5689,7 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       existingPo.phase = { paused: false, since: Date.now(), reason: `Re-planificación solicitada: ${reason}` }
       persistSessionObjectives(sessionID)
     }
+    pendingForcedReplanSessions.delete(sessionID)
 
     const sessionApi = activePluginContext?.session
     const sess =
@@ -5620,14 +5699,27 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
     const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
 
-    // Mechanical async handoff: wait for current execution turn to finish, run strict fail-closed
-    // compaction barrier (configured compaction.model), switch to planModel (via LocalModelGuard),
-    // and deliver the user's request to restart the planning cycle.
+    // Mechanical async handoff: lock this execution turn immediately via pendingReplanHandoffSessions,
+    // wait for current execution turn to finish, run strict fail-closed compaction barrier
+    // (configured compaction.model), switch to planModel (via LocalModelGuard),
+    // and deliver the compacted summary + user's request to restart the planning cycle.
     if (sessionID && sessionID !== "default-session" && sessionApi) {
+      pendingReplanHandoffSessions.add(sessionID)
       void (async () => {
         try {
           const barrier = await runCompactionBarrier(sessionID)
-          if (!barrier.ok) return
+          if (!barrier.ok) {
+            if (typeof sessionApi.prompt === "function") {
+              await sessionApi
+                .prompt({
+                  sessionID,
+                  text: `⚠️ [REPLAN ABORTADO — FALLO DE COMPACTACIÓN]: No se pudo completar la compactación previa al cambio al modelo de planificación (${barrier.error}). Intenta compactar con /compact o reintenta la solicitud.`,
+                  metadata: { planReplanError: true },
+                })
+                .catch(() => undefined)
+            }
+            return
+          }
           if (planModel) {
             await applyExecutionModel(sessionID, planModel)
           }
@@ -5635,12 +5727,21 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
             await sessionApi
               .prompt({
                 sessionID,
-                text: buildReplanHandoffPrompt({ reason, userRequest, planModelLabel }),
+                text: buildReplanHandoffPrompt({
+                  reason,
+                  userRequest,
+                  planModelLabel,
+                  compactionSummary: barrier.summary || undefined,
+                }),
                 metadata: { planReplan: true },
               })
               .catch(() => undefined)
           }
-        } catch {}
+        } catch {
+          // Handled above; always release turn lock in finally.
+        } finally {
+          pendingReplanHandoffSessions.delete(sessionID)
+        }
       })()
     }
 
@@ -5871,13 +5972,14 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         }
 
         const isExplicitApprovalMetadata = Boolean(event?.metadata?.planApproval)
+        const isExplicitReplanMetadata = Boolean(event?.metadata?.planReplan || event?.metadata?.planReplanError)
         const isExplicitDialogApprovalText = promptText.includes("Plan aprobado explícitamente por el usuario")
         const isCasualApprovalText =
           /^(plan\s+aprobado|aprobado|aprobar|proceder|adelante|approved|proceed)\b/i.test(promptText)
 
-        // Core safety net: before any plan is approved (new session or planning phase), always
-        // enforce the configured planModel so a new conversation never starts on the execution model.
-        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !isObjectivesExecutionPhase(sess?.metadata)) {
+        if (isExplicitReplanMetadata) {
+          pendingForcedReplanSessions.delete(sessionID)
+          pendingReplanHandoffSessions.delete(sessionID)
           const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
           if (
             sessionPlanModel &&
@@ -5885,6 +5987,48 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
               sess.model.providerID !== sessionPlanModel.providerID ||
               sess.model.id !== sessionPlanModel.id ||
               (sess.model.variant ?? undefined) !== (sessionPlanModel.variant ?? undefined))
+          ) {
+            await applyExecutionModel(sessionID, sessionPlanModel)
+          }
+          return
+        }
+
+        // Mechanical new-plan detection: when the user explicitly requests a new plan while the session
+        // is currently on the execution model (planModel !== currentModel), lock all tools except
+        // `objective_manage({ action: "request_replan" })` so the execution model is forced to trigger
+        // compaction + switch back to planModel instead of authoring a new plan itself.
+        const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
+        const currentSessModel: ExecutionModelRef | undefined = sess?.model
+          ? {
+              providerID: sess.model.providerID,
+              id: sess.model.id,
+              ...(sess.model.variant ? { variant: sess.model.variant } : {}),
+            }
+          : undefined
+        if (
+          !isExplicitApprovalMetadata &&
+          !isExplicitDialogApprovalText &&
+          sessionPlanModel &&
+          currentSessModel &&
+          !sameModelRef(sessionPlanModel, currentSessModel) &&
+          isExplicitNewPlanPrompt(promptText)
+        ) {
+          pendingForcedReplanSessions.set(sessionID, {
+            userRequest: promptText,
+            reason: "El usuario solicitó explícitamente un nuevo plan.",
+            planModelLabel: formatExecutionModelRef(sessionPlanModel),
+            currentModelLabel: formatExecutionModelRef(currentSessModel),
+          })
+        } else {
+          pendingForcedReplanSessions.delete(sessionID)
+        }
+
+        // Core safety net: before any plan is approved (new session or planning phase), always
+        // enforce the configured planModel so a new conversation never starts on the execution model.
+        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !isObjectivesExecutionPhase(sess?.metadata)) {
+          if (
+            sessionPlanModel &&
+            (!currentSessModel || !sameModelRef(sessionPlanModel, currentSessModel))
           ) {
             await applyExecutionModel(sessionID, sessionPlanModel)
           }
@@ -6087,6 +6231,31 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         throw new Error(
           "⚠️ [Protocol Guard - Tool Deprecated]: 'todowrite' is disabled in this environment. You MUST use the Protocolo de Objetivos via the 'objective_manage' tool (actions: 'set_primary', 'add_secondary', 'add_finding', 'present_plan', etc.) to hierarchically structure tasks with causal rationales and verifiable criteria.",
         )
+      }
+
+      // Mechanical turn-lock after request_replan: block ALL further tools in this execution turn
+      // so the session settles idle immediately and compaction + switch to planModel can proceed.
+      if (pendingReplanHandoffSessions.has(sessionID)) {
+        throw new Error(
+          "🛑 [REPLAN EN CURSO — TURNO DETENIDO]: Ya se inició la escalación mecánica ('request_replan') hacia el modelo de planificación. " +
+          "Tienes ESTRICTAMENTE PROHIBIDO ejecutar más herramientas en este turno. Cede el control INMEDIATAMENTE para que OpenCode compacte el contexto y entregue el turno al modelo de planificación.",
+        )
+      }
+
+      // Mechanical new-plan gate: when the user explicitly asked for a new plan while on the
+      // execution model, block EVERY tool/action except `objective_manage({ action: "request_replan" })`.
+      const forcedReplan = pendingForcedReplanSessions.get(sessionID)
+      if (forcedReplan) {
+        const isReplanCall =
+          event.tool === "objective_manage" &&
+          String((event.input as any)?.action ?? "").trim().toLowerCase() === "request_replan"
+        if (!isReplanCall) {
+          throw new Error(
+            `🛑 [REPLAN_REQUIRED — BLOQUEO MECÁNICO]: El usuario solicitó explícitamente un NUEVO PLAN y tú eres el modelo EJECUTOR (${forcedReplan.currentModelLabel}), NO el modelo de PLANIFICACIÓN (${forcedReplan.planModelLabel}). ` +
+            `TODAS las herramientas (incluido '${event.tool}') están mecánicamente bloqueadas hasta que devuelvas el control. ` +
+            `Invoca INMEDIATAMENTE objective_manage({ action: "request_replan", reason: "${forcedReplan.reason}", userRequest: ${JSON.stringify(forcedReplan.userRequest)} }) y DETENTE para que OpenCode compacte el contexto y entregue la solicitud a ${forcedReplan.planModelLabel}.`,
+          )
+        }
       }
 
       // Invariante de detención forzada tras present_plan:

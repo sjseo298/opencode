@@ -198,6 +198,23 @@ export function extractLatestCompactionSummary(
 }
 
 /**
+ * Returns true when a user chat message explicitly requests starting a new plan / replanning cycle.
+ * Used by the Objectives Protocol to mechanically force escalation from the execution model back
+ * to the planning model (via compaction + model switch) instead of letting the execution model
+ * author a new plan directly.
+ */
+export function isExplicitNewPlanPrompt(text: string): boolean {
+  const normalized = text.trim()
+  if (!normalized) return false
+  return (
+    /\b(nuevo\s+plan|plan\s+nuevo|otro\s+plan|new\s+plan|another\s+plan|fresh\s+plan)\b/i.test(normalized) ||
+    /\b(empezar|comenzar|iniciar|crear|hacer|armar|definir)\s+(un\s+)?(nuevo\s+)?plan\b/i.test(normalized) ||
+    /\b(start|create|make|begin|build)\s+(a\s+)?(new|fresh)\s+plan\b/i.test(normalized) ||
+    /\b(re-?planific\w*|re-?plan)\b/i.test(normalized)
+  )
+}
+
+/**
  * Builds the canonical user handoff prompt delivered to the execution model after plan approval.
  * When `compactionSummary` is present (execution model differs from planning model), embeds the
  * summary produced by the compaction model before handing control to the execution model.
@@ -207,7 +224,13 @@ export function buildExecutionHandoffPrompt(input: {
   compactionSummary?: string
   treeSummary?: string
   executionModelLabel?: string
+  planModelLabel?: string
 }): string {
+  const roleReminder = input.executionModelLabel
+    ? `Rol activo: MODELO EJECUTOR (${input.executionModelLabel}). Puedes ejecutar el plan aprobado y realizar ajustes menores sobre este mismo plan ('add_secondary'/'update_secondary'). ` +
+      `Tienes ESTRICTAMENTE PROHIBIDO (bloqueado mecánicamente) iniciar o presentar un nuevo plan ('set_primary'/'present_plan'): si el usuario solicita un nuevo plan o una tarea no relacionada, invoca INMEDIATAMENTE objective_manage({ action: 'request_replan', reason, userRequest }) y detente para compactar y devolver el control al modelo de planificación${input.planModelLabel ? ` (${input.planModelLabel})` : ""}.`
+    : undefined
+
   const parts: string[] = []
   if (input.mode === "same_session") {
     parts.push("Plan aprobado explícitamente por el usuario.")
@@ -221,6 +244,7 @@ export function buildExecutionHandoffPrompt(input: {
         ? `Ahora tienes el control como modelo ejecutor (${input.executionModelLabel}). Procede con la ejecución de SO-1.`
         : "Procede con la ejecución de SO-1.",
     )
+    if (roleReminder) parts.push(roleReminder)
     return parts.join("\n\n")
   }
 
@@ -236,6 +260,7 @@ export function buildExecutionHandoffPrompt(input: {
       `Ahora tienes el control como modelo ejecutor (${input.executionModelLabel}). No lo cambies salvo instrucción explícita.`,
     )
   }
+  if (roleReminder) parts.push(roleReminder)
   parts.push(
     "Instrucción: Sincronízate con el Protocolo de Objetivos (action: 'sync') y comienza la ejecución de las tareas planificadas.",
   )
@@ -282,12 +307,18 @@ export function buildReplanHandoffPrompt(input: {
   reason: string
   userRequest: string
   planModelLabel?: string
+  compactionSummary?: string
 }): string {
   const parts: string[] = [
     "Se ha solicitado un nuevo ciclo de planificación (escalación mecánica desde el modelo ejecutor tras compactar el contexto previo).",
     `Motivo de la re-planificación: ${input.reason}`,
-    `Solicitud del usuario a planificar:\n${input.userRequest}`,
   ]
+  if (input.compactionSummary) {
+    parts.push(
+      `Resumen de lo realizado anteriormente (compactación previa al regreso al modelo de planificación):\n\n${input.compactionSummary}`,
+    )
+  }
+  parts.push(`Solicitud del usuario a planificar:\n${input.userRequest}`)
   if (input.planModelLabel) {
     parts.push(`Ahora tienes el control como modelo de planificación (${input.planModelLabel}).`)
   }

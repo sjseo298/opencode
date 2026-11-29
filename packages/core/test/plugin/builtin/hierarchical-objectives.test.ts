@@ -2,6 +2,9 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { Tool } from "@opencode/schema/tool"
 import {
   HierarchicalObjectivesPlugin,
+  executeMechanicalPlanHandoff,
+  pendingForcedReplanSessions,
+  pendingReplanHandoffSessions,
   setPrimaryObjective,
   addSecondaryObjective,
   updateSecondaryObjective,
@@ -5594,6 +5597,7 @@ describe("hierarchical-objectives plugin", () => {
         get: async (input: { sessionID: string }) => sessionStore[input.sessionID] ?? { id: input.sessionID, metadata: {} },
         update: async (input: { sessionID: string; metadata?: any }) => {
           sessionStore[input.sessionID] = {
+            ...(sessionStore[input.sessionID] ?? {}),
             id: input.sessionID,
             metadata: input.metadata ?? {},
           }
@@ -5637,4 +5641,189 @@ describe("hierarchical-objectives plugin", () => {
     }
     return { sessionHooks, toolHooks, sessionStore, getRegisteredTool: () => registeredTool, triggerToolHook, triggerToolBefore, triggerPromptHook }
   }
+
+  describe("Mechanical Plan/Execution Role Guards & Replan Escalation", () => {
+    const planModel = { providerID: "alibaba-token-plan", id: "qwen3.8-flash", variant: "medium" }
+    const execModel = { providerID: "llamacpp", id: "gguf/unsloth/Qwen3.8-27B-UD-Q4_K_XL.gguf", variant: "none" }
+
+    afterEach(() => {
+      pendingForcedReplanSessions.clear()
+      pendingReplanHandoffSessions.clear()
+    })
+
+    test("blocks execution model from calling set_primary and present_plan when a distinct planModel is configured", async () => {
+      const { sessionStore, getRegisteredTool } = await setupPluginInstanceLocal()
+      const sid = "role-guard-block-test"
+      clearSessionObjectives(sid)
+      sessionStore[sid] = {
+        id: sid,
+        model: execModel,
+        metadata: { planModel, executionModel: execModel },
+      }
+
+      const tool = getRegisteredTool()
+      const setRes = await tool.execute(
+        {
+          action: "set_primary",
+          title: "Nuevo plan creado por ejecutor",
+          definitionOfDone: "Listar commits",
+        },
+        { sessionID: sid },
+      )
+      expect(setRes.output.success).toBe(false)
+      expect(setRes.output.message).toContain("PLANNING_ROLE_VIOLATION")
+      expect(setRes.output.message).toContain("request_replan")
+
+      // Even if a tree already exists, execution model cannot call present_plan
+      setPrimaryObjective(sid, "Plan previo", "DoD previo")
+      addSecondaryObjective(sid, "SO-1", "Paso 1")
+      const presentRes = await tool.execute({ action: "present_plan" }, { sessionID: sid })
+      expect(presentRes.output.success).toBe(false)
+      expect(presentRes.output.message).toContain("PLANNING_ROLE_VIOLATION")
+      clearSessionObjectives(sid)
+    })
+
+    test("allows planning model to call set_primary and present_plan normally", async () => {
+      const { sessionStore, getRegisteredTool } = await setupPluginInstanceLocal()
+      const sid = "role-guard-allow-planner"
+      clearSessionObjectives(sid)
+      sessionStore[sid] = {
+        id: sid,
+        model: planModel,
+        metadata: { planModel, executionModel: execModel },
+      }
+
+      const tool = getRegisteredTool()
+      const setRes = await tool.execute(
+        {
+          action: "set_primary",
+          title: "Plan válido del planificador",
+          definitionOfDone: "Completar tarea",
+          plannedSecondaryCount: 1,
+        },
+        { sessionID: sid },
+      )
+      expect(setRes.output.success).toBe(true)
+
+      const addRes = await tool.execute(
+        {
+          action: "add_secondary",
+          title: "Ejecutar paso 1",
+          rationale: "Paso inicial",
+          delegation: { mode: "main", justification: "Single quick check" },
+        },
+        { sessionID: sid },
+      )
+      expect(addRes.output.success).toBe(true)
+
+      const presentRes = await tool.execute({ action: "present_plan" }, { sessionID: sid })
+      expect(presentRes.output.success).toBe(true)
+      clearSessionObjectives(sid)
+    })
+
+    test("explicit 'nuevo plan' user prompt on execution model mechanically locks all tools except request_replan", async () => {
+      const { sessionStore, getRegisteredTool, triggerPromptHook, triggerToolBefore } = await setupPluginInstanceLocal()
+      const sid = "role-guard-forced-replan"
+      clearSessionObjectives(sid)
+      sessionStore[sid] = {
+        id: sid,
+        model: execModel,
+        metadata: { planModel, executionModel: execModel },
+      }
+      const po = setPrimaryObjective(sid, "Plan anterior", "DoD anterior")
+      po.approvedByUser = true
+      po.status = "resolved"
+      sessionStore[sid].metadata.objectives = po
+
+      await triggerPromptHook(sid, "nuevo plan, leer los commits del 10 al 15")
+      expect(pendingForcedReplanSessions.has(sid)).toBe(true)
+
+      // Any non-replan tool or action MUST throw REPLAN_REQUIRED
+      await expect(triggerToolBefore("shell", { command: "git log -n 5" }, sid)).rejects.toThrow("REPLAN_REQUIRED")
+      await expect(
+        triggerToolBefore("objective_manage", { action: "set_primary", title: "X", definitionOfDone: "Y" }, sid),
+      ).rejects.toThrow("REPLAN_REQUIRED")
+
+      // Only request_replan is allowed through execute.before
+      await expect(
+        triggerToolBefore(
+          "objective_manage",
+          { action: "request_replan", reason: "Nuevo plan pedido por el usuario", userRequest: "leer los commits del 10 al 15" },
+          sid,
+        ),
+      ).resolves.toBeUndefined()
+
+      // Executing request_replan clears forced lock
+      const tool = getRegisteredTool()
+      const replanRes = await tool.execute(
+        {
+          action: "request_replan",
+          reason: "Nuevo plan pedido por el usuario",
+          userRequest: "leer los commits del 10 al 15",
+        },
+        { sessionID: sid },
+      )
+      expect(replanRes.output.success).toBe(true)
+      expect(replanRes.output.message).toContain("REPLAN_INITIATED")
+      expect(pendingForcedReplanSessions.has(sid)).toBe(false)
+      clearSessionObjectives(sid)
+    })
+
+    test("executeMechanicalPlanHandoff still compacts when dual plan/execution roles are configured", async () => {
+      const sid = "handoff-dual-role-compact"
+      clearSessionObjectives(sid)
+      const po = setPrimaryObjective(sid, "Segundo plan", "DoD")
+      addSecondaryObjective(sid, "SO-1", "Paso 1")
+
+      const calls: string[] = []
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async () => ({
+            id: sid,
+            model: execModel,
+            metadata: { planModel, executionModel: execModel, objectives: po },
+          }),
+          update: async () => undefined,
+          wait: async () => undefined,
+          compact: async () => {
+            calls.push("compact")
+            return { id: "cmp-1" }
+          },
+          switchModel: async () => {
+            calls.push("switchModel")
+          },
+          prompt: async (req: any) => {
+            calls.push(`prompt:${req.text.includes("MODELO EJECUTOR") ? "role-banner" : "plain"}`)
+          },
+          hook: async () => undefined,
+        },
+        event: {
+          subscribe: async function* () {
+            yield {
+              type: "session.compaction.ended",
+              data: { sessionID: sid, inputID: "cmp-1", text: "Resumen compactado del plan" },
+            }
+          },
+        },
+        tool: {
+          transform: async () => undefined,
+          hook: async () => undefined,
+        },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+      const result = await executeMechanicalPlanHandoff({
+        sessionID: sid,
+        mode: "same_session",
+        executionModel: execModel,
+      })
+
+      expect(result.ok).toBe(true)
+      expect(result.compacted).toBe(true)
+      expect(calls[0]).toBe("compact")
+      expect(calls).toContain("prompt:role-banner")
+      clearSessionObjectives(sid)
+    })
+  })
 })
