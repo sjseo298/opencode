@@ -53,6 +53,11 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     void dialog.show(() => <DialogAlibabaDiscounts directory={workspace().directory} sessionID={params.id} />)
   }
 
+  const openAntigravity = async () => {
+    const { DialogAntigravity } = await import("@/providers/antigravity/dialog")
+    void dialog.show(() => <DialogAntigravity directory={workspace().directory} />)
+  }
+
   // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,
   // commands, models and skills, so the data layer refreshes them without restarting the app.
   // The result still reports after this composer unmounts: toasts are app-wide.
@@ -204,6 +209,15 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       description: language.t("command.provider.connect.description"),
       slash: "connect",
       onSelect: connectProvider,
+    }),
+    providerCommand({
+      id: "antigravity.accounts",
+      title: language.t("command.antigravity.accounts"),
+      description: language.t("command.antigravity.accounts.description"),
+      keywords: "ag antigravity google accounts quotas",
+      slash: "antigravity",
+      slashAliases: ["ag"],
+      onSelect: () => void openAntigravity(),
     }),
     providerCommand({
       id: "alibaba.usage",

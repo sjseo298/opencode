@@ -5,6 +5,12 @@ import {
   formatCycleProgress,
   formatQuotaPercent,
 } from "../src/alibaba-usage.js"
+import {
+  AntigravityAccountsRpc,
+  DEFAULT_ANTIGRAVITY_SETTINGS,
+  formatQuotaSummary,
+  stripAnsiCodes,
+} from "../src/antigravity.js"
 import { DynamicContextRpc } from "../src/dynamic-context.js"
 import {
   cloneObjectivesForFreshSession,
@@ -15,6 +21,22 @@ import {
 import { SHARED_SERVER_SETTINGS, SLASH_COMMAND_PARITY } from "../src/surface-parity.js"
 
 describe("cross-surface shared contracts", () => {
+  test("AntigravityAccountsRpc exposes canonical account and config methods", () => {
+    expect(AntigravityAccountsRpc.id).toBe("antigravity.accounts")
+    expect(Object.keys(AntigravityAccountsRpc.methods).sort()).toEqual([
+      "connections",
+      "getConfig",
+      "list",
+      "models",
+      "quotas",
+      "update",
+      "updateConfig",
+    ])
+    expect(DEFAULT_ANTIGRAVITY_SETTINGS.connection_timeout_seconds).toBe(120)
+    expect(stripAnsiCodes("\x1b[32mOK\x1b[0m")).toBe("OK")
+    expect(formatQuotaSummary({ remainingFraction: 0.75 })).toBe("75%")
+  })
+
   test("AlibabaUsageRpc exposes tokenPlan and login methods with cycle helpers", () => {
     expect(AlibabaUsageRpc.id).toBe("alibaba.usage")
     expect(Object.keys(AlibabaUsageRpc.methods).sort()).toEqual([

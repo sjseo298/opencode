@@ -15,6 +15,7 @@ import Stats from "../feature-plugins/system/stats"
 import Latex from "@opencode/latex/plugin"
 import Merman from "@opencode/merman/plugin"
 import AlibabaUsage from "../feature-plugins/alibaba-usage"
+import Antigravity from "../feature-plugins/antigravity"
 
 export const builtins = [
   HomeFooter,
@@ -36,4 +37,5 @@ export const builtins = [
   ...(process.env.OPENCODE_STORY ? [Storybook] : []),
   DiffViewer,
   AlibabaUsage,
+  Antigravity,
 ]

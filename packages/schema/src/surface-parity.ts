@@ -66,6 +66,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
   { id: "alibaba.discounts", names: ["alibabaDiscounts"], surfaces: ["tui", "web"] },
   { id: "alibaba.login", names: ["alibabaLogin"], surfaces: ["tui", "web"], serverRegistered: true },
   { id: "provider.connect", names: ["connect"], surfaces: ["tui", "web"] },
+  { id: "antigravity.accounts", names: ["antigravity", "ag"], surfaces: ["tui", "web"] },
   { id: "config.reload", names: ["reload"], surfaces: ["tui", "web"] },
   { id: "agent.cycle", names: ["agent", "agents"], surfaces: ["tui", "web"] },
   { id: "settings.open", names: ["settings"], surfaces: ["tui", "web"] },
@@ -119,4 +120,9 @@ export const SHARED_SERVER_SETTINGS: readonly SettingParityEntry[] = [
   { path: "objectives.local_model_ready_timeout_ms", surfaces: ["tui", "web"] },
   { path: "alibaba.usage_poll_minutes", surfaces: ["tui", "web"] },
   { path: "alibaba.footer_indicator", surfaces: ["tui", "web"] },
+  { path: "antigravity.connection_timeout_seconds", surfaces: ["tui", "web"] },
+  { path: "antigravity.stream_idle_timeout_seconds", surfaces: ["tui", "web"] },
+  { path: "antigravity.max_capacity_retries", surfaces: ["tui", "web"] },
+  { path: "antigravity.max_capacity_delay_seconds", surfaces: ["tui", "web"] },
+  { path: "antigravity.split_system_instruction", surfaces: ["tui", "web"] },
 ]
