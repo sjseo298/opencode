@@ -10,6 +10,7 @@ export function PromptMetadataRow(props: {
   agent?: string
   auto: boolean
   planModel?: string
+  planVariant?: string
   model: string
   provider: string
   variant?: string
@@ -27,9 +28,12 @@ export function PromptMetadataRow(props: {
   const dimensions = useTerminalDimensions()
   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
   const [measured, setMeasured] = createSignal<number>()
-  const formattedModel = createMemo(() =>
-    props.planModel ? `Plan: ${props.planModel} · Exec: ${props.model}` : props.model,
-  )
+  const formattedModel = createMemo(() => {
+    if (!props.planModel) return props.model
+    const planLabel = props.planVariant ? `${props.planModel} (${props.planVariant})` : props.planModel
+    const execLabel = props.variant ? `${props.model} (${props.variant})` : props.model
+    return `Plan: ${planLabel} · Exec: ${execLabel}`
+  })
   const layout = createMemo(() => {
     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
     return promptMetadataLayout({
@@ -39,7 +43,7 @@ export function PromptMetadataRow(props: {
       auto: props.auto,
       model: formattedModel(),
       provider: props.planModel ? "" : props.provider,
-      variant: props.variant,
+      variant: props.planModel ? undefined : props.variant,
       speed: props.speed,
       limit: props.limit?.text,
     })

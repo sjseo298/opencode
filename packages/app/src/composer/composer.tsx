@@ -110,6 +110,7 @@ export function Composer(props: {
               preview={!!props.model.model.preview}
               paid={props.model.model.paid}
               prefix={language.t("composer.model.planPrefix")}
+              variant={planSelection.variant.current()}
               title={language.t("command.model.plan")}
               keybind={[]}
               model={planSelection}
@@ -122,6 +123,7 @@ export function Composer(props: {
               preview={!!props.model.model.preview}
               paid={props.model.model.paid}
               prefix={language.t("composer.model.execPrefix")}
+              variant={executionSelection.variant.current()}
               title={language.t("command.model.choose")}
               keybind={command.keybindParts("model.choose")}
               model={executionSelection}
@@ -141,6 +143,7 @@ function ComposerModelControl(props: {
   preview: boolean
   paid: boolean
   prefix?: string
+  variant?: string
   title: string
   keybind: string[]
   model: ComposerModel["model"]["selection"]
@@ -224,6 +227,9 @@ function ComposerModelControl(props: {
           )}
         </Show>
         <bdi class="min-w-0 truncate">{props.label.model}</bdi>
+        <Show when={props.variant}>
+          {(variant) => <span class="ml-1 shrink-0 text-v2-text-text-faint">{`(${variant()})`}</span>}
+        </Show>
       </span>
       <span class="-ml-0.5 -mr-1 flex shrink-0">
         <Icon name="chevron-down" />

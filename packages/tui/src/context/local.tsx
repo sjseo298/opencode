@@ -404,28 +404,44 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }),
       )
 
+      type RoleModelPref = ModelPreferenceModel & { variant?: string }
       const roleModelsPath = path.join(paths.state, "role-models.json")
       const [roleModels, setRoleModels] = createStore<{
-        plan: ModelPreferenceModel | undefined
+        plan: RoleModelPref | undefined
+        execution: RoleModelPref | undefined
       }>({
         plan: undefined,
+        execution: undefined,
       })
+
+      function parseRolePref(raw: unknown): RoleModelPref | undefined {
+        if (!raw || typeof raw !== "object") return undefined
+        const obj = raw as { providerID?: unknown; modelID?: unknown; variant?: unknown }
+        if (typeof obj.providerID !== "string" || typeof obj.modelID !== "string") return undefined
+        return {
+          providerID: obj.providerID,
+          modelID: obj.modelID,
+          ...(typeof obj.variant === "string" && obj.variant ? { variant: obj.variant } : {}),
+        }
+      }
+
+      function saveRoleModels() {
+        void writeJsonAtomic(roleModelsPath, {
+          ...(roleModels.plan ? { plan: roleModels.plan } : {}),
+          ...(roleModels.execution ? { execution: roleModels.execution } : {}),
+        }).catch(() => undefined)
+      }
 
       readJson<unknown>(roleModelsPath)
         .then((raw) => {
           if (!raw || typeof raw !== "object") return
-          const plan = (raw as { plan?: unknown }).plan
-          if (
-            plan &&
-            typeof plan === "object" &&
-            typeof (plan as { providerID?: unknown }).providerID === "string" &&
-            typeof (plan as { modelID?: unknown }).modelID === "string"
-          ) {
-            setRoleModels("plan", {
-              providerID: (plan as { providerID: string }).providerID,
-              modelID: (plan as { modelID: string }).modelID,
-            })
-          }
+          const dataObj = raw as { plan?: unknown; execution?: unknown }
+          const plan = parseRolePref(dataObj.plan)
+          const execution = parseRolePref(dataObj.execution)
+          batch(() => {
+            if (plan) setRoleModels("plan", plan)
+            if (execution) setRoleModels("execution", execution)
+          })
         })
         .catch(() => {})
 
@@ -447,23 +463,36 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }
       }
 
-      const planModelCurrent = createMemo<ModelPreferenceModel | undefined>(() => {
+      const planModelCurrent = createMemo<RoleModelPref | undefined>(() => {
         if (route.data.type === "session") {
           const roles = readSessionRoleModels(data.session.get(route.data.sessionID)?.metadata)
-          if (roles.planModel) return { providerID: roles.planModel.providerID, modelID: roles.planModel.id }
+          if (roles.planModel) {
+            return {
+              providerID: roles.planModel.providerID,
+              modelID: roles.planModel.id,
+              ...(roles.planModel.variant ? { variant: roles.planModel.variant } : {}),
+            }
+          }
         }
         if (roleModels.plan && isModelValid(roleModels.plan)) return roleModels.plan
-        return currentModel()
+        const sel = currentSelection()
+        return sel ? { providerID: sel.providerID, modelID: sel.modelID, ...(sel.variant ? { variant: sel.variant } : {}) } : undefined
       })
 
-      const executionModelCurrent = createMemo<ModelPreferenceModel | undefined>(() => {
+      const executionModelCurrent = createMemo<RoleModelPref | undefined>(() => {
         if (route.data.type === "session") {
           const roles = readSessionRoleModels(data.session.get(route.data.sessionID)?.metadata)
           if (roles.executionModel) {
-            return { providerID: roles.executionModel.providerID, modelID: roles.executionModel.id }
+            return {
+              providerID: roles.executionModel.providerID,
+              modelID: roles.executionModel.id,
+              ...(roles.executionModel.variant ? { variant: roles.executionModel.variant } : {}),
+            }
           }
         }
-        return currentModel()
+        if (roleModels.execution && isModelValid(roleModels.execution)) return roleModels.execution
+        const sel = currentSelection()
+        return sel ? { providerID: sel.providerID, modelID: sel.modelID, ...(sel.variant ? { variant: sel.variant } : {}) } : undefined
       })
 
       return {
@@ -472,23 +501,103 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         plan: {
           current: planModelCurrent,
           parsed: createMemo(() => formatParsedModel(planModelCurrent())),
-          set(next: ModelPreferenceModel, options?: { recent?: boolean }) {
+          set(next: RoleModelPref, options?: { recent?: boolean }) {
             batch(() => {
               if (!isModelValid(next)) return
-              setRoleModels("plan", { providerID: next.providerID, modelID: next.modelID })
-              void writeJsonAtomic(roleModelsPath, {
-                plan: { providerID: next.providerID, modelID: next.modelID },
-              }).catch(() => undefined)
+              const sameModel =
+                roleModels.plan?.providerID === next.providerID && roleModels.plan?.modelID === next.modelID
+              const variant = next.variant !== undefined ? normalizeModelVariant(next.variant) : sameModel ? roleModels.plan?.variant : undefined
+              setRoleModels("plan", {
+                providerID: next.providerID,
+                modelID: next.modelID,
+                ...(variant ? { variant } : {}),
+              })
+              saveRoleModels()
               if (options?.recent) {
                 setPreferences("recent", recentModels(next, preferences.recent))
                 void repository.addRecent(next).catch(() => undefined)
               }
             })
           },
+          variant: {
+            current() {
+              return planModelCurrent()?.variant
+            },
+            list() {
+              const m = planModelCurrent()
+              if (!m) return []
+              return findModel(m)?.variants?.map((variant) => variant.id) ?? []
+            },
+            set(value: string | undefined) {
+              const m = planModelCurrent()
+              if (!m) return
+              const variant = normalizeModelVariant(value)
+              setRoleModels("plan", {
+                providerID: m.providerID,
+                modelID: m.modelID,
+                ...(variant ? { variant } : {}),
+              })
+              saveRoleModels()
+            },
+            cycle() {
+              const variants = this.list()
+              if (variants.length === 0) return
+              this.set(cycleModelVariant(this.current(), variants))
+            },
+          },
         },
         execution: {
           current: executionModelCurrent,
           parsed: createMemo(() => formatParsedModel(executionModelCurrent())),
+          set(next: RoleModelPref, options?: { recent?: boolean }) {
+            batch(() => {
+              if (!isModelValid(next)) return
+              const sameModel =
+                roleModels.execution?.providerID === next.providerID && roleModels.execution?.modelID === next.modelID
+              const variant =
+                next.variant !== undefined
+                  ? normalizeModelVariant(next.variant)
+                  : sameModel
+                    ? roleModels.execution?.variant
+                    : undefined
+              setRoleModels("execution", {
+                providerID: next.providerID,
+                modelID: next.modelID,
+                ...(variant ? { variant } : {}),
+              })
+              saveRoleModels()
+              if (options?.recent) {
+                setPreferences("recent", recentModels(next, preferences.recent))
+                void repository.addRecent(next).catch(() => undefined)
+              }
+            })
+          },
+          variant: {
+            current() {
+              return executionModelCurrent()?.variant
+            },
+            list() {
+              const m = executionModelCurrent()
+              if (!m) return []
+              return findModel(m)?.variants?.map((variant) => variant.id) ?? []
+            },
+            set(value: string | undefined) {
+              const m = executionModelCurrent()
+              if (!m) return
+              const variant = normalizeModelVariant(value)
+              setRoleModels("execution", {
+                providerID: m.providerID,
+                modelID: m.modelID,
+                ...(variant ? { variant } : {}),
+              })
+              saveRoleModels()
+            },
+            cycle() {
+              const variants = this.list()
+              if (variants.length === 0) return
+              this.set(cycleModelVariant(this.current(), variants))
+            },
+          },
         },
         remember() {
           const current = agent.current()

@@ -8,7 +8,11 @@ import { createComposerControls, createComposerModelSelection } from "@/composer
 import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
-import { getPlanModelDefault, toSessionModelMetadata } from "@/providers/models/role-models"
+import {
+  getExecutionModelDefault,
+  getPlanModelDefault,
+  toSessionModelMetadata,
+} from "@/providers/models/role-models"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { useTabs } from "@/shell/tabs/tabs"
@@ -196,15 +200,29 @@ export function createNewSessionComposerAdapter(props: {
             if (effect.type === "session.create") {
               if (ended.signal.aborted) return
 
-              const planModel = getPlanModelDefault() ?? selection.model
+              const planDefault = getPlanModelDefault()
+              const execDefault = getExecutionModelDefault()
+              const planModel = planDefault ?? selection.model
 
-              const sameModel =
-                planModel.providerID === selection.model.providerID && planModel.modelID === selection.model.modelID
+              const planVariant =
+                planDefault?.variant ??
+                (planModel.providerID === selection.model.providerID && planModel.modelID === selection.model.modelID
+                  ? selection.variant
+                  : undefined)
+
+              const execModel = execDefault ?? selection.model
+              const execVariant = execDefault?.variant ?? selection.variant
+
+              const planMetadata = toSessionModelMetadata({
+                providerID: planModel.providerID,
+                id: planModel.modelID,
+                variant: planVariant,
+              })
 
               const executionModel = toSessionModelMetadata({
-                providerID: selection.model.providerID,
-                id: selection.model.modelID,
-                variant: selection.variant,
+                providerID: execModel.providerID,
+                id: execModel.modelID,
+                variant: execVariant,
               })
 
               props.start.dispatch(
@@ -215,7 +233,7 @@ export function createNewSessionComposerAdapter(props: {
                     model: {
                       id: planModel.modelID,
                       providerID: planModel.providerID,
-                      variant: sameModel ? selection.variant : undefined,
+                      variant: planVariant,
                     },
                     location: { directory: effect.directory },
                   })
@@ -232,7 +250,7 @@ export function createNewSessionComposerAdapter(props: {
                         .update({
                           sessionID: effect.sessionID,
                           metadata: {
-                            planModel: { providerID: planModel.providerID, id: planModel.modelID },
+                            planModel: planMetadata,
                             executionModel,
                           },
                         })

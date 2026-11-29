@@ -1320,11 +1320,10 @@ export function Prompt(props: PromptProps) {
       const newSessionID = args.takeNewSessionID()
       const planSelection = local.model.plan.current() ?? selection
       const execSelection = local.model.execution.current() ?? selection
+      const planVariant = local.model.plan.variant.current()
+      const execVariant = local.model.execution.variant.current() ?? variant
       const initialSelection = planSelection
-      const initialVariant =
-        initialSelection.providerID === selection.providerID && initialSelection.modelID === selection.modelID
-          ? variant
-          : undefined
+      const initialVariant = planVariant ?? (initialSelection.providerID === selection.providerID && initialSelection.modelID === selection.modelID ? variant : undefined)
       const created = data.session.create({
         id: newSessionID,
         location: directory ? { directory } : location,
@@ -1344,11 +1343,15 @@ export function Prompt(props: PromptProps) {
             .update({
               sessionID: created.id,
               metadata: {
-                planModel: { providerID: planSelection.providerID, id: planSelection.modelID },
+                planModel: {
+                  providerID: planSelection.providerID,
+                  id: planSelection.modelID,
+                  ...(planVariant ? { variant: planVariant } : {}),
+                },
                 executionModel: {
                   providerID: execSelection.providerID,
                   id: execSelection.modelID,
-                  ...(variant ? { variant } : {}),
+                  ...(execVariant ? { variant: execVariant } : {}),
                 },
               },
             })
@@ -1639,6 +1642,7 @@ export function Prompt(props: PromptProps) {
     agentLabel: string | undefined
     agentColor: RGBA | undefined
     planModelLabel: string
+    planVariant: string | undefined
     modelLabel: string
     providerLabel: string
     variant: string | undefined
@@ -1661,9 +1665,10 @@ export function Prompt(props: PromptProps) {
         agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
         planModelLabel: planModel.model,
+        planVariant: local.model.plan.variant.current(),
         modelLabel: execModel.model,
         providerLabel: execModel.provider,
-        variant: local.model.variant.current(),
+        variant: local.model.execution.variant.current() ?? local.model.variant.current(),
         speed: local.model.speed.current(),
       }
     },
@@ -1671,6 +1676,7 @@ export function Prompt(props: PromptProps) {
       agentLabel: undefined,
       agentColor: undefined,
       planModelLabel: local.model.plan.parsed().model,
+      planVariant: undefined,
       modelLabel: local.model.execution.parsed().model,
       providerLabel: local.model.execution.parsed().provider,
       variant: undefined,
@@ -1971,6 +1977,7 @@ export function Prompt(props: PromptProps) {
                 agent={agentLabel()}
                 auto={local.permission.mode === "autoaccept"}
                 planModel={promptDisplay().planModelLabel}
+                planVariant={promptDisplay().planVariant}
                 model={promptDisplay().modelLabel}
                 provider={promptDisplay().providerLabel}
                 variant={promptDisplay().variant}

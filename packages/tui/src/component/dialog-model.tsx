@@ -34,33 +34,42 @@ export function DialogModel(props: { integrationID?: string; mode?: ModelDialogM
   function select(providerID: string, modelID: string) {
     if (mode() === "plan") {
       local.model.plan.set({ providerID, modelID }, { recent: true })
+      const planVariant = local.model.plan.variant.current()
       if (route.data.type === "session") {
         const sessionID = route.data.sessionID
         const session = data.session.get(sessionID)
+        const nextPlan = { providerID, id: modelID, ...(planVariant ? { variant: planVariant } : {}) }
         const nextMeta = {
           ...(session?.metadata ?? {}),
-          planModel: { providerID, id: modelID },
+          planModel: nextPlan,
         }
         void client.api.session.update({ sessionID, metadata: nextMeta }).catch(() => undefined)
         if (!isObjectivesExecutionPhase(session?.metadata)) {
           local.model.set({ providerID, modelID }, { recent: true })
-          void client.api.session
-            .switchModel({ sessionID, model: { providerID, id: modelID } })
-            .catch(() => undefined)
+          void client.api.session.switchModel({ sessionID, model: nextPlan }).catch(() => undefined)
         }
+      }
+      const planVariants = local.model.plan.variant.list()
+      if (planVariants.length > 0) {
+        dialog.replace(() => <DialogVariant mode="plan" />)
+        return
       }
       toast.show({ message: `Plan model: ${providerID}/${modelID}`, variant: "info", duration: 2500 })
       dialog.clear()
       return
     }
 
+    local.model.execution.set({ providerID, modelID }, { recent: true })
+    const execVariant = local.model.execution.variant.current()
+    let stayOnPlan = false
     if (route.data.type === "session") {
       const sessionID = route.data.sessionID
       const session = data.session.get(sessionID)
       const roles = readSessionRoleModels(session?.metadata)
+      const nextExec = { providerID, id: modelID, ...(execVariant ? { variant: execVariant } : {}) }
       const nextMeta = {
         ...(session?.metadata ?? {}),
-        executionModel: { providerID, id: modelID },
+        executionModel: nextExec,
       }
       void client.api.session.update({ sessionID, metadata: nextMeta }).catch(() => undefined)
       const inExecution = isObjectivesExecutionPhase(session?.metadata)
@@ -69,27 +78,23 @@ export function DialogModel(props: { integrationID?: string; mode?: ModelDialogM
         (!roles.executionModel ||
           roles.planModel.providerID !== roles.executionModel.providerID ||
           roles.planModel.id !== roles.executionModel.id)
-      if (!inExecution && distinctPlan) {
-        toast.show({
-          message: `Execution model: ${providerID}/${modelID} (active on plan approval)`,
-          variant: "info",
-          duration: 3000,
-        })
-        dialog.clear()
-        return
-      }
+      stayOnPlan = Boolean(!inExecution && distinctPlan)
     }
 
-    local.model.set({ providerID, modelID }, { recent: true })
-    const list = local.model.variant.list()
-    const cur = local.model.variant.current()
-    if (cur && list.includes(cur)) {
-      dialog.clear()
+    if (!stayOnPlan) {
+      local.model.set({ providerID, modelID }, { recent: true })
+    }
+    const execVariants = local.model.execution.variant.list()
+    if (execVariants.length > 0) {
+      dialog.replace(() => <DialogVariant mode="execution" />)
       return
     }
-    if (list.length > 0) {
-      dialog.replace(() => <DialogVariant />)
-      return
+    if (stayOnPlan) {
+      toast.show({
+        message: `Execution model: ${providerID}/${modelID} (active on plan approval)`,
+        variant: "info",
+        duration: 3000,
+      })
     }
     dialog.clear()
   }
