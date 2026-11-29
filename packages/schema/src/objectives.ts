@@ -145,6 +145,42 @@ export function sameModelRef(a: ExecutionModelView | undefined, b: ExecutionMode
   return a.providerID === b.providerID && a.id === b.id && (a.variant ?? undefined) === (b.variant ?? undefined)
 }
 
+export const LOCAL_MODEL_SWITCH_DEFAULTS = {
+  switchDelayMs: 5_000,
+  readyTimeoutMs: 90_000,
+} as const
+
+const LOCAL_PROVIDER_IDS = new Set([
+  "llamacpp",
+  "llama.cpp",
+  "llama-cpp",
+  "mlx",
+  "ollama",
+  "lmstudio",
+  "lm-studio",
+  "splash",
+  "esca",
+  "local",
+])
+
+/**
+ * Returns true when the provider ID or endpoint URL belongs to a local inference server
+ * (llama.cpp, llamacppselector, MLX, Ollama, LM Studio, or localhost/127.0.0.1/::1).
+ */
+export function isLocalModelProvider(providerID: string | undefined, baseURL?: string): boolean {
+  if (providerID) {
+    const normalized = providerID.trim().toLowerCase()
+    if (LOCAL_PROVIDER_IDS.has(normalized)) return true
+  }
+  if (!baseURL) return false
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase()
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]" || host === "0.0.0.0"
+  } catch {
+    return false
+  }
+}
+
 /** Extracts the summary text from the most recent completed compaction message. */
 export function extractLatestCompactionSummary(
   messages: ReadonlyArray<{ readonly type?: string; readonly status?: string; readonly summary?: string }> | undefined,

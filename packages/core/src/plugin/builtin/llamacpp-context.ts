@@ -1,5 +1,7 @@
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { DynamicContextRpc, type DynamicContextEntry } from "@opencode/schema/dynamic-context"
+import { LocalModelGuard } from "../../session/local-model-guard.js"
+import { getObjectivesConfig } from "./objectives-model.js"
 import fs from "fs"
 import path from "path"
 import os from "os"
@@ -738,6 +740,14 @@ export const Plugin = OpenCodePlugin.define({
       if (req.baseURL) {
         providerBaseUrls.set(req.model.providerID, req.baseURL)
       }
+      const cfg = getObjectivesConfig(req.sessionID)
+      await LocalModelGuard.guardLocalModelTransition({
+        providerID: req.model.providerID,
+        modelID: req.model.id,
+        baseURL: req.baseURL ?? providerBaseUrls.get(req.model.providerID),
+        switchDelayMs: cfg.localModelSwitchDelayMs,
+        readyTimeoutMs: cfg.localModelReadyTimeoutMs,
+      })
       await checkModelContext({
         providerID: req.model.providerID,
         modelID: req.model.id,

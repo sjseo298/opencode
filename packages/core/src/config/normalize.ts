@@ -493,6 +493,8 @@ const objectivesCamelAliases: Readonly<Record<string, keyof typeof ConfigObjecti
   llamacppKvOffload: "llamacpp_kv_offload",
   llamacppSlotSavePath: "llamacpp_slot_save_path",
   subagentModel: "subagent_model",
+  localModelSwitchDelayMs: "local_model_switch_delay_ms",
+  localModelReadyTimeoutMs: "local_model_ready_timeout_ms",
 }
 
 function normalizeObjectives(

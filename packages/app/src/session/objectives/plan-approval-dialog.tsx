@@ -8,6 +8,7 @@ import { MenuScroll } from "@opencode/ui/menu-scroll"
 import {
   buildExecutionHandoffPrompt,
   extractLatestCompactionSummary,
+  isLocalModelProvider,
   readSessionRoleModels,
 } from "@opencode/schema/objectives"
 import { toSessionModelMetadata } from "@/providers/models/role-models"
@@ -325,6 +326,14 @@ export function DialogPlanApproval(props: {
         : undefined
 
       if (effect.model) {
+        if (isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)) {
+          showToast({
+            title: "Esperando carga segura del modelo local…",
+            description: `${effect.model.providerID}/${effect.model.id}`,
+            variant: "default",
+          })
+        }
+
         const switchInput = {
           sessionID: effect.sessionID,
           model: { providerID: effect.model.providerID, id: effect.model.id, variant: effect.model.variant },

@@ -366,6 +366,8 @@ export type ObjectivesConfigValues = {
   llamacpp_kv_offload: boolean
   llamacpp_slot_save_path?: string
   subagent_model?: string
+  local_model_switch_delay_ms: number
+  local_model_ready_timeout_ms: number
 }
 
 export const DEFAULT_OBJECTIVES_UI_CONFIG: ObjectivesConfigValues = {
@@ -384,6 +386,8 @@ export const DEFAULT_OBJECTIVES_UI_CONFIG: ObjectivesConfigValues = {
   embeddings_enabled: true,
   unattended: false,
   llamacpp_kv_offload: true,
+  local_model_switch_delay_ms: 5000,
+  local_model_ready_timeout_ms: 90000,
 }
 
 export function createServerObjectivesController(server: Accessor<ServerConnection.Any | undefined>) {
@@ -455,6 +459,12 @@ export function createServerObjectivesController(server: Accessor<ServerConnecti
         if (obj.llamacpp_slot_save_path !== undefined) merged.llamacpp_slot_save_path = obj.llamacpp_slot_save_path
 
         if (obj.subagent_model !== undefined) merged.subagent_model = obj.subagent_model
+
+        if (obj.local_model_switch_delay_ms !== undefined)
+          merged.local_model_switch_delay_ms = obj.local_model_switch_delay_ms
+
+        if (obj.local_model_ready_timeout_ms !== undefined)
+          merged.local_model_ready_timeout_ms = obj.local_model_ready_timeout_ms
       }
 
       lastSynced = { ...merged }
@@ -483,6 +493,8 @@ export function createServerObjectivesController(server: Accessor<ServerConnecti
         "llamacpp_kv_offload",
         "llamacpp_slot_save_path",
         "subagent_model",
+        "local_model_switch_delay_ms",
+        "local_model_ready_timeout_ms",
       ]
 
       const patch: { [K in keyof ObjectivesConfigValues]?: ObjectivesConfigValues[K] | null } = {}

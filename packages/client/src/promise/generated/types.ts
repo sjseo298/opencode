@@ -2722,6 +2722,8 @@ export type ConfigEntry =
           llamacpp_kv_offload?: boolean
           llamacpp_slot_save_path?: string
           subagent_model?: string
+          local_model_switch_delay_ms?: number
+          local_model_ready_timeout_ms?: number
         }
         alibaba?: { usage_poll_minutes?: number; footer_indicator?: boolean }
         skills?: Array<string>
@@ -5308,6 +5310,8 @@ export type ExperimentalConfigUpdateInput = {
         readonly llamacpp_kv_offload?: boolean | null
         readonly llamacpp_slot_save_path?: string | null
         readonly subagent_model?: string | null
+        readonly local_model_switch_delay_ms?: number | null
+        readonly local_model_ready_timeout_ms?: number | null
       }
     | undefined
   readonly alibaba?:

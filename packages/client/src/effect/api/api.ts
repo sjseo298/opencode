@@ -3093,6 +3093,8 @@ export type ExperimentalConfigUpdateInput = {
         readonly llamacpp_kv_offload?: boolean | null | undefined
         readonly llamacpp_slot_save_path?: string | null | undefined
         readonly subagent_model?: string | null | undefined
+        readonly local_model_switch_delay_ms?: number | null | undefined
+        readonly local_model_ready_timeout_ms?: number | null | undefined
       }
     | undefined
   readonly alibaba?:

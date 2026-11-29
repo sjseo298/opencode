@@ -1901,6 +1901,12 @@ export const dict = {
   "settings.objectives.row.subagentModel.description":
     "Model used when spawning child subagents; defaults to the parent session's active model.",
   "settings.objectives.row.subagentModel.default": "Parent session model (default)",
+  "settings.objectives.row.localModelSwitchDelay.title": "Local model switch delay (local_model_switch_delay_ms)",
+  "settings.objectives.row.localModelSwitchDelay.description":
+    "Cooldown delay before loading a different local model (Plan, Compaction, Execution, or Subagent) to let VRAM/RAM release and prevent OOM (default: 5 s).",
+  "settings.objectives.row.localModelReadyTimeout.title": "Local model ready timeout (local_model_ready_timeout_ms)",
+  "settings.objectives.row.localModelReadyTimeout.description":
+    "Maximum wait for a local model endpoint (/health or /props) to report ready after switching models (default: 90 s).",
   "settings.alibaba.section.title": "Alibaba Token Plan",
   "settings.alibaba.row.pollInterval.title": "Usage poll interval (usage_poll_minutes)",
   "settings.alibaba.row.pollInterval.description":

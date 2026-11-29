@@ -540,6 +540,60 @@ export const ObjectivesProtocolSection: Component<{
         </SettingsRow>
 
         <SettingsRow
+          title={language.t("settings.objectives.row.localModelSwitchDelay.title")}
+          description={language.t("settings.objectives.row.localModelSwitchDelay.description")}
+        >
+          <Select
+            data-action="settings-objectives-local-model-switch-delay"
+            options={[0, 2000, 5000, 10000, 15000, 30000, 60000].map((v) => ({
+              value: v,
+              label: `${Math.round(v / 1000)} s${v === DEFAULT_OBJECTIVES_UI_CONFIG.local_model_switch_delay_ms ? " (default)" : ""}`,
+            }))}
+            current={{
+              value: props.controller.current().local_model_switch_delay_ms,
+              label: `${Math.round(props.controller.current().local_model_switch_delay_ms / 1000)} s${
+                props.controller.current().local_model_switch_delay_ms ===
+                DEFAULT_OBJECTIVES_UI_CONFIG.local_model_switch_delay_ms
+                  ? " (default)"
+                  : ""
+              }`,
+            }}
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("local_model_switch_delay_ms", o.value)}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title={language.t("settings.objectives.row.localModelReadyTimeout.title")}
+          description={language.t("settings.objectives.row.localModelReadyTimeout.description")}
+        >
+          <Select
+            data-action="settings-objectives-local-model-ready-timeout"
+            options={[0, 30000, 60000, 90000, 120000, 180000, 300000].map((v) => ({
+              value: v,
+              label: `${Math.round(v / 1000)} s${v === DEFAULT_OBJECTIVES_UI_CONFIG.local_model_ready_timeout_ms ? " (default)" : ""}`,
+            }))}
+            current={{
+              value: props.controller.current().local_model_ready_timeout_ms,
+              label: `${Math.round(props.controller.current().local_model_ready_timeout_ms / 1000)} s${
+                props.controller.current().local_model_ready_timeout_ms ===
+                DEFAULT_OBJECTIVES_UI_CONFIG.local_model_ready_timeout_ms
+                  ? " (default)"
+                  : ""
+              }`,
+            }}
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("local_model_ready_timeout_ms", o.value)}
+          />
+        </SettingsRow>
+
+        <SettingsRow
           title={language.t("settings.objectives.row.embeddingsEnabled.title")}
           description={language.t("settings.objectives.row.embeddingsEnabled.description")}
         >

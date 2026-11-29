@@ -161,6 +161,10 @@ export interface ObjectivesProtocolConfig {
   llamacppSlotSavePath?: string
   /** Model identifier override to use when spawning child subagents */
   subagentModel?: string
+  /** Cooldown delay (ms) before loading a different local model to prevent OOM (default: 5000) */
+  localModelSwitchDelayMs: number
+  /** Maximum wait (ms) for a local model endpoint /health or /props to report ready (default: 90000) */
+  localModelReadyTimeoutMs: number
 }
 
 export const DEFAULT_OBJECTIVES_CONFIG: Readonly<ObjectivesProtocolConfig> = {
@@ -180,6 +184,8 @@ export const DEFAULT_OBJECTIVES_CONFIG: Readonly<ObjectivesProtocolConfig> = {
   embeddingsEnabled: true,
   unattended: false,
   llamacppKvOffload: true,
+  localModelSwitchDelayMs: 5_000,
+  localModelReadyTimeoutMs: 90_000,
 }
 
 type ObjectivesConfigStore = {
@@ -319,6 +325,12 @@ export function normalizeObjectivesConfigInput(raw: unknown): Partial<Objectives
     out.subagentModel = trimmed.length > 0 ? trimmed : undefined
   }
 
+  const switchDelay = toNonNegativeInt(r.localModelSwitchDelayMs ?? r.local_model_switch_delay_ms)
+  if (switchDelay !== undefined) out.localModelSwitchDelayMs = switchDelay
+
+  const readyTimeout = toNonNegativeInt(r.localModelReadyTimeoutMs ?? r.local_model_ready_timeout_ms)
+  if (readyTimeout !== undefined) out.localModelReadyTimeoutMs = readyTimeout
+
   return out
 }
 
@@ -359,6 +371,8 @@ export function parseObjectivesConfigFromEnv(
     llamacppKvOffload: env.OPENCODE_OBJECTIVES_LLAMACPP_KV_OFFLOAD ?? env.OPENCODE_LLAMACPP_KV_OFFLOAD,
     llamacppSlotSavePath: env.OPENCODE_OBJECTIVES_LLAMACPP_SLOT_SAVE_PATH ?? env.OPENCODE_LLAMACPP_SLOT_SAVE_PATH,
     subagentModel: env.OPENCODE_OBJECTIVES_SUBAGENT_MODEL ?? env.OPENCODE_SUBAGENT_MODEL,
+    localModelSwitchDelayMs: env.OPENCODE_OBJECTIVES_LOCAL_MODEL_SWITCH_DELAY_MS,
+    localModelReadyTimeoutMs: env.OPENCODE_OBJECTIVES_LOCAL_MODEL_READY_TIMEOUT_MS,
   })
 
   return { ...merged, ...fromVars }

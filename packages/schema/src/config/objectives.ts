@@ -76,6 +76,14 @@ export class Info extends Schema.Class<Info>("Config.Objectives")({
     description:
       "Model identifier override to use when spawning child subagents. If omitted or empty, subagents default to the parent session's model.",
   }),
+  local_model_switch_delay_ms: NonNegativeInt.pipe(optional).annotate({
+    description:
+      "Cooldown delay in milliseconds before loading a different local model (Plan, Compaction, Execution, or Subagent) to let VRAM/RAM release and prevent OOM (default: 5000).",
+  }),
+  local_model_ready_timeout_ms: NonNegativeInt.pipe(optional).annotate({
+    description:
+      "Maximum wait in milliseconds for a local model endpoint (/health or /props) to report ready after switching models (default: 90000).",
+  }),
 }) {}
 
 export const Patch = Schema.Struct({
@@ -96,5 +104,7 @@ export const Patch = Schema.Struct({
   llamacpp_kv_offload: Schema.NullOr(Schema.Boolean).pipe(optional),
   llamacpp_slot_save_path: Schema.NullOr(Schema.String).pipe(optional),
   subagent_model: Schema.NullOr(Schema.String).pipe(optional),
+  local_model_switch_delay_ms: Schema.NullOr(NonNegativeInt).pipe(optional),
+  local_model_ready_timeout_ms: Schema.NullOr(NonNegativeInt).pipe(optional),
 }).annotate({ identifier: "Config.Objectives.Patch" })
 export type Patch = typeof Patch.Type

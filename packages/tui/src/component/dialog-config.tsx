@@ -615,6 +615,32 @@ export const settings: Setting[] = [
       )),
   },
   {
+    title: "Local model switch delay",
+    category: "Objectives Protocol",
+    path: ["objectives", "local_model_switch_delay_ms"],
+    description:
+      "Cooldown delay (ms) before loading a different local model (Plan/Compaction/Execution) to prevent OOM (default: 5000 ms)",
+    default: 5000,
+    step: 1000,
+    min: 0,
+    max: 60000,
+    format: (value) => `${Math.round(Number(value) / 1000)} s (def: 5 s)`,
+    keywords: ["objectives", "local", "model", "switch", "delay", "oom", "vram", "local_model_switch_delay_ms"],
+  },
+  {
+    title: "Local model ready timeout",
+    category: "Objectives Protocol",
+    path: ["objectives", "local_model_ready_timeout_ms"],
+    description:
+      "Max wait (ms) for a local model endpoint (/health or /props) to report ready after switching models (default: 90000 ms)",
+    default: 90000,
+    step: 15000,
+    min: 0,
+    max: 300000,
+    format: (value) => `${Math.round(Number(value) / 1000)} s (def: 90 s)`,
+    keywords: ["objectives", "local", "model", "ready", "timeout", "health", "local_model_ready_timeout_ms"],
+  },
+  {
     title: "Token-plan poll interval",
     category: "Alibaba Token Plan",
     path: ["alibaba", "usage_poll_minutes"],

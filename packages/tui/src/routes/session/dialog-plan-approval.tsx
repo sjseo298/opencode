@@ -13,6 +13,7 @@ import {
   buildExecutionHandoffPrompt,
   extractLatestCompactionSummary,
   formatTreeSummary,
+  isLocalModelProvider,
   prepareObjectivesRefinementMetadata,
   readSessionRoleModels,
 } from "@opencode/schema/objectives"
@@ -255,6 +256,13 @@ export function DialogPlanApproval(props: {
           : undefined
       const compactionSummary = switchingModel ? await compactBeforeHandoff(props.sessionID) : undefined
       if (selected && switchingModel) {
+        if (isLocalModelProvider(selected.providerID) || isLocalModelProvider(currentModelRef()?.providerID)) {
+          toast.show({
+            message: `Esperando descarga y carga segura del modelo local (${selected.providerID}/${selected.id})…`,
+            variant: "info",
+            duration: 6000,
+          })
+        }
         await client.api.session
           .switchModel({ sessionID: props.sessionID, model: { providerID: selected.providerID, id: selected.id, ...(selected.variant ? { variant: selected.variant } : {}) } as Parameters<typeof client.api.session.switchModel>[0]["model"] })
           .catch((err) => {
