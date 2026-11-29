@@ -4,14 +4,16 @@ import {
   computeSessionQuotaDelta,
   formatQuotaPercent,
   formatSessionQuotaDelta,
-  isAlibabaTokenPlanProvider,
+  hasAlibabaTokenPlanModel,
   normalizeSessionQuota,
   type SessionQuota,
 } from "@opencode/schema/alibaba-usage"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { formatContextLimitCompact, resolveModelContextLimit } from "@/providers/models/context-limit"
+import { getExecutionModelDefault, getPlanModelDefault } from "@/providers/models/role-models"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
@@ -38,11 +40,21 @@ export function ComposerStatusBar(props: {
   const contextLimit = createMemo(() => resolveModelContextLimit(activeModel()))
 
   // Token-plan quota indicator for the active Alibaba session, mirroring the TUI footer. Only
-  // queries the gateway while the session is running with an Alibaba model; otherwise it renders
-  // the "not active" state without querying. Shows both global monthly usage and session delta.
-  const isAlibaba = createMemo(() => isAlibabaTokenPlanProvider(activeModel()?.provider.id))
+  // queries the gateway while the session is running and its active, Plan, or Execution model
+  // belongs to Alibaba Token Plan; otherwise it renders the "not active" state without querying.
+  // Shows both global monthly usage and session delta.
   const isRunning = createMemo(() => (props.sessionID ? data.session.status(props.sessionID) === "running" : false))
   const session = createMemo(() => (props.sessionID ? data.session.get(props.sessionID) : undefined))
+  const roleModels = createMemo(() => readSessionRoleModels(session()?.metadata))
+
+  const isAlibaba = createMemo(() =>
+    hasAlibabaTokenPlanModel({
+      activeProviderID: activeModel()?.provider.id,
+      planProviderID: roleModels().planModel?.providerID ?? getPlanModelDefault()?.providerID,
+      executionProviderID: roleModels().executionModel?.providerID ?? getExecutionModelDefault()?.providerID,
+    }),
+  )
+
   const documents = createMemo(() => data.location.config.list({ directory: workspace().directory }))
 
   const alibabaConfig = createMemo(() => {

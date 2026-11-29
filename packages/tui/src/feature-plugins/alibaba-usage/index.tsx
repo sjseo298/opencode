@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import {
   AlibabaUsageRpc,
+  buildOAuthPortCommands,
   computeBudgetBreakdown,
   computeNightWindowInfo,
   formatQuotaPercent,
@@ -39,6 +40,22 @@ function buildStackedBar(usedPercent: number, limitPercent: number, scaleMax: nu
   }
 }
 
+function formatManualLoginDescription(url: string, port: number): string {
+  const cmds = buildOAuthPortCommands(port)
+  return [
+    `Open this URL in any browser (including on another machine):`,
+    url,
+    ``,
+    `Before authenticating, ensure local port ${cmds.port} is free so the browser redirects cleanly to 127.0.0.1:${cmds.port}:`,
+    `macOS/Linux check: ${cmds.unixCheck}`,
+    `macOS/Linux free:  ${cmds.unixFree}`,
+    `Windows PS check:  ${cmds.windowsCheck}`,
+    `Windows PS free:   ${cmds.windowsFree}`,
+    ``,
+    `After signing in, copy the redirected 127.0.0.1 URL (or access_token) and paste it below:`,
+  ].join("\n")
+}
+
 function AlibabaUsageDialog(props: { context: Plugin.Context }) {
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
@@ -48,7 +65,7 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.TokenPlan>()
   const [rpcError, setRpcError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string }>()
+  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
   const [loginStatusText, setLoginStatusText] = createSignal<string>()
   const [selectedAction, setSelectedAction] = createSignal<string>("agent")
 
@@ -85,7 +102,7 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
     const existing = loginSession()
     if (existing) return existing
     const started = await rpc.startLogin({}, location())
-    const session = { url: started.url, state: started.state }
+    const session = { url: started.url, state: started.state, port: started.port }
     setLoginSession(session)
     return session
   }
@@ -131,7 +148,7 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
       const active = await ensureLoginSession()
       const pasted = await props.context.ui.dialog.prompt({
         title: "Paste Redirect URL or Access Token",
-        description: `Open this URL in any browser (including on another machine):\n${active.url}\n\nAfter signing in, copy the redirected 127.0.0.1 URL (or access_token) and paste it below:`,
+        description: formatManualLoginDescription(active.url, active.port),
       })
       if (!pasted?.trim()) return
       const result = await rpc.completeLogin({ state: active.state, input: pasted.trim() }, location())
@@ -347,6 +364,28 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
+              {(() => {
+                const cmds = buildOAuthPortCommands(session().port)
+                return (
+                  <box flexDirection="column" gap={0}>
+                    <text fg={theme.text.muted} wrapMode="word">
+                      Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      macOS/Linux check: {cmds.unixCheck}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      macOS/Linux free:  {cmds.unixFree}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      Windows PS check:  {cmds.windowsCheck}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      Windows PS free:   {cmds.windowsFree}
+                    </text>
+                  </box>
+                )
+              })()}
               <Show when={loginStatusText()}>
                 {(msg) => (
                   <box flexDirection="row" gap={1}>
@@ -518,7 +557,7 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.DiscountedModels>()
   const [rpcError, setRpcError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string }>()
+  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
   const [loginStatusText, setLoginStatusText] = createSignal<string>()
   const [selectedAction, setSelectedAction] = createSignal<string>("agent")
 
@@ -555,7 +594,7 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
     const existing = loginSession()
     if (existing) return existing
     const started = await rpc.startLogin({}, location())
-    const session = { url: started.url, state: started.state }
+    const session = { url: started.url, state: started.state, port: started.port }
     setLoginSession(session)
     return session
   }
@@ -601,7 +640,7 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
       const active = await ensureLoginSession()
       const pasted = await props.context.ui.dialog.prompt({
         title: "Paste Redirect URL or Access Token",
-        description: `Open this URL in any browser (including on another machine):\n${active.url}\n\nAfter signing in, copy the redirected 127.0.0.1 URL (or access_token) and paste it below:`,
+        description: formatManualLoginDescription(active.url, active.port),
       })
       if (!pasted?.trim()) return
       const result = await rpc.completeLogin({ state: active.state, input: pasted.trim() }, location())
@@ -780,6 +819,28 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
+              {(() => {
+                const cmds = buildOAuthPortCommands(session().port)
+                return (
+                  <box flexDirection="column" gap={0}>
+                    <text fg={theme.text.muted} wrapMode="word">
+                      Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      macOS/Linux check: {cmds.unixCheck}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      macOS/Linux free:  {cmds.unixFree}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      Windows PS check:  {cmds.windowsCheck}
+                    </text>
+                    <text fg={theme.text.base} wrapMode="word">
+                      Windows PS free:   {cmds.windowsFree}
+                    </text>
+                  </box>
+                )
+              })()}
               <Show when={loginStatusText()}>
                 {(msg) => (
                   <box flexDirection="row" gap={1}>

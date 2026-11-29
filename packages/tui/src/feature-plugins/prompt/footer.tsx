@@ -2,10 +2,11 @@ import { Plugin } from "@opencode/plugin/tui"
 import {
   AlibabaUsageRpc,
   formatFooterQuota,
-  isAlibabaTokenPlanProvider,
+  hasAlibabaTokenPlanModel,
   normalizeSessionQuota,
   type SessionQuota,
 } from "@opencode/schema/alibaba-usage"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 import { createEffect, createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
 import { useTerminalDimensions } from "@opentui/solid"
@@ -71,12 +72,21 @@ export function PromptFooter(props: {
   })
 
   // Token-plan quota indicator for the active Alibaba session. Only queries the gateway while the
-  // session is running with an Alibaba model, otherwise it renders the "not active" state.
+  // session is running and its active, Plan, or Execution model belongs to Alibaba Token Plan;
+  // otherwise it renders the "not active" state.
   // Displays both the global monthly usage and the current session consumption delta from baseline.
   const isActive = createMemo(() =>
     props.sessionID ? props.context.data.session.status(props.sessionID) === "running" : false,
   )
-  const isAlibaba = createMemo(() => isAlibabaTokenPlanProvider(activeModel()?.providerID))
+  const roleModels = createMemo(() => readSessionRoleModels(session()?.metadata))
+  const isAlibaba = createMemo(() =>
+    hasAlibabaTokenPlanModel({
+      activeProviderID: activeModel()?.providerID ?? selected()?.providerID,
+      planProviderID: roleModels().planModel?.providerID ?? props.context.ui?.model?.plan?.()?.providerID,
+      executionProviderID:
+        roleModels().executionModel?.providerID ?? props.context.ui?.model?.execution?.()?.providerID,
+    }),
+  )
   const location = () => props.context.location ?? props.context.data.location.default()
   const alibabaConfig = createMemo(() => {
     const data = props.context.data as {

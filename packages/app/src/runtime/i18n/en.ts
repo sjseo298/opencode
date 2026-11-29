@@ -1737,6 +1737,12 @@ export const dict = {
   "dialog.alibabaUsage.copyUrl": "Copy URL",
   "dialog.alibabaUsage.copied": "Copied!",
   "dialog.alibabaUsage.openBrowser": "Open Browser",
+  "dialog.alibabaUsage.portCheckTitle": "Ensure local OAuth port {{port}} is free",
+  "dialog.alibabaUsage.portCheckHint":
+    "Run these commands on your local machine before opening the URL so nothing occupies port {{port}} and the browser redirects cleanly to 127.0.0.1:{{port}}.",
+  "dialog.alibabaUsage.portCheckLabel": "Check port",
+  "dialog.alibabaUsage.portFreeLabel": "Free port",
+  "dialog.alibabaUsage.copyCommand": "Copy",
   "dialog.alibabaUsage.manualTitle": "Using another machine?",
   "dialog.alibabaUsage.manualHint":
     "Copy the redirected 127.0.0.1 URL (or access_token) from your other browser and paste it below:",

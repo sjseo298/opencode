@@ -9,6 +9,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
+import { AlibabaOAuthPortCommands } from "./oauth-port-commands"
 
 export function DialogAlibabaDiscounts(props: { directory?: string; sessionID?: string }) {
   const sdk = useServerSDK()
@@ -23,7 +24,7 @@ export function DialogAlibabaDiscounts(props: { directory?: string; sessionID?: 
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.DiscountedModels>()
   const [error, setError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string }>()
+  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
   const [manualInput, setManualInput] = createSignal("")
   const [submitting, setSubmitting] = createSignal(false)
   const [copiedUrl, setCopiedUrl] = createSignal(false)
@@ -65,7 +66,7 @@ export function DialogAlibabaDiscounts(props: { directory?: string; sessionID?: 
 
     try {
       const started = await rpc().startLogin({}, callOpts())
-      setLoginSession({ url: started.url, state: started.state })
+      setLoginSession({ url: started.url, state: started.state, port: started.port })
 
       if (openBrowser) platform.openExternal(started.url)
 
@@ -351,6 +352,8 @@ export function DialogAlibabaDiscounts(props: { directory?: string; sessionID?: 
                   {session().url}
                 </div>
               </div>
+
+              <AlibabaOAuthPortCommands port={session().port} />
 
               <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5 text-12-regular">
                 <div class="font-medium text-text-base">{language.t("dialog.alibabaUsage.manualTitle")}</div>

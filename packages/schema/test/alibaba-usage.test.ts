@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
 import {
+  buildOAuthPortCommands,
   computeNightWindowInfo,
   computeSessionQuotaDelta,
   formatFooterQuota,
   formatSessionQuotaDelta,
+  hasAlibabaTokenPlanModel,
   isAlibabaTokenPlanProvider,
   normalizeSessionQuota,
   reconcileSessionQuota,
@@ -58,6 +60,21 @@ test("identifies Alibaba Token Plan provider IDs", () => {
   expect(isAlibabaTokenPlanProvider(undefined)).toBe(false)
 })
 
+test("hasAlibabaTokenPlanModel returns true when active, plan, or execution model is Alibaba", () => {
+  expect(hasAlibabaTokenPlanModel({ activeProviderID: "alibaba-token-plan" })).toBe(true)
+  expect(hasAlibabaTokenPlanModel({ activeProviderID: "llamacpp", planProviderID: "alibaba-token-plan" })).toBe(true)
+  expect(
+    hasAlibabaTokenPlanModel({ activeProviderID: "llamacpp", executionProviderID: "alibaba-token-plan-cn" }),
+  ).toBe(true)
+  expect(
+    hasAlibabaTokenPlanModel({
+      activeProviderID: "llamacpp",
+      planProviderID: "openai",
+      executionProviderID: "anthropic",
+    }),
+  ).toBe(false)
+})
+
 test("reconcileSessionQuota captures baseline, accumulates session delta, and re-anchors on cycle reset", () => {
   const plan = (usedPercent: number, checkedAt: number, resetAt = 2_000_000): TokenPlan => ({
     ok: true,
@@ -101,4 +118,15 @@ test("reconcileSessionQuota captures baseline, accumulates session delta, and re
 
   expect(normalizeSessionQuota(updated)).toEqual(updated)
   expect(normalizeSessionQuota({ invalid: true })).toBeUndefined()
+})
+
+test("buildOAuthPortCommands builds safe check/free commands for the callback port", () => {
+  const cmds = buildOAuthPortCommands(54321)
+  expect(cmds.port).toBe(54321)
+  expect(cmds.unixCheck).toBe("lsof -nP -iTCP:54321 -sTCP:LISTEN")
+  expect(cmds.unixFree).toBe('lsof -tiTCP:54321 -sTCP:LISTEN | while read -r pid; do kill -9 "$pid"; done')
+  expect(cmds.windowsCheck).toContain("-LocalPort 54321")
+  expect(cmds.windowsFree).toContain("-LocalPort 54321")
+  expect(buildOAuthPortCommands(0).port).toBe(1)
+  expect(buildOAuthPortCommands(99999).port).toBe(65535)
 })

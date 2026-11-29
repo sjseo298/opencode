@@ -303,6 +303,16 @@ export function createPluginContext(input: {
           if (!selection) return
           return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
         },
+        plan() {
+          const selection = host.local.model.plan.current()
+          if (!selection) return
+          return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
+        },
+        execution() {
+          const selection = host.local.model.execution.current()
+          if (!selection) return
+          return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
+        },
         variant: {
           list: () => host.local.model.variant.list(),
           set(variant) {

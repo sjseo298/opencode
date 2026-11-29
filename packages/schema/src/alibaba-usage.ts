@@ -61,6 +61,29 @@ export const LoginStatusSchema = Schema.Struct({
   message: optional(Schema.String),
 }).annotate({ identifier: "AlibabaUsage.LoginStatus" })
 
+export interface OAuthPortCommands {
+  readonly port: number
+  readonly unixCheck: string
+  readonly unixFree: string
+  readonly windowsCheck: string
+  readonly windowsFree: string
+}
+
+/**
+ * Builds local shell commands to verify and free the loopback OAuth callback port
+ * before opening the Alibaba Cloud console login URL in a local browser.
+ */
+export function buildOAuthPortCommands(port: number): OAuthPortCommands {
+  const safePort = Math.max(1, Math.min(65535, Math.trunc(port)))
+  return {
+    port: safePort,
+    unixCheck: `lsof -nP -iTCP:${safePort} -sTCP:LISTEN`,
+    unixFree: `lsof -tiTCP:${safePort} -sTCP:LISTEN | while read -r pid; do kill -9 "$pid"; done`,
+    windowsCheck: `Get-NetTCPConnection -LocalPort ${safePort} -State Listen -ErrorAction SilentlyContinue`,
+    windowsFree: `Get-NetTCPConnection -LocalPort ${safePort} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`,
+  }
+}
+
 /**
  * Durable per-session Alibaba Token Plan quota state stored under `session.metadata.alibabaQuota`.
  * Captures the monthly `usedPercent` baseline when the session starts using an Alibaba model and
@@ -330,6 +353,22 @@ export function formatQuotaPercent(value: number): string {
 /** Returns true when the given provider ID belongs to Alibaba Token Plan. */
 export function isAlibabaTokenPlanProvider(providerID: string | undefined): boolean {
   return providerID === "alibaba-token-plan" || providerID === "alibaba-token-plan-cn"
+}
+
+/**
+ * Returns true when any of the session's active, Plan, or Execution models belongs to
+ * Alibaba Token Plan.
+ */
+export function hasAlibabaTokenPlanModel(input: {
+  activeProviderID?: string
+  planProviderID?: string
+  executionProviderID?: string
+}): boolean {
+  return (
+    isAlibabaTokenPlanProvider(input.activeProviderID) ||
+    isAlibabaTokenPlanProvider(input.planProviderID) ||
+    isAlibabaTokenPlanProvider(input.executionProviderID)
+  )
 }
 
 const decodeSessionQuotaOption = Schema.decodeUnknownOption(SessionQuotaSchema)

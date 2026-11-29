@@ -536,6 +536,10 @@ export interface UI {
   readonly model: {
     /** The prompt's selected model; variant is undefined for the model default. Reactive when read in a Solid computation. */
     current(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
+    /** The selected Plan role model, if configured. Reactive when read in a Solid computation. */
+    plan?(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
+    /** The selected Execution role model, if configured. Reactive when read in a Solid computation. */
+    execution?(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
     readonly variant: {
       /** Variant IDs of the selected model. Reactive when read in a Solid computation. */
       list(): readonly string[]

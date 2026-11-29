@@ -436,3 +436,88 @@ test("prompt footer shows Alibaba quota inactive when idle and monthly + session
     app.renderer.destroy()
   }
 })
+
+test("prompt footer shows Alibaba quota when Plan or Execution model is Alibaba even if active model is local", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const [metadata, setMetadata] = createSignal<Record<string, unknown>>({
+    planModel: { providerID: "alibaba-token-plan", id: "qwen3.5-plus" },
+    executionModel: { providerID: "llamacpp", id: "local-coder" },
+  })
+  const calls: Array<{ sessionID: string; refresh?: boolean; minIntervalMs?: number }> = []
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: { shortcuts: () => [] },
+    ui: { model: { current: () => ({ providerID: "llamacpp", modelID: "local-coder" }) } },
+    client: {
+      rpc: () => ({
+        get: () => Promise.resolve(null),
+        events: { on: () => () => {} },
+        sessionQuota: async (input: { sessionID: string; refresh?: boolean; minIntervalMs?: number }) => {
+          calls.push(input)
+          return {
+            ok: true,
+            snapshot: {
+              baselinePercent: 10.0,
+              baselineAt: 1_000,
+              currentPercent: 10.25,
+              updatedAt: 2_000,
+            },
+            sessionUsedPercent: 0.25,
+            monthlyUsedPercent: 10.25,
+          }
+        },
+      }),
+    },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => "running",
+        get: () => ({ id: "session", location: { directory: "/workspace" }, metadata: metadata() }),
+        cost: () => 0,
+        message: { list: () => [] },
+      },
+      job: { list: () => [] },
+      shell: { list: () => [] },
+      location: {
+        default: () => ({ directory: "/workspace" }),
+        config: { list: () => [] },
+        model: {
+          list: () => [{ providerID: "llamacpp", id: "local-coder", limit: { context: 131_072 } }],
+        },
+      },
+    },
+  } as unknown as Context
+
+  const app = await testRender(
+    () => <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />,
+    { width: 100, height: 2 },
+  )
+
+  try {
+    await Promise.resolve()
+    await app.renderOnce()
+    expect(calls).toHaveLength(1)
+    expect(app.captureCharFrame()).toContain("max 131.1K · quota 10.25% (+0.25%)")
+
+    // Switch so Plan is local and Execution is Alibaba: still active
+    setMetadata({
+      planModel: { providerID: "llamacpp", id: "local-coder" },
+      executionModel: { providerID: "alibaba-token-plan", id: "qwen3-coder-plus" },
+    })
+    await Promise.resolve()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("quota 10.25% (+0.25%)")
+
+    // Switch both to non-Alibaba: quota hides
+    setMetadata({
+      planModel: { providerID: "llamacpp", id: "local-coder" },
+      executionModel: { providerID: "llamacpp", id: "local-coder" },
+    })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("quota")
+  } finally {
+    app.renderer.destroy()
+  }
+})
