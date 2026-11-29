@@ -226,3 +226,79 @@ const table = sqliteTable("session", {
 - Keep delivery vocabulary explicit. Prompts steer by default. At safe step boundaries, steered compaction takes priority up to the first steered move control; other steers retain enqueue order. At an idle boundary, steers take priority; otherwise exactly one queued item delivers before the runner reevaluates continuation. Inbox items may be cancelled or changed between queue and steer before delivery. Promoting new user input resets the selected agent's step allowance; a batch of steers resets it once.
 - One step is one logical LLM call; its durable record covers only the model-visible span. Do not write "provider turn", and do not use bare "turn" for a single call: "turn" is reserved for the future assistant-turn unit containing all steps from prompt promotion until the session would go idle.
 - Keep event replay ownership separate from clustered Session execution ownership.
+
+---
+
+## Fork Maintenance & Upstream Sync (`sjseo298/opencode`)
+
+> **Mandatory Reading Before Sync or Fork Changes:**
+> - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Monorepo layers, Effect 4 architecture, HttpApi codegen, and Session Core event sourcing.
+> - [`UPSTREAM_SYNC.md`](UPSTREAM_SYNC.md) — Living divergence index (A1–A15), conflict hotspots (§4), and automated snapshot generator (`scripts/update-sync-guide.sh`).
+> - [`AGENT_METHODOLOGY.md`](AGENT_METHODOLOGY.md) — Full specification of the fork's Objectives Protocol (*Protocolo de Objetivos*).
+
+### Fork Identity
+
+| Item | Value |
+|---|---|
+| Fork (`origin`) | `https://github.com/sjseo298/opencode.git` |
+| Upstream (`upstream`) | `https://github.com/anomalyco/opencode.git` |
+| Tracking branch | `dev` (tracks `origin/dev`, syncs from `upstream/dev`) |
+| Orchestrator | `llamacppselector` (`OpenCodeBridge` + `EngineUpdater.Component.opencode`) |
+
+### Fork Improvements Over Upstream (MUST BE PRESERVED)
+
+Every upstream sync MUST preserve all fork capabilities listed below (see [`UPSTREAM_SYNC.md`](UPSTREAM_SYNC.md) §2 for the full file-level map):
+
+1. **Protocolo de Objetivos (Hierarchical Objectives Engine — Core + TUI + Web)**:
+   - Mandatory planning rule, strict plan-before-execute order, dynamic secondary/tertiary objective discovery, `objective_manage` tool using `Schema.Union` for all actions (`set_primary` with batch `secondaries`, `add_secondary`, `update_secondary`, `list`, `update_dod`, `complete_primary`) and states (`pending`, `exploring`, `blocked`, `resolved`, `discarded`, `cancelled`), plan-approval dialog (`dialog-plan-approval.tsx`), unattended mode (`--objectives-unattended`, `OPENCODE_UNATTENDED=true`, `OPENCODE_OBJECTIVES_UNATTENDED=true`), and post-compaction resilience (`ctx.session.hook("compaction")` + `ctx.session.hook("context")`).
+   - Key files: `packages/core/src/plugin/builtin/{hierarchical-objectives.ts,objectives-model.ts,objectives-embeddings.ts,objectives-persistence.ts,compaction-todo.ts,subagent-mandatory-instruction.ts,loop-guard.ts}`, `packages/core/src/session/system-prompt.ts`, `packages/tui/src/feature-plugins/sidebar/objectives.tsx` (`SidebarObjectives` registered in `packages/tui/src/plugin/builtins.ts`), `packages/gui-plugins/src/objectives/tab.tsx`, `AGENT_METHODOLOGY.md`.
+2. **Subagent Concurrency Policy**:
+   - Subagent delegation guidance (`subagent-mandatory-instruction.ts`, `llamacpp-context.ts`, `system-prompt.ts`) enforcing `max_subagents = slots - 1` reported via `/props` and `/status`, delegating medium/divisible subtasks to avoid exhausting subagent context.
+3. **Embedded Plugin Build Pipeline & V2 Plugin API**:
+   - `packages/cli/script/embed-plugins.ts` MUST preserve `EMBEDDED_PLUGINS` (`["loop-guard", "hierarchical-objectives", "compaction-todo", "subagent-mandatory-instruction", "llamacpp-context"]`) and detection for `export default Plugin.define(...)`.
+   - All plugins in `.opencode/plugins/` MUST use the V2 `@opencode/plugin` API (`Plugin.define({ id, setup })`) — never bare exported functions or legacy `@opencode-ai/plugin` imports — and must not be duplicated as relative file paths in `opencode.jsonc`.
+4. **Dynamic `llama.cpp` / Local Provider Integration, Unified KV & Compaction**:
+   - `llamacpp-context.ts`, `unified-kv.ts`, `context_budget` & `session_compact` tools, 256k Qwen default context window, reasoning variants & thinking toggle imported from `/v1/models`, KV prefix preservation & context-capped compaction recovery, and live context usage display in the TUI footer (`packages/tui/src/feature-plugins/prompt/footer.tsx`, `subagent-footer.tsx`).
+5. **Local Multimodal Image/Video Generation & Alibaba Token Plan Integration**:
+   - Keyless local image generation (`llamacppselector` SD proxy) with progress/cancellation, `generate_image` explicit `width`/`height`, on-demand image/video model discovery, and Alibaba Token Plan commands (`/alibabaLogin`, `/alibabaUsage`, `/alibabaDiscounts`, video generation).
+6. **Cross-Surface Coherence (TUI ↔ Web/Desktop) & Shared Contracts**:
+   - Single-source contracts in `packages/schema/src/{dynamic-context.ts,objectives.ts,surface-parity.ts}`, machine host badge in Web titlebar/tab title, and automated enforcement via `bun script/check-surface-parity.ts`.
+7. **Fork Tooling & Build Scripts**:
+   - `build.sh`, `scripts/opencodeplus` (`opencodeplus.py`, including auto-starting local `browse` relay in web mode), `scripts/resolve-conflicts.py`, `scripts/llm_monitor.py`, `scripts/update-sync-guide.sh`, `scripts/config/opencode.jsonc`, and `UPSTREAM_SYNC.md`.
+
+### Upstream Sync Procedure (Mandatory for Any Agent)
+
+1. **Pre-Flight (Bun Version + Fast-Exit Check)**:
+   ```sh
+   git status --short
+   git fetch upstream dev
+   git rev-list --count HEAD..upstream/dev
+   ```
+   - Check `packageManager` in `upstream/dev:package.json`; upgrade Bun first if upstream requires a newer version.
+   - **Fast-exit**: If commit count is `0` and `./packages/cli/dist/cli-darwin-arm64/bin/opencode --version` + `./scripts/opencode --version` are healthy and aligned with `HEAD`, stop immediately.
+2. **Merge & Conflict Resolution**:
+   ```sh
+   git merge --no-edit upstream/dev
+   ```
+   Follow [`UPSTREAM_SYNC.md`](UPSTREAM_SYNC.md) §4 strictly:
+   - `bun.lock`: take upstream, then run `bun install`. Never hand-merge lockfiles.
+   - `packages/client/src/**/generated/*`: **never hand-edit** — run `bun run generate` from `packages/client`.
+   - Registries (`packages/core/src/plugin/internal.ts`, `packages/tui/src/plugin/builtins.ts`) and config surface (`packages/core/src/config.ts`, `normalize.ts`, `packages/schema/src/config.ts`): **Union merge** (keep both upstream and fork entries).
+   - Fork-only files (`UPSTREAM_SYNC.md` §2 `FORK-NEW`) and this `Fork Maintenance & Upstream Sync` section in `AGENTS.md`: **Fork wins**.
+   - Ensure zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) remain.
+3. **Mandatory Build**:
+   ```sh
+   bash ./build.sh --skip-sync
+   ```
+4. **Mandatory Verification & Tests**:
+   ```sh
+   ./packages/cli/dist/cli-darwin-arm64/bin/opencode --version && ./scripts/opencode --version
+   bun run check
+   (cd .opencode/plugins/__tests__ && bun test)
+   (cd packages/tui && bun test test/feature-plugins/sidebar-objectives.test.tsx)
+   ```
+   Confirm zero failed plugins when running `opencode` / `/plugins`.
+5. **Refresh Sync Guide & Commit**:
+   - Optionally run `bash scripts/update-sync-guide.sh` to refresh `UPSTREAM_SYNC.md` snapshot markers.
+   - Leave the merge commit cleanly committed on local `dev`.
+   - **Do NOT run `git push`** when invoked by `llamacppselector`'s `EngineUpdater` (the host pushes to `origin/dev` after its APFS binary snapshot smoke test passes). Only push manually when explicitly requested by the user.
