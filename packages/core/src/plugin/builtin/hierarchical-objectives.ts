@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto"
 import { Message } from "@opencode/ai/effect"
-import { buildReplanHandoffPrompt, isObjectivesExecutionPhase } from "@opencode/schema/objectives"
+import {
+  buildExecutionHandoffPrompt,
+  buildReplanHandoffPrompt,
+  cloneObjectivesForFreshSession,
+  formatTreeSummary,
+  isObjectivesExecutionPhase,
+  ObjectivesHandoffRpc,
+  readSessionRoleModels,
+  type ObjectivesHandoffOutput,
+} from "@opencode/schema/objectives"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
@@ -187,6 +196,297 @@ export async function applyExecutionModel(sessionID: string, model: ExecutionMod
     return undefined
   } catch (error) {
     return "Could not switch session model to '" + formatExecutionModelRef(model) + "': " + String(error)
+  }
+}
+
+const activeMechanicalHandoffs = new Set<string>()
+
+/**
+ * Mechanical, race-free compaction barrier.
+ * Subscribes to `session.compaction.ended` / `session.compaction.failed` BEFORE admitting
+ * `session.compact`, then waits strictly for that exact compaction to reach a terminal state
+ * and for the session to settle idle. Fails closed on compaction failure or timeout.
+ */
+export async function runCompactionBarrier(
+  sessionID: string,
+  timeoutMs?: number,
+): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
+  const ctx = activePluginContext
+  const sessionApi = ctx?.session
+  const eventApi = ctx?.event
+  if (!sessionID || sessionID === "default-session" || typeof sessionApi?.compact !== "function") {
+    return { ok: false, error: "Session compaction API is not available." }
+  }
+
+  const cfg = getObjectivesConfig(sessionID)
+  const effectiveTimeoutMs = Math.max(60_000, timeoutMs ?? Math.max(180_000, cfg.localModelReadyTimeoutMs * 2))
+  const abortController = new AbortController()
+  const timer = setTimeout(() => abortController.abort(), effectiveTimeoutMs)
+
+  try {
+    // 1. Ensure session is settled before starting compaction
+    if (typeof sessionApi.wait === "function") {
+      await sessionApi.wait({ sessionID }).catch(() => undefined)
+    }
+
+    // 2. Open durable event subscription BEFORE admitting compaction so the ended/failed event cannot be missed
+    const stream: AsyncIterable<any> | undefined =
+      typeof eventApi?.subscribe === "function"
+        ? eventApi.subscribe({
+            types: ["session.compaction.ended", "session.compaction.failed"],
+            signal: abortController.signal,
+          })
+        : undefined
+
+    // 3. Admit steered compaction (Core resolves configured `compaction.model` + LocalModelGuard)
+    const admitted = await sessionApi.compact({ sessionID, delivery: "steer" })
+    const admittedID = typeof admitted?.id === "string" ? admitted.id : undefined
+
+    if (!stream) {
+      if (typeof sessionApi.wait === "function") {
+        await sessionApi.wait({ sessionID })
+      }
+      return { ok: true, summary: "" }
+    }
+
+    // 4. Strictly wait for the matching durable compaction terminal event
+    for await (const evt of stream) {
+      const data = evt?.data
+      if (!data || data.sessionID !== sessionID) continue
+      if (admittedID && data.inputID && data.inputID !== admittedID) continue
+
+      if (evt.type === "session.compaction.ended") {
+        if (typeof sessionApi.wait === "function") {
+          await sessionApi.wait({ sessionID }).catch(() => undefined)
+        }
+        return { ok: true, summary: typeof data.text === "string" ? data.text.trim() : "" }
+      }
+
+      if (evt.type === "session.compaction.failed") {
+        const msg =
+          typeof data.error?.message === "string"
+            ? data.error.message
+            : typeof data.error === "string"
+              ? data.error
+              : "Compaction failed"
+        return { ok: false, error: msg }
+      }
+    }
+
+    return {
+      ok: false,
+      error: `Compaction timed out after ${Math.round(effectiveTimeoutMs / 1000)}s before completing.`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: abortController.signal.aborted
+        ? `Compaction timed out after ${Math.round(effectiveTimeoutMs / 1000)}s.`
+        : err instanceof Error
+          ? err.message
+          : String(err),
+    }
+  } finally {
+    clearTimeout(timer)
+    abortController.abort()
+  }
+}
+
+/**
+ * Atomic, fail-closed server-side plan approval + compaction barrier + execution handoff.
+ * Guarantees that when the execution model differs from the planning model, compaction MUST
+ * complete before switching models or delivering the execution prompt.
+ */
+export async function executeMechanicalPlanHandoff(input: {
+  sessionID: string
+  mode: "same_session" | "fresh_session"
+  executionModel?: ExecutionModelRef
+}): Promise<ObjectivesHandoffOutput> {
+  const { sessionID, mode } = input
+  if (!sessionID || sessionID === "default-session") {
+    return { ok: false, compacted: false, error: "Invalid sessionID." }
+  }
+  if (activeMechanicalHandoffs.has(sessionID)) {
+    return { ok: false, compacted: false, error: "A plan handoff is already in progress for this session." }
+  }
+  const sessionApi = activePluginContext?.session
+  if (!sessionApi) {
+    return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
+  }
+
+  activeMechanicalHandoffs.add(sessionID)
+  try {
+    // Step 1: ensure origin session is completely idle
+    if (typeof sessionApi.wait === "function") {
+      await sessionApi.wait({ sessionID }).catch(() => undefined)
+    }
+
+    const sess = typeof sessionApi.get === "function" ? await sessionApi.get({ sessionID }).catch(() => undefined) : undefined
+    const po = sessionObjectives.get(sessionID) ?? (await hydrateSessionObjectives(sessionID))
+    const roles = readSessionRoleModels(sess?.metadata)
+    const currentModel = sess?.model
+      ? {
+          providerID: sess.model.providerID,
+          id: sess.model.id,
+          ...(sess.model.variant ? { variant: sess.model.variant } : {}),
+        }
+      : undefined
+    const targetModel = input.executionModel ?? roles.executionModel ?? po?.executionModel ?? currentModel
+    const modelDiffers = Boolean(
+      targetModel &&
+        (!currentModel ||
+          targetModel.providerID !== currentModel.providerID ||
+          targetModel.id !== currentModel.id ||
+          (targetModel.variant ?? undefined) !== (currentModel.variant ?? undefined)),
+    )
+    const executionModelLabel = targetModel ? formatExecutionModelRef(targetModel) : undefined
+
+    // Step 2: HARD COMPACTION BARRIER when execution model differs from planning model
+    let compactionSummary: string | undefined
+    let compacted = false
+    if (modelDiffers) {
+      const barrier = await runCompactionBarrier(sessionID)
+      if (!barrier.ok) {
+        return {
+          ok: false,
+          compacted: false,
+          error: `Compactación previa fallida — traspaso cancelado para proteger el contexto: ${barrier.error}`,
+        }
+      }
+      compacted = true
+      compactionSummary = barrier.summary || undefined
+    }
+
+    // Step 3A: same_session handoff (compaction already completed on this session)
+    if (mode === "same_session") {
+      if (targetModel && modelDiffers) {
+        const switchErr = await applyExecutionModel(sessionID, targetModel)
+        if (switchErr) {
+          return { ok: false, compacted, error: switchErr }
+        }
+        if (typeof sessionApi.update === "function") {
+          await sessionApi
+            .update({
+              sessionID,
+              metadata: {
+                ...(sess?.metadata ?? {}),
+                executionModel: {
+                  providerID: targetModel.providerID,
+                  id: targetModel.id,
+                  ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+                },
+              },
+            })
+            .catch(() => undefined)
+        }
+      }
+
+      if (po) {
+        po.approvedByUser = true
+        if (targetModel) po.executionModel = targetModel
+        po.status = "exploring"
+        authenticatedApprovalSessions.add(sessionID)
+        pendingPlanApprovalSessions.delete(sessionID)
+        if (po.phase) {
+          po.phase.paused = false
+          po.phase.reason = "Aprobado por el usuario"
+        }
+        persistSessionObjectives(sessionID)
+        await syncSessionObjectivesMetadata(sessionID, po)
+      }
+
+      await sessionApi.prompt({
+        sessionID,
+        text: buildExecutionHandoffPrompt({
+          mode: "same_session",
+          compactionSummary,
+          executionModelLabel: modelDiffers ? executionModelLabel : undefined,
+        }),
+        metadata: {
+          planApproval: true,
+          ...(modelDiffers && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
+        },
+      })
+
+      return {
+        ok: true,
+        targetSessionID: sessionID,
+        compacted,
+        ...(compactionSummary ? { compactionSummary } : {}),
+      }
+    }
+
+    // Step 3B: fresh_session handoff (create clean session with compaction summary + cloned tree)
+    const clonedRaw = cloneObjectivesForFreshSession(sess?.metadata, sessionID)
+    const clonedTree: Record<string, unknown> = targetModel
+      ? {
+          ...clonedRaw,
+          executionModel: {
+            providerID: targetModel.providerID,
+            id: targetModel.id,
+            ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+          },
+        }
+      : clonedRaw
+
+    const freshMetadata: Record<string, unknown> = {
+      objectives: clonedTree,
+    }
+    if (roles.planModel) {
+      freshMetadata.planModel = {
+        providerID: roles.planModel.providerID,
+        id: roles.planModel.id,
+        ...(roles.planModel.variant ? { variant: roles.planModel.variant } : {}),
+      }
+    }
+    if (targetModel) {
+      freshMetadata.executionModel = {
+        providerID: targetModel.providerID,
+        id: targetModel.id,
+        ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+      }
+    }
+
+    const created = await sessionApi.create({
+      title: po?.title ? `[Ejecución] ${po.title}` : "Sesión de Ejecución",
+      parentID: undefined,
+      location: sess?.location ? { directory: sess.location.directory } : undefined,
+      agent: sess?.agent,
+      model: targetModel
+        ? {
+            providerID: targetModel.providerID,
+            id: targetModel.id,
+            ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+          }
+        : undefined,
+      metadata: freshMetadata,
+    })
+
+    const treeSummary = formatTreeSummary(clonedTree as any)
+    await sessionApi.prompt({
+      sessionID: created.id,
+      text: buildExecutionHandoffPrompt({
+        mode: "fresh_session",
+        compactionSummary,
+        treeSummary,
+        executionModelLabel,
+      }),
+    })
+
+    return {
+      ok: true,
+      targetSessionID: created.id,
+      compacted,
+      ...(compactionSummary ? { compactionSummary } : {}),
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      compacted: false,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  } finally {
+    activeMechanicalHandoffs.delete(sessionID)
   }
 }
 
@@ -5320,17 +5620,14 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
     const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
 
-    // Mechanical async handoff: compact previous context with the configured compaction model,
-    // wait for compaction to settle, switch to the planning LLM, and deliver the user's request.
+    // Mechanical async handoff: wait for current execution turn to finish, run strict fail-closed
+    // compaction barrier (configured compaction.model), switch to planModel (via LocalModelGuard),
+    // and deliver the user's request to restart the planning cycle.
     if (sessionID && sessionID !== "default-session" && sessionApi) {
       void (async () => {
         try {
-          if (typeof sessionApi.compact === "function") {
-            await sessionApi.compact({ sessionID, delivery: "steer" }).catch(() => undefined)
-            if (typeof sessionApi.wait === "function") {
-              await sessionApi.wait({ sessionID }).catch(() => undefined)
-            }
-          }
+          const barrier = await runCompactionBarrier(sessionID)
+          if (!barrier.ok) return
           if (planModel) {
             await applyExecutionModel(sessionID, planModel)
           }
@@ -5999,6 +6296,19 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         }
       }
     })
+    // Register canonical server-owned atomic plan-approval + compaction + handoff RPC
+    await (ctx as { rpc?: { register?: (def: unknown, handlers: unknown) => Promise<unknown> | unknown } }).rpc?.register?.(
+      ObjectivesHandoffRpc,
+      {
+        async approveAndHandoff(input: {
+          sessionID: string
+          mode: "same_session" | "fresh_session"
+          executionModel?: ExecutionModelRef
+        }) {
+          return executeMechanicalPlanHandoff(input)
+        },
+      },
+    )
   },
 })
 

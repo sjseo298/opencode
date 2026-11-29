@@ -2,6 +2,7 @@ export * as ObjectivesView from "./objectives.js"
 
 import { Option, Schema } from "effect"
 import { Model } from "./model.js"
+import { Rpc } from "./rpc.js"
 import { optional } from "./schema.js"
 import type { SessionMetadata } from "./session-metadata.js"
 
@@ -245,6 +246,38 @@ export function buildExecutionHandoffPrompt(input: {
  * Builds the canonical user handoff prompt delivered to the planning model when the execution
  * model mechanically escalates a new request that requires a fresh planning cycle (`request_replan`).
  */
+export const ObjectivesHandoffInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+  mode: Schema.Literals(["same_session", "fresh_session"]),
+  executionModel: optional(Model.Ref),
+}).annotate({ identifier: "ObjectivesView.HandoffInput" })
+
+export const ObjectivesHandoffOutputSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  targetSessionID: optional(Schema.String),
+  compacted: Schema.Boolean,
+  compactionSummary: optional(Schema.String),
+  error: optional(Schema.String),
+}).annotate({ identifier: "ObjectivesView.HandoffOutput" })
+
+export type ObjectivesHandoffOutput = typeof ObjectivesHandoffOutputSchema.Type
+
+/**
+ * Canonical server-owned RPC for atomic plan approval + compaction barrier + execution handoff.
+ * Guarantees fail-closed ordering: settle -> compact (wait for session.compaction.ended) ->
+ * switchModel / session.create -> deliver handoff prompt.
+ */
+export const ObjectivesHandoffRpc = Rpc.define({
+  id: "objectives.handoff",
+  methods: {
+    approveAndHandoff: {
+      input: Schema.toStandardSchemaV1(ObjectivesHandoffInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesHandoffOutputSchema),
+    },
+  },
+  events: {},
+})
+
 export function buildReplanHandoffPrompt(input: {
   reason: string
   userRequest: string

@@ -10,10 +10,8 @@ import { useTheme } from "../../context/theme"
 import { useSessionTabs } from "../../context/session-tabs"
 import { Keymap } from "../../context/keymap"
 import {
-  buildExecutionHandoffPrompt,
-  extractLatestCompactionSummary,
-  formatTreeSummary,
   isLocalModelProvider,
+  ObjectivesHandoffRpc,
   prepareObjectivesRefinementMetadata,
   readSessionRoleModels,
 } from "@opencode/schema/objectives"
@@ -175,8 +173,6 @@ export function DialogPlanApproval(props: {
     if (pending()) return
     setPending(true)
 
-    const currentPo = po()
-
     if (choice === "close") {
       dialog.clear()
       return
@@ -224,119 +220,34 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    const compactBeforeHandoff = async (sessionID: string): Promise<string | undefined> => {
-      toast.show({
-        message: "Compactando contexto con el modelo de compactación antes de cambiar al ejecutor…",
-        variant: "info",
-        duration: 4000,
-      })
-      try {
-        await client.api.session.compact({ sessionID, delivery: "steer" })
-        await client.api.experimental.session.wait({ sessionID })
-        await data.session.sync(sessionID).catch(() => undefined)
-        const messages = data.session.message.list(sessionID)
-        return extractLatestCompactionSummary(messages)
-      } catch (err) {
-        toast.show({
-          message: `No se pudo compactar antes del cambio de modelo: ${errorMessage(err)}`,
-          variant: "warning",
-          duration: 5000,
-        })
-        return undefined
-      }
-    }
-
-    if (choice === "same_session") {
-      dialog.clear()
+    if (choice === "same_session" || choice === "fresh_session") {
+      setPending(true)
       const selected = selectedModelRef()
       const switchingModel = Boolean(selected && modelChanged())
       const executionModelRef =
         selected && switchingModel
           ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
           : undefined
-      const compactionSummary = switchingModel ? await compactBeforeHandoff(props.sessionID) : undefined
-      if (selected && switchingModel) {
-        if (isLocalModelProvider(selected.providerID) || isLocalModelProvider(currentModelRef()?.providerID)) {
-          toast.show({
-            message: `Esperando descarga y carga segura del modelo local (${selected.providerID}/${selected.id})…`,
-            variant: "info",
-            duration: 6000,
-          })
-        }
-        await client.api.session
-          .switchModel({ sessionID: props.sessionID, model: { providerID: selected.providerID, id: selected.id, ...(selected.variant ? { variant: selected.variant } : {}) } as Parameters<typeof client.api.session.switchModel>[0]["model"] })
-          .catch((err) => {
-            toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
-          })
+      if (switchingModel) {
+        const localNotice =
+          isLocalModelProvider(selected?.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
+            ? " (esperando compactación y carga segura del modelo local…)"
+            : " (esperando compactación previa…)"
+        toast.show({
+          message: `Aprobando plan y preparando cambio a ${executionModelRef}${localNotice}`,
+          variant: "info",
+          duration: 8000,
+        })
       }
-      await client.api.session
-        .prompt({
-          sessionID: props.sessionID,
-          text: buildExecutionHandoffPrompt({
-            mode: "same_session",
-            compactionSummary,
-            executionModelLabel: executionModelRef,
-          }),
-          metadata: { planApproval: true, ...(executionModelRef ? { planExecutionModel: executionModelRef } : {}) },
-        })
-        .catch((err) => {
-          toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
-        })
-      toast.show({
-        message: executionModelRef
-          ? `Plan aprobado. Ejecutando en esta sesión con ${executionModelRef}.`
-          : "Plan aprobado. Ejecutando en la sesión actual.",
-        variant: "success",
-        duration: 4000,
-      })
-      return
-    }
 
-    if (choice === "fresh_session") {
       try {
-        const session = data.session.get(props.sessionID)
-        const location = session?.location ?? data.location.default()
-        const selected = selectedModelRef() ?? session?.model
-        const switchingModel = Boolean(selected && modelChanged())
-        const executionModelLabel = selected
-          ? `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
-          : undefined
-        const compactionSummary = switchingModel ? await compactBeforeHandoff(props.sessionID) : undefined
-        const clonedTree = currentPo ? JSON.parse(JSON.stringify(currentPo)) : {}
-        clonedTree.status = "exploring"
-        clonedTree.approvedByUser = true
-        clonedTree.originSessionID = props.sessionID
-        if (selected) {
-          clonedTree.executionModel = {
-            providerID: selected.providerID,
-            id: selected.id,
-            ...(selected.variant ? { variant: selected.variant } : {}),
-          }
-        }
-        if (clonedTree.phase) {
-          clonedTree.phase.paused = false
-          clonedTree.phase.reason = "Transferred to fresh session"
-        }
-
-        // 1. Create completely independent top-level fresh session in the EXACT SAME environment/directory
-        const created = await client.api.session.create({
-          title: currentPo?.title ? `[Ejecución] ${currentPo.title}` : "Sesión de Ejecución",
-          parentID: undefined, // Standalone top-level session (no parent hierarchy)
-          location: { directory: location.directory }, // Same working directory/environment
-          agent: session?.agent,
-          model: selected as unknown as NonNullable<NonNullable<Parameters<typeof client.api.session.create>[0]>["model"]>,
-          metadata: {
-            objectives: clonedTree, // Tree migrated immediately in database and event stream!
-            ...(sessionRoles().planModel
-              ? {
-                  planModel: {
-                    providerID: sessionRoles().planModel!.providerID,
-                    id: sessionRoles().planModel!.id,
-                    ...(sessionRoles().planModel!.variant ? { variant: sessionRoles().planModel!.variant } : {}),
-                  },
-                }
-              : {}),
-            ...(selected
+        const rpc = client.api.rpc(ObjectivesHandoffRpc)
+        const loc = data.session.get(props.sessionID)?.location ?? location.ref
+        const result = await rpc.approveAndHandoff(
+          {
+            sessionID: props.sessionID,
+            mode: choice,
+            ...(selected && switchingModel
               ? {
                   executionModel: {
                     providerID: selected.providerID,
@@ -346,49 +257,60 @@ export function DialogPlanApproval(props: {
                 }
               : {}),
           },
-        })
+          { location: loc },
+        )
 
-        const treeSummary = formatTreeSummary(clonedTree)
-        const initialPrompt = buildExecutionHandoffPrompt({
-          mode: "fresh_session",
-          compactionSummary,
-          treeSummary,
-          executionModelLabel,
-        })
-
-        // 2. Submit prompt cleanly to the new session inbox so it starts running immediately
-        await client.api.session.prompt({
-          sessionID: created.id,
-          text: initialPrompt,
-        })
-
-        // 3. Clear dialog and navigate cleanly to the new session (NO dirty prompt in composer)
-        const oldSessionID = props.sessionID
-        dialog.clear()
-        route.navigate({
-          sessionID: created.id,
-          type: "session",
-        })
-
-        // 4. Close the old tab in TUI and permanently delete the exploration session (zero residue)
-        try {
-          if (sessionTabs.enabled()) {
-            sessionTabs.close(oldSessionID)
-          }
-          await client.api.session.remove({ sessionID: oldSessionID })
-        } catch (err) {
-          console.error("Failed to remove old exploration session:", err)
+        if (!result.ok) {
+          setPending(false)
+          toast.show({
+            message: result.error ?? "No se pudo completar la compactación y traspaso del plan.",
+            variant: "error",
+            duration: 7000,
+          })
+          return
         }
 
+        if (choice === "fresh_session" && result.targetSessionID) {
+          const oldSessionID = props.sessionID
+          const targetID = result.targetSessionID
+          dialog.clear()
+          route.navigate({
+            sessionID: targetID,
+            type: "session",
+          })
+          try {
+            if (sessionTabs.enabled()) {
+              sessionTabs.close(oldSessionID)
+            }
+            await client.api.session.remove({ sessionID: oldSessionID })
+          } catch (err) {
+            console.error("Failed to remove old exploration session:", err)
+          }
+          toast.show({
+            message: result.compacted
+              ? "🚀 Compactación completada y sesión fresca iniciada."
+              : "🚀 Sesión fresca iniciada (sesión previa eliminada sin residuos)",
+            variant: "success",
+            duration: 5000,
+          })
+          return
+        }
+
+        dialog.clear()
         toast.show({
-          message: "🚀 Sesión fresca iniciada (sesión previa eliminada sin residuos)",
+          message: executionModelRef
+            ? result.compacted
+              ? `Compactación completada. Ejecutando en esta sesión con ${executionModelRef}.`
+              : `Plan aprobado. Ejecutando en esta sesión con ${executionModelRef}.`
+            : "Plan aprobado. Ejecutando en la sesión actual.",
           variant: "success",
-          duration: 4000,
+          duration: 5000,
         })
       } catch (err) {
         setPending(false)
-        toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
+        toast.show({ message: errorMessage(err), variant: "error", duration: 7000 })
       }
+      return
     }
   }
 

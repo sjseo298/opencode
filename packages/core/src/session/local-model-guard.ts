@@ -159,23 +159,20 @@ export async function guardLocalModelTransition(options: LocalModelGuardOptions)
   // Layer 4: serialize all transitions targeting the same local inference server
   return withEndpointLock(endpointKey, async () => {
     const previousModel = lastModelByEndpoint.get(endpointKey)
-    if (!previousModel) {
-      lastModelByEndpoint.set(endpointKey, incomingModelKey)
-      return { guarded: true, switched: false, waitedMs: 0, probeStatus: "skipped", endpointKey }
-    }
-
     if (previousModel === incomingModelKey) {
       return { guarded: true, switched: false, waitedMs: 0, probeStatus: "skipped", endpointKey }
     }
 
     const startedAt = now()
+    const isColdStart = !previousModel
 
-    // Layer 2: cooldown delay so the previous local GGUF finishes releasing VRAM / unified RAM
-    if (switchDelayMs > 0) {
+    // Layer 2: cooldown delay when unloading a previous local model so VRAM/RAM finishes releasing
+    if (!isColdStart && switchDelayMs > 0) {
       await sleep(switchDelayMs)
     }
 
-    // Layer 3: active /health -> /props readiness polling while the new model loads
+    // Layer 3: active /health -> /props readiness polling BOTH on cold start and on model switch,
+    // so a cold local model is guaranteed ready (not 503 Loading model) before any request hits it.
     const probeStatus = options.baseURL
       ? await waitForLocalEndpointReady({
           baseURL: options.baseURL,
@@ -190,7 +187,7 @@ export async function guardLocalModelTransition(options: LocalModelGuardOptions)
 
     return {
       guarded: true,
-      switched: true,
+      switched: !isColdStart,
       waitedMs: Math.max(0, now() - startedAt),
       probeStatus,
       endpointKey,

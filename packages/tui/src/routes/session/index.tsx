@@ -1365,17 +1365,9 @@ export function Session(props: {
         name: "compact",
       },
       run: () => {
-        const selection = local.model.current()
         void data.session
           .compact({
             sessionID: route.sessionID,
-            model: selection
-              ? {
-                  providerID: selection.providerID,
-                  id: selection.modelID,
-                  variant: local.model.variant.current(),
-                }
-              : undefined,
           })
           .catch((error) => toast.show({ message: errorMessage(error), variant: "error" }))
         dialog.clear()
@@ -2684,6 +2676,11 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
     if (input + output <= 0) return
     return `${Locale.number(input)} in · ${Locale.number(output)} out`
   }
+  const compactionModel = () => {
+    const model = props.message.status === "completed" ? props.message.model : undefined
+    if (!model) return
+    return `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+  }
   return (
     <box>
       <box flexDirection="row" alignItems="center">
@@ -2704,6 +2701,9 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
               ? "Provider compaction"
               : "Compaction"}
           </text>
+          <Show when={compactionModel()}>
+            {(model) => <text fg={color()}>· {model()}</text>}
+          </Show>
           <Show when={cancelled()}>
             <text fg={color()}>· cancelled</text>
           </Show>

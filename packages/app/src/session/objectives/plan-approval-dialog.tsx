@@ -5,13 +5,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
-import {
-  buildExecutionHandoffPrompt,
-  extractLatestCompactionSummary,
-  isLocalModelProvider,
-  readSessionRoleModels,
-} from "@opencode/schema/objectives"
-import { toSessionModelMetadata } from "@/providers/models/role-models"
+import { isLocalModelProvider, ObjectivesHandoffRpc, readSessionRoleModels } from "@opencode/schema/objectives"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
@@ -20,8 +14,6 @@ import { sessionHref } from "@/shell/routes/session"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import {
-  cloneObjectivesForFreshSession,
-  formatTreeSummary,
   normalizePrimaryObjectiveView,
   prepareRefinementMetadata,
   type PrimaryObjectiveView,
@@ -293,78 +285,51 @@ export function DialogPlanApproval(props: {
       timer: setTimeout(() => dispatch({ type: "action.timed-out", attempt: effect.attempt }), effect.timeoutMs),
     })
 
-    const compactBeforeHandoff = async (sessionID: string, signal: AbortSignal) => {
-      showToast({
-        title: "Compactando contexto antes de cambiar al modelo ejecutor…",
-        variant: "default",
-      })
-
-      try {
-        await serverSDK.api.session.compact({ sessionID, delivery: "steer" }, { signal })
-        await serverSDK.api.experimental.session.wait({ sessionID }, { signal })
-        await data.session.sync(sessionID).catch(() => undefined)
-
-        return extractLatestCompactionSummary(data.session.message.list(sessionID))
-      } catch (cause) {
-        showToast({
-          title: "No se pudo compactar antes del cambio de modelo",
-          description: cause instanceof Error ? cause.message : String(cause),
-          variant: "error",
-        })
-
-        return undefined
-      }
-    }
-
     if (effect.type === "same.run") {
-      const executionModelLabel = effect.model
-        ? `${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}`
-        : undefined
-
-      const compactionSummary = effect.model
-        ? await compactBeforeHandoff(effect.sessionID, controller.signal)
-        : undefined
-
       if (effect.model) {
-        if (isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)) {
-          showToast({
-            title: "Esperando carga segura del modelo local…",
-            description: `${effect.model.providerID}/${effect.model.id}`,
-            variant: "default",
-          })
-        }
+        const localNotice =
+          isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
+            ? "Esperando compactación y carga segura del modelo local…"
+            : "Esperando compactación previa al cambio de modelo…"
 
-        const switchInput = {
-          sessionID: effect.sessionID,
-          model: { providerID: effect.model.providerID, id: effect.model.id, variant: effect.model.variant },
-        }
-
-        await serverSDK.api.session.switchModel(switchInput, { signal: controller.signal }).catch(() => {})
+        showToast({
+          title: localNotice,
+          description: `${effect.model.providerID}/${effect.model.id}`,
+          variant: "default",
+        })
       }
 
-      const approvalMetadata: Readonly<Record<string, string | boolean>> = executionModelLabel
-        ? {
-            planApproval: true,
-            planExecutionModel: executionModelLabel,
-          }
-        : { planApproval: true }
+      const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
+      const directory = sessionInfo()?.location.directory ?? location().directory
 
-      await serverSDK.api.session
-        .prompt(
-          {
+      const payload = effect.model
+        ? {
             sessionID: effect.sessionID,
-            text: buildExecutionHandoffPrompt({
-              mode: "same_session",
-              compactionSummary,
-              executionModelLabel,
-            }),
-            metadata: approvalMetadata,
-          },
-          { signal: controller.signal },
-        )
+            mode: "same_session" as const,
+            executionModel: {
+              providerID: effect.model.providerID,
+              id: effect.model.id,
+              variant: effect.model.variant,
+            },
+          }
+        : { sessionID: effect.sessionID, mode: "same_session" as const }
+
+      await rpc
+        .approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
         .then(
-          () => {
+          (result) => {
             settle(effect.attempt)
+
+            if (!result.ok) {
+              dispatch({
+                type: "action.failed",
+                attempt: effect.attempt,
+                message: result.error ?? "No se pudo completar la compactación y traspaso del plan.",
+              })
+
+              return
+            }
+
             dispatch({ type: "same.succeeded", attempt: effect.attempt })
           },
           (cause: unknown) => {
@@ -435,60 +400,53 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    // fresh.run: Create standalone top-level session, migrate objectives tree, and enqueue initial sync prompt.
+    // fresh.run: Atomic server-side compaction barrier + fresh session creation + handoff prompt.
     try {
       const info = sessionInfo()
       const directory = info?.location.directory ?? location().directory
-      const currentPo = po()
-      const clonedRaw = cloneObjectivesForFreshSession(info?.metadata, effect.sessionID)
 
-      // SAFETY: the cloned objectives tree is a JSON object; executionModel is a JSON-serializable Model.Ref.
-      const clonedTree = effect.model
-        ? ({ ...(clonedRaw as object), executionModel: { ...effect.model } } as typeof clonedRaw)
-        : clonedRaw
+      if (effect.model) {
+        const localNotice =
+          isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
+            ? "Esperando compactación y carga segura del modelo local…"
+            : "Esperando compactación previa al cambio de modelo…"
 
-      const planModel = sessionRoles().planModel
-
-      const freshMetadata: NonNullable<Parameters<typeof serverSDK.api.session.create>[0]>["metadata"] = {
-        objectives: clonedTree,
-        ...(planModel ? { planModel: toSessionModelMetadata(planModel) } : undefined),
-        ...(effect.model ? { executionModel: toSessionModelMetadata(effect.model) } : undefined),
+        showToast({
+          title: localNotice,
+          description: `${effect.model.providerID}/${effect.model.id}`,
+          variant: "default",
+        })
       }
 
-      const executionModelLabel = effect.model
-        ? `${effect.model.providerID}/${effect.model.id}${effect.model.variant ? `#${effect.model.variant}` : ""}`
-        : undefined
+      const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
 
-      const compactionSummary = effect.model
-        ? await compactBeforeHandoff(effect.sessionID, controller.signal)
-        : undefined
+      const payload = effect.model
+        ? {
+            sessionID: effect.sessionID,
+            mode: "fresh_session" as const,
+            executionModel: {
+              providerID: effect.model.providerID,
+              id: effect.model.id,
+              variant: effect.model.variant,
+            },
+          }
+        : { sessionID: effect.sessionID, mode: "fresh_session" as const }
 
-      const created = await serverSDK.api.session.create(
-        {
-          title: currentPo?.title ? `[Ejecución] ${currentPo.title}` : "Sesión de Ejecución",
-          parentID: undefined,
-          location: { directory },
-          agent: info?.agent,
-          model: effect.model ?? info?.model,
-          metadata: freshMetadata,
-        },
-        { signal: controller.signal },
-      )
+      const result = await rpc.approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
 
-      const treeSummary = formatTreeSummary(currentPo)
+      if (!result.ok || !result.targetSessionID) {
+        settle(effect.attempt)
+        dispatch({
+          type: "action.failed",
+          attempt: effect.attempt,
+          message: result.error ?? "No se pudo completar la compactación y traspaso a nueva sesión.",
+        })
 
-      const initialPrompt = buildExecutionHandoffPrompt({
-        mode: "fresh_session",
-        compactionSummary,
-        treeSummary,
-        executionModelLabel,
-      })
+        return
+      }
 
-      await serverSDK.api.session.prompt(
-        {
-          sessionID: created.id,
-          text: initialPrompt,
-        },
+      const created = await serverSDK.api.session.get(
+        { sessionID: result.targetSessionID },
         { signal: controller.signal },
       )
 

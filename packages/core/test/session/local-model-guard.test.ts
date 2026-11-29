@@ -43,7 +43,7 @@ describe("LocalModelGuard (4-layer OOM protection)", () => {
       clock += ms
     }
 
-    // First local model load records baseline without waiting
+    // First local model load (cold start) skips unload cooldown, but actively probes /health until ready
     const first = await LocalModelGuard.guardLocalModelTransition({
       providerID: "llamacpp",
       modelID: "plan-model.gguf",
@@ -62,8 +62,10 @@ describe("LocalModelGuard (4-layer OOM protection)", () => {
     })
     expect(first.guarded).toBe(true)
     expect(first.switched).toBe(false)
+    expect(first.probeStatus).toBe("ready")
     expect(sleeps).toEqual([])
-    expect(probes).toEqual([])
+    expect(probes).toEqual(["http://127.0.0.1:8080/health"])
+    probes.length = 0
 
     // Repeating same local model skips cooldown
     const same = await LocalModelGuard.guardLocalModelTransition({
@@ -123,6 +125,7 @@ describe("LocalModelGuard (4-layer OOM protection)", () => {
       providerID: "llamacpp",
       modelID: "model-a",
       baseURL: "http://127.0.0.1:8081/v1",
+      readyTimeoutMs: 0,
     })
 
     const res = await LocalModelGuard.guardLocalModelTransition({
@@ -156,6 +159,7 @@ describe("LocalModelGuard (4-layer OOM protection)", () => {
       providerID: "llamacpp",
       modelID: "model-0",
       baseURL: "http://127.0.0.1:8082/v1",
+      readyTimeoutMs: 0,
     })
 
     const p1 = LocalModelGuard.guardLocalModelTransition({
