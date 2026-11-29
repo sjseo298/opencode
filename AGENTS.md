@@ -294,10 +294,11 @@ Every upstream sync MUST preserve all fork capabilities listed below (see [`UPST
    ```sh
    ./packages/cli/dist/cli-darwin-arm64/bin/opencode --version && ./scripts/opencode --version
    bun run check
-   (cd .opencode/plugins/__tests__ && bun test)
    (cd packages/tui && bun test test/feature-plugins/sidebar-objectives.test.tsx)
    ```
+   (Note: `bash ./build.sh --skip-sync` automatically runs the builtin plugin test suite — 238+ tests — and typecheck.)
    Confirm zero failed plugins when running `opencode` / `/plugins`.
+   If `bun run check` reports a new upstream TUI slash command missing from `SLASH_COMMAND_PARITY`, add it to `packages/schema/src/surface-parity.ts`.
 5. **Refresh Sync Guide & Commit**:
    - Optionally run `bash scripts/update-sync-guide.sh` to refresh `UPSTREAM_SYNC.md` snapshot markers.
    - Leave the merge commit cleanly committed on local `dev`.

@@ -88,6 +88,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
   { id: "tui.worktrees", names: ["worktrees"], surfaces: ["tui"], reason: "TUI worktree switcher modal (Web uses workspace bar)" },
   { id: "tui.model.speed.fast", names: ["fast"], surfaces: ["tui"], reason: "TUI alias of /speed (Web registers only \"speed\")" },
   { id: "tui.provider.connect.aliases", names: ["login", "auth"], surfaces: ["tui"], reason: "TUI aliases of /connect (Web registers only \"connect\")" },
+  { id: "tui.find", names: ["find"], surfaces: ["tui"], reason: "TUI in-session find / search dialog" },
 ]
 
 /**
