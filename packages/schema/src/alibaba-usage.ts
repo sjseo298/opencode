@@ -50,11 +50,35 @@ export const DiscountedModelsSchema = Schema.Struct({
 
 export type DiscountedModels = typeof DiscountedModelsSchema.Type
 
+export const ALIBABA_CONSOLE_ORIGIN = "https://modelstudio.console.alibabacloud.com"
+
 export const LoginStartSchema = Schema.Struct({
   url: Schema.String,
   state: Schema.String,
   port: Schema.Number,
+  bindHost: optional(Schema.String),
+  bindPort: optional(Schema.Number),
+  isContainer: optional(Schema.Boolean),
+  tunnelConfigured: optional(Schema.Boolean),
 }).annotate({ identifier: "AlibabaUsage.LoginStart" })
+
+export type LoginStart = typeof LoginStartSchema.Type
+
+/**
+ * Builds an Alibaba Cloud Model Studio console-login URL targeting a specific callback
+ * `host:port` (defaults to `127.0.0.1:<port>`). Useful both on the server and in UI
+ * dialogs when a remote/devcontainer user needs to target an alternate forwarded port or IP.
+ */
+export function buildAlibabaLoginUrl(input: {
+  state: string
+  noticePort: number
+  noticeHost?: string
+}): string {
+  const safePort = Math.max(1, Math.min(65535, Math.trunc(input.noticePort)))
+  const rawHost = input.noticeHost?.trim() ?? ""
+  const safeHost = rawHost && /^[A-Za-z0-9.:_-]+$/.test(rawHost) ? rawHost : "127.0.0.1"
+  return `${ALIBABA_CONSOLE_ORIGIN}/console-login?notice=${safeHost}:${safePort}?state=${encodeURIComponent(input.state)}`
+}
 
 export const LoginStatusSchema = Schema.Struct({
   status: Schema.Literals(["pending", "complete", "expired", "error"]),

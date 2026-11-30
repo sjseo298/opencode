@@ -7,11 +7,13 @@ import {
   buildGatewayParams,
   buildModelsGatewayEndpoint,
   buildModelsGatewayParams,
+  detectContainerEnvironment,
   extractCapturedToken,
   parseGatewayModelsResponse,
   parseGatewayUsageResponse,
   parseManualLoginInput,
   parseTokenPlanMediaModels,
+  resolveLoginCallbackConfig,
 } from "../../../src/plugin/builtin/alibaba-usage.js"
 
 describe("AlibabaUsagePlugin native gateway helpers", () => {
@@ -357,5 +359,60 @@ describe("AlibabaUsagePlugin media models parse", () => {
     expect(result.ok).toBe(false)
     expect(result.models).toEqual([])
     expect(result.error).toContain("No Token Plan model list")
+  })
+})
+
+describe("AlibabaUsagePlugin OAuth callback bind config", () => {
+  test("defaults to ephemeral loopback when env vars are unset", () => {
+    expect(resolveLoginCallbackConfig({})).toEqual({
+      host: "127.0.0.1",
+      port: 0,
+    })
+  })
+
+  test("reads host, bind port, public port, and public host overrides for remote devcontainer tunnels", () => {
+    expect(
+      resolveLoginCallbackConfig({
+        OPENCODE_ALIBABA_OAUTH_HOST: " 0.0.0.0 ",
+        OPENCODE_ALIBABA_OAUTH_PORT: "49480",
+        OPENCODE_ALIBABA_OAUTH_PUBLIC_PORT: "49481",
+        OPENCODE_ALIBABA_OAUTH_PUBLIC_HOST: "192.168.1.50",
+      }),
+    ).toEqual({
+      host: "0.0.0.0",
+      port: 49480,
+      publicPort: 49481,
+      publicHost: "192.168.1.50",
+    })
+  })
+
+  test("detects devcontainer and docker environments", () => {
+    expect(detectContainerEnvironment({}, () => false)).toBe(false)
+    expect(detectContainerEnvironment({ REMOTE_CONTAINERS: "true" }, () => false)).toBe(true)
+    expect(detectContainerEnvironment({ DEVCONTAINER: "1" }, () => false)).toBe(true)
+    expect(detectContainerEnvironment({}, () => true)).toBe(true)
+  })
+
+  test("ignores invalid or out-of-range port values", () => {
+    expect(
+      resolveLoginCallbackConfig({
+        OPENCODE_ALIBABA_OAUTH_HOST: "   ",
+        OPENCODE_ALIBABA_OAUTH_PORT: "0",
+        OPENCODE_ALIBABA_OAUTH_PUBLIC_PORT: "70000",
+      }),
+    ).toEqual({
+      host: "127.0.0.1",
+      port: 0,
+    })
+
+    expect(
+      resolveLoginCallbackConfig({
+        OPENCODE_ALIBABA_OAUTH_PORT: "abc",
+        OPENCODE_ALIBABA_OAUTH_PUBLIC_PORT: "-1",
+      }),
+    ).toEqual({
+      host: "127.0.0.1",
+      port: 0,
+    })
   })
 })

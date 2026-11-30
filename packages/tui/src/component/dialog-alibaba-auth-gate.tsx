@@ -2,6 +2,7 @@ import {
   AlibabaUsageRpc,
   buildOAuthPortCommands,
   isAlibabaTokenPlanProvider,
+  type AlibabaUsage,
 } from "@opencode/schema/alibaba-usage"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { useClient } from "../context/client"
@@ -50,7 +51,7 @@ export function DialogAlibabaAuthGate(props: {
   const rpc = client.api.rpc(AlibabaUsageRpc)
   const callOpts = () => ({ location: location.ref })
 
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
+  const [loginSession, setLoginSession] = createSignal<AlibabaUsage.LoginStart>()
   const [statusText, setStatusText] = createSignal("Iniciando sesión OAuth de Alibaba Cloud…")
   const [errorText, setErrorText] = createSignal<string>()
 
@@ -104,18 +105,17 @@ export function DialogAlibabaAuthGate(props: {
     setStatusText("Iniciando servidor de callback OAuth…")
     try {
       const started = await rpc.startLogin({}, callOpts())
-      const session = { url: started.url, state: started.state, port: started.port }
-      setLoginSession(session)
+      setLoginSession(started)
       setStatusText("Esperando autenticación OAuth en el navegador…")
 
       if (openBrowser) {
         const { openUrl } = await import("@opencode/util/open")
-        openUrl(session.url).catch(() => undefined)
+        openUrl(started.url).catch(() => undefined)
       }
 
       pollTimer = setInterval(async () => {
         try {
-          const status = await rpc.loginStatus({ state: session.state }, callOpts())
+          const status = await rpc.loginStatus({ state: started.state }, callOpts())
           if (status.status === "complete") {
             await finishAuthenticated()
           } else if (status.status === "expired" || status.status === "error") {
@@ -257,6 +257,19 @@ export function DialogAlibabaAuthGate(props: {
               <text fg={theme.text.muted} wrapMode="word">
                 Puerto callback local: {session().port}
               </text>
+              <Show when={session().tunnelConfigured}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
+                  {session().bindPort ?? session().port}
+                </text>
+              </Show>
+              <Show when={session().isContainer && !session().tunnelConfigured}>
+                <text fg={theme.text.feedback.warning.base} wrapMode="word">
+                  Devcontainer sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
+                  {session().bindPort ?? session().port}). Reenvía el puerto, usa ?notice=IP:PUERTO o pega el token
+                  manualmente ([m]).
+                </text>
+              </Show>
             </box>
           )}
         </Show>

@@ -29,7 +29,7 @@ export function DialogAlibabaUsage(props: { directory?: string; sessionID?: stri
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.TokenPlan>()
   const [error, setError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
+  const [loginSession, setLoginSession] = createSignal<AlibabaUsage.LoginStart>()
   const [manualInput, setManualInput] = createSignal("")
   const [submitting, setSubmitting] = createSignal(false)
   const [copiedUrl, setCopiedUrl] = createSignal(false)
@@ -71,7 +71,7 @@ export function DialogAlibabaUsage(props: { directory?: string; sessionID?: stri
 
     try {
       const started = await rpc().startLogin({}, callOpts())
-      setLoginSession({ url: started.url, state: started.state, port: started.port })
+      setLoginSession(started)
 
       if (openBrowser) platform.openExternal(started.url)
 
@@ -521,7 +521,14 @@ export function DialogAlibabaUsage(props: { directory?: string; sessionID?: stri
                 </div>
               </div>
 
-              <AlibabaOAuthPortCommands port={session().port} />
+              <AlibabaOAuthPortCommands
+                port={session().port}
+                state={session().state}
+                bindHost={session().bindHost}
+                bindPort={session().bindPort}
+                isContainer={session().isContainer}
+                tunnelConfigured={session().tunnelConfigured}
+              />
 
               <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5 text-12-regular">
                 <div class="font-medium text-text-base">{language.t("dialog.alibabaUsage.manualTitle")}</div>

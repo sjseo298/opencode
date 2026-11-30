@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  buildAlibabaLoginUrl,
   buildOAuthPortCommands,
   computeNightWindowInfo,
   computeSessionQuotaDelta,
@@ -129,4 +130,16 @@ test("buildOAuthPortCommands builds safe check/free commands for the callback po
   expect(cmds.windowsFree).toContain("-LocalPort 54321")
   expect(buildOAuthPortCommands(0).port).toBe(1)
   expect(buildOAuthPortCommands(99999).port).toBe(65535)
+})
+
+test("buildAlibabaLoginUrl formats default and custom notice host/port", () => {
+  expect(buildAlibabaLoginUrl({ state: "abc123", noticePort: 49480 })).toBe(
+    "https://modelstudio.console.alibabacloud.com/console-login?notice=127.0.0.1:49480?state=abc123",
+  )
+  expect(buildAlibabaLoginUrl({ state: "abc123", noticeHost: "192.168.1.20", noticePort: 49481 })).toBe(
+    "https://modelstudio.console.alibabacloud.com/console-login?notice=192.168.1.20:49481?state=abc123",
+  )
+  expect(buildAlibabaLoginUrl({ state: "abc123", noticeHost: "bad host/path", noticePort: 70000 })).toBe(
+    "https://modelstudio.console.alibabacloud.com/console-login?notice=127.0.0.1:65535?state=abc123",
+  )
 })

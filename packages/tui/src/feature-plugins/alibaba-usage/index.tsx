@@ -65,7 +65,7 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.TokenPlan>()
   const [rpcError, setRpcError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
+  const [loginSession, setLoginSession] = createSignal<AlibabaUsage.LoginStart>()
   const [loginStatusText, setLoginStatusText] = createSignal<string>()
   const [selectedAction, setSelectedAction] = createSignal<string>("agent")
 
@@ -102,9 +102,8 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
     const existing = loginSession()
     if (existing) return existing
     const started = await rpc.startLogin({}, location())
-    const session = { url: started.url, state: started.state, port: started.port }
-    setLoginSession(session)
-    return session
+    setLoginSession(started)
+    return started
   }
 
   async function startConnect() {
@@ -364,6 +363,19 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
+              <Show when={session().tunnelConfigured}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
+                  {session().bindPort ?? session().port}
+                </text>
+              </Show>
+              <Show when={session().isContainer && !session().tunnelConfigured}>
+                <text fg={theme.text.feedback.warning.base} wrapMode="word">
+                  Devcontainer detectado sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
+                  {session().bindPort ?? session().port}). Reenvía el puerto, usa una URL con ?notice=IP:PUERTO o pega
+                  el token manualmente.
+                </text>
+              </Show>
               {(() => {
                 const cmds = buildOAuthPortCommands(session().port)
                 return (
@@ -557,7 +569,7 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
   const [loading, setLoading] = createSignal(true)
   const [data, setData] = createSignal<AlibabaUsage.DiscountedModels>()
   const [rpcError, setRpcError] = createSignal<string>()
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
+  const [loginSession, setLoginSession] = createSignal<AlibabaUsage.LoginStart>()
   const [loginStatusText, setLoginStatusText] = createSignal<string>()
   const [selectedAction, setSelectedAction] = createSignal<string>("agent")
 
@@ -594,9 +606,8 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
     const existing = loginSession()
     if (existing) return existing
     const started = await rpc.startLogin({}, location())
-    const session = { url: started.url, state: started.state, port: started.port }
-    setLoginSession(session)
-    return session
+    setLoginSession(started)
+    return started
   }
 
   async function startConnect() {
@@ -819,6 +830,19 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
+              <Show when={session().tunnelConfigured}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
+                  {session().bindPort ?? session().port}
+                </text>
+              </Show>
+              <Show when={session().isContainer && !session().tunnelConfigured}>
+                <text fg={theme.text.feedback.warning.base} wrapMode="word">
+                  Devcontainer detectado sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
+                  {session().bindPort ?? session().port}). Reenvía el puerto, usa una URL con ?notice=IP:PUERTO o pega
+                  el token manualmente.
+                </text>
+              </Show>
               {(() => {
                 const cmds = buildOAuthPortCommands(session().port)
                 return (

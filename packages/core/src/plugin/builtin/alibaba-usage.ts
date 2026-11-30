@@ -35,10 +35,11 @@
 export * as AlibabaUsagePlugin from "./alibaba-usage.js"
 
 import { randomBytes } from "node:crypto"
+import { existsSync } from "node:fs"
 import http from "node:http"
 import { Model } from "@opencode/core/model"
 import { define } from "@opencode/plugin/effect/plugin"
-import { AlibabaUsage, AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
+import { AlibabaUsage, AlibabaUsageRpc, buildAlibabaLoginUrl } from "@opencode/schema/alibaba-usage"
 import { Session } from "@opencode/schema/session"
 import { Clock, Effect, Option, Schema } from "effect"
 import { ProviderRefresh } from "../provider/refresh.js"
@@ -996,9 +997,26 @@ export const Plugin = define({
     yield* ProviderRefresh.registerDemand(TOKEN_PLAN_PROVIDER, refreshMedia())
 
     const startLogin = Effect.fn("AlibabaUsagePlugin.startLogin")(function* () {
-      for (const existing of pendingLogins.values()) existing.close()
+      const previous = [...pendingLogins.values()]
       pendingLogins.clear()
+      if (previous.length > 0) {
+        yield* Effect.tryPromise({
+          try: () =>
+            Promise.all(
+              previous.map(
+                (existing) =>
+                  new Promise<void>((resolve) => {
+                    clearTimeout(existing.timer)
+                    existing.server.close(() => resolve())
+                    existing.server.closeAllConnections()
+                  }),
+              ),
+            ),
+          catch: () => undefined,
+        }).pipe(Effect.ignore)
+      }
 
+      const callbackConfig = resolveLoginCallbackConfig()
       const state = randomBytes(16).toString("hex")
 
       const isAllowedOrigin = (origin: string | undefined) => {
@@ -1089,11 +1107,11 @@ export const Plugin = define({
         }
       })
 
-      const port = yield* Effect.tryPromise({
+      const boundPort = yield* Effect.tryPromise({
         try: () =>
           new Promise<number>((resolve, reject) => {
             server.once("error", reject)
-            server.listen({ port: 0, host: "127.0.0.1", exclusive: true }, () => {
+            server.listen({ port: callbackConfig.port, host: callbackConfig.host, exclusive: true }, () => {
               const addr = server.address()
               if (!addr || typeof addr === "string") {
                 reject(new Error("Failed to bind local login callback server"))
@@ -1121,8 +1139,21 @@ export const Plugin = define({
       }
       pendingLogins.set(state, entry)
 
-      const url = `${CONSOLE_ORIGIN}/console-login?notice=127.0.0.1:${port}?state=${encodeURIComponent(state)}`
-      return { url, state, port }
+      const port = callbackConfig.publicPort ?? boundPort
+      const url = buildAlibabaLoginUrl({
+        state,
+        noticePort: port,
+        noticeHost: callbackConfig.publicHost,
+      })
+      return {
+        url,
+        state,
+        port,
+        bindHost: callbackConfig.host,
+        bindPort: boundPort,
+        isContainer: detectContainerEnvironment(),
+        tunnelConfigured: callbackConfig.port > 0,
+      }
     })
 
     yield* Effect.addFinalizer(() =>
@@ -1261,6 +1292,53 @@ export const Plugin = define({
     })
   }),
 })
+
+export interface LoginCallbackConfig {
+  readonly host: string
+  readonly port: number
+  readonly publicPort?: number
+  readonly publicHost?: string
+}
+
+// Resolves the bind host, bind port, and announced loopback host/port for the temporary
+// Alibaba OAuth callback server. Defaults to `127.0.0.1:0` (ephemeral loopback) for local
+// runs; remote/devcontainer setups can set `OPENCODE_ALIBABA_OAUTH_HOST=0.0.0.0` and
+// `OPENCODE_ALIBABA_OAUTH_PORT=<port>` (plus optional `OPENCODE_ALIBABA_OAUTH_PUBLIC_PORT` /
+// `OPENCODE_ALIBABA_OAUTH_PUBLIC_HOST`) so an SSH tunnel can forward the browser's
+// `127.0.0.1:<port>` callback into the container.
+export function resolveLoginCallbackConfig(
+  env: Record<string, string | undefined> = process.env,
+): LoginCallbackConfig {
+  const host = env.OPENCODE_ALIBABA_OAUTH_HOST?.trim() || "127.0.0.1"
+  const port = parseCallbackPort(env.OPENCODE_ALIBABA_OAUTH_PORT) ?? 0
+  const publicPort = parseCallbackPort(env.OPENCODE_ALIBABA_OAUTH_PUBLIC_PORT)
+  const rawPublicHost = env.OPENCODE_ALIBABA_OAUTH_PUBLIC_HOST?.trim()
+  const publicHost = rawPublicHost && /^[A-Za-z0-9.:_-]+$/.test(rawPublicHost) ? rawPublicHost : undefined
+  return {
+    host,
+    port,
+    ...(publicPort !== undefined ? { publicPort } : {}),
+    ...(publicHost !== undefined ? { publicHost } : {}),
+  }
+}
+
+// Detects whether the OpenCode server is running inside a devcontainer or Docker/Podman
+// container, where `127.0.0.1` inside the container is isolated from the user's host browser.
+export function detectContainerEnvironment(
+  env: Record<string, string | undefined> = process.env,
+  hasDockerEnv: () => boolean = () => existsSync("/.dockerenv"),
+): boolean {
+  if (env.REMOTE_CONTAINERS || env.DEVCONTAINER || env.CODESPACES || env.container) return true
+  return hasDockerEnv()
+}
+
+function parseCallbackPort(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed || !/^\d+$/.test(trimmed)) return undefined
+  const value = Number(trimmed)
+  if (!Number.isInteger(value) || value < 1 || value > 65535) return undefined
+  return value
+}
 
 export function buildAgentLoginPrompt(started: { url: string; state: string }, userText: string) {
   const template = PROMPT_ALIBABA_LOGIN.replaceAll("${url}", () => started.url).replaceAll(

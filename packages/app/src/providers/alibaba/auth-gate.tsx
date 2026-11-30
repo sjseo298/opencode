@@ -1,6 +1,7 @@
 import {
   AlibabaUsageRpc,
   isAlibabaTokenPlanProvider,
+  type AlibabaUsage,
 } from "@opencode/schema/alibaba-usage"
 import { writeClipboard } from "@opencode/session-ui/copy"
 import { Button } from "@opencode/ui/button"
@@ -75,7 +76,7 @@ export function DialogAlibabaAuthGate(props: {
   const rpc = () => sdk.api.rpc(AlibabaUsageRpc)
   const callOpts = () => (props.directory ? { location: { directory: props.directory } } : undefined)
 
-  const [loginSession, setLoginSession] = createSignal<{ url: string; state: string; port: number }>()
+  const [loginSession, setLoginSession] = createSignal<AlibabaUsage.LoginStart>()
   const [starting, setStarting] = createSignal(false)
   const [submitting, setSubmitting] = createSignal(false)
   const [manualInput, setManualInput] = createSignal("")
@@ -140,7 +141,7 @@ export function DialogAlibabaAuthGate(props: {
 
     try {
       const started = await rpc().startLogin({}, callOpts())
-      setLoginSession({ url: started.url, state: started.state, port: started.port })
+      setLoginSession(started)
 
       if (openBrowser) platform.openExternal(started.url)
 
@@ -257,7 +258,14 @@ export function DialogAlibabaAuthGate(props: {
                   </div>
                 </div>
 
-                <AlibabaOAuthPortCommands port={session().port} />
+                <AlibabaOAuthPortCommands
+                  port={session().port}
+                  state={session().state}
+                  bindHost={session().bindHost}
+                  bindPort={session().bindPort}
+                  isContainer={session().isContainer}
+                  tunnelConfigured={session().tunnelConfigured}
+                />
 
                 <div class="flex flex-col gap-1.5">
                   <div class="text-[12px] text-v2-text-text-muted">
