@@ -1,6 +1,7 @@
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { DialogCompactionContextWindow } from "@/providers/models/compaction-context-dialog"
 import { createCompactionModelSelection, createRoleModelSelection } from "@/providers/models/role-models"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -111,7 +112,22 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     sessionID: () => params.id,
   })
 
-  const compactionModel = createCompactionModelSelection({ base: model })
+  const compactionModel = createCompactionModelSelection({
+    base: model,
+    onPickModel: (picked) => {
+      queueMicrotask(() => {
+        void dialog.show(() => (
+          <DialogCompactionContextWindow
+            modelLabel={picked.label}
+            initialTokens={picked.suggestedContextWindow}
+            onConfirm={(tokens) => {
+              compactionModel.setWithContext({ providerID: picked.providerID, modelID: picked.modelID }, tokens)
+            }}
+          />
+        ))
+      })
+    },
+  })
 
   const chooseModel = () => {
     void dialog.show(() => <DialogSelectModel model={executionModel} title={language.t("command.model.choose")} />)

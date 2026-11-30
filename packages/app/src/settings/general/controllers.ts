@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, onMount, untrack, type Accessor } from "solid-js"
 import { Option, Schema } from "effect"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import type { ConfigShellOption } from "@opencode/client/promise"
 import type { ColorScheme } from "@opencode/ui/theme/context"
 import { useTheme } from "@opencode/ui/theme/context"
@@ -166,9 +167,10 @@ const decodeCompactionModelObject = Schema.decodeUnknownOption(CompactionModelOb
 
 export function createServerCompactionModelController(server: Accessor<ServerConnection.Any | undefined>) {
   const language = useLanguage()
+  const source = useServerCtx(server)
 
   const setting = createOptimisticSetting({
-    source: useServerCtx(server),
+    source,
     initial: "",
     initialMeta: Array.of<CompactionModelOption>(),
     load: async (context) => {
@@ -226,10 +228,44 @@ export function createServerCompactionModelController(server: Accessor<ServerCon
       }),
   })
 
+  const contextSetting = createOptimisticSetting({
+    source,
+    initial: ConfigCompaction.DEFAULT_CONTEXT_WINDOW,
+    initialMeta: undefined,
+    load: async (context) => {
+      const entries = await context.sdk.api.config.get().catch(() => [])
+
+      const current =
+        entries
+          .flatMap((entry) => {
+            if (entry.type !== "document" || entry.info.compaction?.context_window === undefined) return []
+
+            return [entry.info.compaction.context_window]
+          })
+          .at(-1) ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+
+      return { meta: undefined, value: current }
+    },
+    write: async (value, context) => {
+      await context.sdk.api.experimental.config.update({ compaction: { context_window: value } })
+    },
+    onError: (failure) =>
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description:
+          failure.kind === "timeout"
+            ? language.t("home.sessions.load.timeout")
+            : failure.message || language.t("common.requestFailed"),
+      }),
+  })
+
   return {
     models: setting.meta,
     current: setting.value,
     select: setting.select,
+    contextWindow: contextSetting.value,
+    selectContextWindow: contextSetting.select,
   }
 }
 

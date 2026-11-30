@@ -45,11 +45,14 @@ import { SessionUsage } from "./usage.js"
 // FORK: Unified KV cache tracking for multi-agent local sessions
 // Conflict resolution: Keep this import when upstream updates compaction.ts
 import { UnifiedKV } from "./unified-kv.js"
+import { CompactionHeuristic } from "./compaction-heuristic.js"
 
 export type Settings = {
   auto: boolean
   /** Dedicated model for compaction requests. When unset, uses the session's active model (or compaction agent model). */
   model?: Model.Ref
+  /** Available context window in tokens for the dedicated compaction model (default: 262144 = 256k). */
+  context_window?: number
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
   /** Tokens of recent conversation kept verbatim beside the summary. */
@@ -103,6 +106,10 @@ type Result = {
   readonly text: string
   readonly native?: SessionMessage.Native
   readonly metadata?: Record<string, unknown>
+  /** Number of shrink/overflow retries needed before the compaction request succeeded. */
+  readonly rejections?: number
+  /** Target token cap that succeeded after shrink retries. */
+  readonly acceptedTarget?: number
 }
 
 type Failure = {
@@ -333,11 +340,21 @@ export const layer = Layer.effect(
             })
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
-      const ceiling = calculateCeiling(model.limit, buffer, otherTokens)
+      const configuredWindow = configuredModel
+        ? CompactionHeuristic.resolveEffectiveCompactorWindow(
+            state.get().context_window,
+            CompactionHeuristic.getObservation(configuredModel),
+          )
+        : undefined
+      const effectiveLimit =
+        configured && configuredWindow !== undefined
+          ? { ...model.limit, context: configuredWindow, input: configuredWindow }
+          : model.limit
+      const ceiling = calculateCeiling(effectiveLimit, buffer, otherTokens)
       // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
       const cap = Number.isFinite(ceiling)
         ? Math.max(RESERVE_MIN, ceiling)
-        : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
+        : calculateCeiling({ ...effectiveLimit, context: UNKNOWN_WINDOW }, buffer)
       return { context: model === context.model ? context : { ...context, model }, cap }
     })
 
@@ -350,7 +367,19 @@ export const layer = Layer.effect(
       const otherTokens = isUnifiedKv(settings, context.model.ref)
         ? yield* resolveTreeOtherTokens(db, context.session, settings)
         : 0
-      const ceiling = calculateCeiling(context.model.limit, settings.buffer, otherTokens)
+      const dedicated = CompactionHeuristic.isDedicatedCompactionModel(settings.model, context.model.ref)
+      const ceiling =
+        dedicated && settings.model
+          ? CompactionHeuristic.calculateDedicatedCeiling({
+              execWindow: inputWindow(context.model.limit),
+              compactorWindow: CompactionHeuristic.resolveEffectiveCompactorWindow(
+                settings.context_window,
+                CompactionHeuristic.getObservation(settings.model),
+              ),
+              buffer: settings.buffer,
+              otherTreeTokens: otherTokens,
+            })
+          : calculateCeiling(context.model.limit, settings.buffer, otherTokens)
       if (
         trigger.reason === "auto" &&
         !due(context, ceiling, trigger.estimate)
@@ -416,6 +445,9 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
+      // When compaction uses a dedicated model different from the active executor, there is no shared
+      // prompt cache to exploit — wait until the threshold is reached and compact automatically.
+      if (CompactionHeuristic.isDedicatedCompactionModel(settings.model, context.model.ref)) return
       // FORK: Unified KV context integration - skip precompute on local providers or unified KV
       if (UnifiedKV.shouldSkipPrecompute(settings, context)) return
       const otherTokens = isUnifiedKv(settings, context.model.ref)
@@ -778,7 +810,11 @@ export const layer = Layer.effect(
 
         const size = request === prepared.request ? measured : undefined
         const attempt = yield* Effect.result(send(request, size))
-        if (Result.isSuccess(attempt)) return attempt.success
+        if (Result.isSuccess(attempt)) {
+          return rejections > 0
+            ? { ...attempt.success, rejections, acceptedTarget: target }
+            : attempt.success
+        }
         const cause = attempt.failure
         const shrinkableFailure = !(cause instanceof AIError) && cause.shrinkable === true
         if (!(cause instanceof AIError) && !shrinkableFailure) return yield* Effect.fail(cause)
@@ -1063,6 +1099,25 @@ export const layer = Layer.effect(
       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
+      const settings = state.get()
+      let summaryText = outcome.text
+      if (settings.model && !outcome.native) {
+        const inputTokens = usage ? promptTokens(usage.tokens) : 0
+        const outputTokens = usage?.tokens.output ?? 0
+        const { warning } = CompactionHeuristic.recordObservation({
+          ref: context.model.ref,
+          configuredWindow: settings.context_window,
+          succeededInputTokens: inputTokens,
+          succeededOutputTokens: outputTokens,
+          rejections: outcome.rejections ?? 0,
+          acceptedTarget: outcome.acceptedTarget,
+        })
+        if (warning) {
+          yield* Effect.logWarning(warning, { sessionID, model: CompactionHeuristic.modelKey(context.model.ref) })
+          summaryText = summaryText.trim() ? `${summaryText.trimEnd()}\n\n> ${warning}` : warning
+        }
+      }
+
       yield* bus.publish(
         SessionEvent.Compaction.Ended,
         {
@@ -1070,7 +1125,7 @@ export const layer = Layer.effect(
           reason,
           model: context.model.ref,
           native: outcome.native,
-          text: outcome.text,
+          text: summaryText,
           ...usage,
         },
         { metadata },

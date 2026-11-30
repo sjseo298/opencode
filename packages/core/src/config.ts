@@ -534,12 +534,24 @@ export const layer = (options?: Options) =>
                 patch.shell === undefined
                   ? text
                   : applyEdits(text, modify(text, ["shell"], patch.shell ?? undefined, options))
-              const withCompaction =
+              const withCompactionModel =
                 patch.compaction?.model === undefined
                   ? withShell
                   : applyEdits(
                       withShell,
                       modify(withShell, ["compaction", "model"], patch.compaction.model ?? undefined, options),
+                    )
+              const withCompaction =
+                patch.compaction?.context_window === undefined
+                  ? withCompactionModel
+                  : applyEdits(
+                      withCompactionModel,
+                      modify(
+                        withCompactionModel,
+                        ["compaction", "context_window"],
+                        patch.compaction.context_window ?? undefined,
+                        options,
+                      ),
                     )
               const withObjectives = !patch.objectives
                 ? withCompaction

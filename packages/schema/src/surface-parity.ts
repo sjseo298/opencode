@@ -100,6 +100,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
  */
 export const SHARED_SERVER_SETTINGS: readonly SettingParityEntry[] = [
   { path: "compaction.model", surfaces: ["tui", "web"] },
+  { path: "compaction.context_window", surfaces: ["tui", "web"] },
   { path: "objectives.max_actions_without_sync", surfaces: ["tui", "web"] },
   { path: "objectives.repeated_action_warning_threshold", surfaces: ["tui", "web"] },
   { path: "objectives.search_attach_threshold", surfaces: ["tui", "web"] },

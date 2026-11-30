@@ -3073,7 +3073,9 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly compaction?: { readonly model?: string | null | undefined } | undefined
+  readonly compaction?:
+    | { readonly model?: string | null | undefined; readonly context_window?: number | null | undefined }
+    | undefined
   readonly objectives?:
     | {
         readonly max_actions_without_sync?: number | null | undefined

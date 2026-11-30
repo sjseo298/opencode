@@ -11,6 +11,26 @@ import { useToast } from "../ui/toast"
 import { DialogThemeList } from "./dialog-theme-list"
 import { errorMessage } from "../util/error"
 import { AntigravityAccountsRpc, type AntigravitySettings } from "@opencode/schema/antigravity"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
+
+function parseContextWindowTokens(raw: string): number | undefined {
+  const trimmed = raw.trim().toLowerCase().replaceAll(",", "").replaceAll("_", "")
+  if (!trimmed) return undefined
+  const match = /^(\d+(?:\.\d+)?)\s*([km])?$/.exec(trimmed)
+  if (!match) return undefined
+  const base = Number.parseFloat(match[1]!)
+  if (!Number.isFinite(base) || base <= 0) return undefined
+  const unit = match[2]
+  const multiplier = unit === "m" ? 1_048_576 : unit === "k" ? 1_024 : 1
+  const tokens = Math.round(base * multiplier)
+  return tokens >= 8_192 ? tokens : undefined
+}
+
+function formatContextShort(tokens: number): string {
+  if (tokens >= 1_048_576 && tokens % 1_048_576 === 0) return `${tokens / 1_048_576}M`
+  if (tokens >= 1_024 && tokens % 1_024 === 0) return `${tokens / 1_024}k`
+  return `${Math.round(tokens / 1_000)}k`
+}
 
 type Setting = {
   title: string
@@ -180,6 +200,20 @@ export const settings: Setting[] = [
       dialog.replace(() => (
         <DialogCompactionModel onClose={() => dialog.replace(() => <DialogConfig current="compaction.model" />)} />
       )),
+  },
+  {
+    title: "Compaction context window",
+    category: "Session",
+    path: ["compaction", "context_window"],
+    description:
+      "Available context window in tokens for the dedicated compaction model (default: 262144 = 256k)",
+    default: ConfigCompaction.DEFAULT_CONTEXT_WINDOW,
+    values: [65_536, 131_072, ConfigCompaction.DEFAULT_CONTEXT_WINDOW, 524_288, 1_048_576],
+    format: (value) => {
+      const n = Number(value) || ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+      return `${formatContextShort(n)} (${n.toLocaleString()})${n === ConfigCompaction.DEFAULT_CONTEXT_WINDOW ? " (default)" : ""}`
+    },
+    keywords: ["compact", "context", "window", "compaction.context_window", "256k"],
   },
   {
     title: "Mode",
@@ -798,6 +832,16 @@ export function DialogConfig(props: { current?: string }) {
       .at(-1)
   })
 
+  const serverCompactionContextWindow = createMemo(() => {
+    const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
+    return entries
+      .flatMap((entry) => {
+        if (entry.type !== "document" || entry.info.compaction?.context_window === undefined) return []
+        return [entry.info.compaction.context_window]
+      })
+      .at(-1)
+  })
+
   const serverAlibabaConfig = createMemo(() => {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     const merged: Record<string, unknown> = {}
@@ -858,6 +902,9 @@ export function DialogConfig(props: { current?: string }) {
     if (setting.path.join(".") === "theme.name") return themes.selected
     // Server-backed settings must reflect the server's opencode.jsonc only (never stale cli.json).
     if (setting.path.join(".") === "compaction.model") return serverCompactionModel() ?? setting.default
+    if (setting.path.join(".") === "compaction.context_window") {
+      return serverCompactionContextWindow() ?? setting.default
+    }
     if (setting.path[0] === "objectives" && setting.path[1]) {
       return serverObjectivesConfig()[setting.path[1]] ?? setting.default
     }
@@ -916,6 +963,7 @@ export function DialogConfig(props: { current?: string }) {
     if (next === current) return
     setSaving(true)
     const isCompactionModel = setting.path.join(".") === "compaction.model"
+    const isCompactionContextWindow = setting.path.join(".") === "compaction.context_window"
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
     const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
     const isAntigravitySetting = setting.path[0] === "antigravity" && Boolean(setting.path[1])
@@ -955,6 +1003,13 @@ export function DialogConfig(props: { current?: string }) {
         ? [
             client.api.experimental.config.update({
               compaction: { model: next === "active" ? null : String(next) },
+            }),
+          ]
+        : []),
+      ...(isCompactionContextWindow && client
+        ? [
+            client.api.experimental.config.update({
+              compaction: { context_window: Number(next) },
             }),
           ]
         : []),
@@ -1071,6 +1126,38 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
     ]
   })
 
+  const currentContextWindow = createMemo(() => {
+    const entries = data.location.config.list(location.ref) ?? []
+    return (
+      entries
+        .flatMap((entry) => {
+          if (entry.type !== "document" || entry.info.compaction?.context_window === undefined) return []
+          return [entry.info.compaction.context_window]
+        })
+        .at(-1) ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+    )
+  })
+
+  const saveCompaction = (modelValue: string, contextWindow?: number) => {
+    const patch =
+      contextWindow !== undefined
+        ? { model: modelValue === "active" ? null : modelValue, context_window: contextWindow }
+        : { model: modelValue === "active" ? null : modelValue }
+    void Promise.all([
+      config.update((draft) => {
+        if (!draft.compaction || typeof draft.compaction !== "object") draft.compaction = {}
+        draft.compaction.model = modelValue
+        if (contextWindow !== undefined) draft.compaction.context_window = contextWindow
+      }),
+      client.api.experimental.config.update({ compaction: patch }),
+    ])
+      .catch(toast.error)
+      .finally(() => {
+        if (props.onClose) return props.onClose()
+        dialog.clear()
+      })
+  }
+
   return (
     <DialogSelect
       title="Compaction model"
@@ -1081,20 +1168,39 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
       onCancel={props.onClose}
       onSelect={(opt) => {
         const next = opt.value
-        void Promise.all([
-          config.update((draft) => {
-            if (!draft.compaction || typeof draft.compaction !== "object") draft.compaction = {}
-            draft.compaction.model = next
-          }),
-          client.api.experimental.config.update({
-            compaction: { model: next === "active" ? null : next },
-          }),
-        ])
-          .catch(toast.error)
-          .finally(() => {
-            if (props.onClose) return props.onClose()
-            dialog.clear()
-          })
+        if (next === "active") {
+          saveCompaction("active")
+          return
+        }
+        const matched = (data.location.model.list(location.ref) ?? []).find(
+          (m) => `${m.providerID}/${m.id}` === next,
+        )
+        const suggested =
+          matched?.limit?.context && matched.limit.context > 0 ? matched.limit.context : currentContextWindow()
+
+        dialog.replace(() => (
+          <DialogPrompt
+            title={`Context window for ${opt.title} (required)`}
+            placeholder="e.g. 262144 or 256k (min 8192)"
+            value={String(suggested)}
+            onConfirm={(raw) => {
+              const tokens = parseContextWindowTokens(raw)
+              if (!tokens) {
+                toast.show({
+                  message: "Invalid context window. Enter at least 8192 tokens (e.g. 128k, 256k, 262144).",
+                  variant: "error",
+                  duration: 4000,
+                })
+                return
+              }
+              saveCompaction(next, tokens)
+            }}
+            onCancel={() => {
+              if (props.onClose) return props.onClose()
+              dialog.clear()
+            }}
+          />
+        ))
       }}
     />
   )

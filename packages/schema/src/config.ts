@@ -132,6 +132,7 @@ export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
   compaction: Schema.Struct({
     model: Schema.NullOr(Schema.String).pipe(optional),
+    context_window: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))).pipe(optional),
   }).pipe(optional),
   objectives: ConfigObjectives.Patch.pipe(optional),
   alibaba: ConfigAlibaba.Patch.pipe(optional),

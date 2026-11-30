@@ -2698,6 +2698,7 @@ export type ConfigEntry =
         compaction?: {
           auto?: boolean
           model?: string | { providerID: string; model: string; variant?: string }
+          context_window?: number
           background?: boolean
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
@@ -5292,7 +5293,7 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly compaction?: { readonly model?: string | null } | undefined
+  readonly compaction?: { readonly model?: string | null; readonly context_window?: number | null } | undefined
   readonly objectives?:
     | {
         readonly max_actions_without_sync?: number | null

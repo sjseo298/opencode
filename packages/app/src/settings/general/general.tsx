@@ -3,6 +3,11 @@ import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Select } from "@opencode/ui/select"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import {
+  DialogCompactionContextWindow,
+  formatContextWindowShort,
+} from "@/providers/models/compaction-context-dialog"
 import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { DEFAULT_ANTIGRAVITY_SETTINGS } from "@opencode/schema/antigravity"
@@ -130,6 +135,7 @@ export const CompactionModelSetting: Component<{
   action?: string
 }> = (props) => {
   const language = useLanguage()
+  const dialog = useDialog()
 
   const options = createMemo(() => {
     const current = props.controller.current()
@@ -146,22 +152,73 @@ export const CompactionModelSetting: Component<{
     return base
   })
 
+  const contextOptions = createMemo(() => {
+    const current = props.controller.contextWindow()
+    const presets = [65_536, 131_072, ConfigCompaction.DEFAULT_CONTEXT_WINDOW, 524_288, 1_048_576]
+    const list = presets.includes(current) ? presets : [...presets, current].sort((a, b) => a - b)
+
+    return list.map((tokens) => ({
+      value: tokens,
+      label: `${formatContextWindowShort(tokens)} (${tokens.toLocaleString()})${
+        tokens === ConfigCompaction.DEFAULT_CONTEXT_WINDOW ? ` ${language.t("settings.objectives.defaultBadge")}` : ""
+      }`,
+    }))
+  })
+
   return (
-    <SettingsRow
-      title={language.t("settings.compactionModel.title")}
-      description={language.t("settings.compactionModel.description")}
-    >
-      <Select
-        data-action={props.action ?? "settings-compaction-model"}
-        options={options()}
-        current={options().find((option) => option.value === props.controller.current()) ?? options()[0]}
-        placement="bottom-end"
-        gutter={6}
-        value={(option) => option.id}
-        label={(option) => option.name}
-        onSelect={(option) => option && props.controller.select(option.value)}
-      />
-    </SettingsRow>
+    <>
+      <SettingsRow
+        title={language.t("settings.compactionModel.title")}
+        description={language.t("settings.compactionModel.description")}
+      >
+        <Select
+          data-action={props.action ?? "settings-compaction-model"}
+          options={options()}
+          current={options().find((option) => option.value === props.controller.current()) ?? options()[0]}
+          placement="bottom-end"
+          gutter={6}
+          value={(option) => option.id}
+          label={(option) => option.name}
+          onSelect={(option) => {
+            if (!option) return
+
+            if (!option.value) {
+              props.controller.select("")
+
+              return
+            }
+
+            void dialog.show(() => (
+              <DialogCompactionContextWindow
+                modelLabel={option.name}
+                initialTokens={props.controller.contextWindow()}
+                onConfirm={(tokens) => {
+                  props.controller.select(option.value)
+                  props.controller.selectContextWindow(tokens)
+                }}
+              />
+            ))
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        title={language.t("settings.compactionContextWindow.title")}
+        description={language.t("settings.compactionContextWindow.description")}
+      >
+        <Select
+          data-action="settings-compaction-context-window"
+          options={contextOptions()}
+          current={
+            contextOptions().find((option) => option.value === props.controller.contextWindow()) ?? contextOptions()[0]
+          }
+          placement="bottom-end"
+          gutter={6}
+          value={(option) => String(option.value)}
+          label={(option) => option.label}
+          onSelect={(option) => option && props.controller.selectContextWindow(option.value)}
+        />
+      </SettingsRow>
+    </>
   )
 }
 

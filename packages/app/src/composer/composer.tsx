@@ -13,6 +13,10 @@ import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
+import {
+  DialogCompactionContextWindow,
+  formatContextWindowShort,
+} from "@/providers/models/compaction-context-dialog"
 import { createCompactionModelSelection, createRoleModelSelection } from "@/providers/models/role-models"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
@@ -55,6 +59,26 @@ export function Composer(props: {
 
   const compactionSelection = createCompactionModelSelection({
     base: props.model.model.selection,
+    onPickModel: (picked) => {
+      // Defer opening the mandatory context window dialog until the model select dialog closes.
+      queueMicrotask(() => {
+        void dialog.show(
+          () => (
+            <DialogCompactionContextWindow
+              modelLabel={picked.label}
+              initialTokens={picked.suggestedContextWindow}
+              onConfirm={(tokens) => {
+                compactionSelection.setWithContext(
+                  { providerID: picked.providerID, modelID: picked.modelID },
+                  tokens,
+                )
+              }}
+            />
+          ),
+          props.model.restoreFocus,
+        )
+      })
+    },
   })
 
   const inExecutionPhase = createMemo(() => {
@@ -351,7 +375,11 @@ function ComposerRoleModelsControl(props: {
               />
               <RoleModelRow
                 roleLabel={language.t("composer.model.compactionPrefix")}
-                badge={language.t("composer.model.roleGlobal")}
+                badge={
+                  props.compactionSelection.isAuto()
+                    ? language.t("composer.model.roleGlobal")
+                    : `${formatContextWindowShort(props.compactionSelection.contextWindow())} ctx · ${language.t("composer.model.roleGlobal")}`
+                }
                 active={false}
                 label={props.compactionLabel}
                 variants={[]}

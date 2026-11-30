@@ -470,6 +470,20 @@ function normalizeCompaction(
     )
     if (value !== undefined) result.unified_kv = value
   }
+  const rawContextWindow = own(input.compaction, "context_window")
+    ? input.compaction.context_window
+    : own(input.compaction, "contextWindow")
+      ? input.compaction.contextWindow
+      : undefined
+  if (rawContextWindow !== undefined) {
+    const value = decodeEncoded(
+      ConfigCompaction.Info.fields.context_window,
+      rawContextWindow,
+      ["compaction", "context_window"],
+      diagnostics,
+    )
+    if (value !== undefined) result.context_window = value
+  }
   if (Object.keys(result).length || !Object.keys(input.compaction).length) encoded.compaction = result
 }
 

@@ -158,6 +158,16 @@ export const dict = {
   "composer.model.thinking": "Thinking",
   "composer.model.compactionAuto": "Auto (active model)",
   "composer.model.useAuto": "Auto",
+  "dialog.compactionContext.title": "Compaction model context window",
+  "dialog.compactionContext.description":
+    "Specify the available context window (in tokens) for {{model}}. Defaults to 256k (262,144) if unspecified.",
+  "dialog.compactionContext.label": "Context window (tokens)",
+  "dialog.compactionContext.placeholder": "e.g. 262144 or 256k",
+  "dialog.compactionContext.invalid": "Enter a valid context size of at least 8,192 tokens (e.g. 128k, 256k, 262144).",
+  "dialog.compactionContext.confirm": "Save compaction model",
+  "settings.compactionContextWindow.title": "Compaction model context window",
+  "settings.compactionContextWindow.description":
+    "Available context window (tokens) for the dedicated compaction model. Defaults to 256k (262,144).",
   "command.mcp.toggle": "Toggle MCPs",
   "command.mcp.toggle.description": "Toggle MCPs",
   "command.agent.cycle": "Cycle agent",

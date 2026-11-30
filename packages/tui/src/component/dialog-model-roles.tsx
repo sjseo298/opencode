@@ -1,4 +1,5 @@
 import { createMemo } from "solid-js"
+import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { isObjectivesExecutionPhase } from "@opencode/schema/objectives"
 import { useLocal } from "../context/local"
 import { useData } from "../context/data"
@@ -47,6 +48,21 @@ export function DialogModelRoles() {
     return `${providerName} / ${name}${variant ? ` (${variant})` : ""}`
   })
 
+  const compactionContextLabel = createMemo(() => {
+    const entries = data.location.config.list(location.ref) ?? []
+    const configuredModel = entries.some((entry) => entry.type === "document" && Boolean(entry.info.compaction?.model))
+    if (!configuredModel) return "Global"
+    const ctx =
+      entries
+        .flatMap((entry) => {
+          if (entry.type !== "document" || entry.info.compaction?.context_window === undefined) return []
+          return [entry.info.compaction.context_window]
+        })
+        .at(-1) ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+    const short = ctx >= 1_048_576 && ctx % 1_048_576 === 0 ? `${ctx / 1_048_576}M` : `${Math.round(ctx / 1_024)}k`
+    return `${short} ctx · Global`
+  })
+
   const options = createMemo(() => {
     const plan = local.model.plan.parsed()
     const planVariant = local.model.plan.variant.current()
@@ -75,7 +91,7 @@ export function DialogModelRoles() {
         value: "compaction" as RoleChoice,
         title: "Compaction",
         description: compactionLabel(),
-        footer: "Global",
+        footer: compactionContextLabel(),
         onSelect: () => dialog.replace(() => <DialogCompactionModel />),
       },
     ]

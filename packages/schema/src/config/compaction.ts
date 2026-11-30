@@ -1,8 +1,11 @@
 export * as ConfigCompaction from "./compaction.js"
 
 import { Schema } from "effect"
-import { NonNegativeInt, optional } from "../schema.js"
+import { NonNegativeInt, optional, PositiveInt } from "../schema.js"
 import { ConfigModel } from "./model.js"
+
+/** Default assumed context window (256k tokens) for a dedicated compaction model when unspecified. */
+export const DEFAULT_CONTEXT_WINDOW = 262_144
 
 export class Keep extends Schema.Class<Keep>("Config.Compaction.Keep")({
   tokens: NonNegativeInt.pipe(optional),
@@ -19,6 +22,10 @@ export class Info extends Schema.Class<Info>("Config.Compaction")({
   model: ConfigModel.Selection.pipe(optional).annotate({
     description:
       "Model to use for conversation compaction, for subagents included. When omitted, the session's active model performs compaction. When configured, compaction fails with an error if that model is unavailable instead of falling back.",
+  }),
+  context_window: PositiveInt.pipe(optional).annotate({
+    description:
+      "Available context window in tokens for the dedicated compaction model (default: 262144 = 256k). Used to compute the automatic compaction threshold when the compaction model differs from the execution model.",
   }),
   background: Schema.Boolean.pipe(optional).annotate({
     description:
