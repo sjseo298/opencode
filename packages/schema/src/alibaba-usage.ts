@@ -552,3 +552,75 @@ export function parseBadgeDiscount(badgeLabel: string, badgeDescription?: string
   if (off) return { percentOff: Math.round(Number(off[1])), nightOnly }
   return { nightOnly }
 }
+
+/** Daily refresh cadence (24 hours) for cached Alibaba Token Plan model discounts. */
+export const DISCOUNTS_DAILY_TTL_MS = 24 * 60 * 60 * 1000
+
+export interface ResolvedModelDiscount {
+  readonly modelId: string
+  readonly percentOff: number
+  readonly nightOnly: boolean
+  /** True when the discount is actively applying right now (24/7 or currently inside the night window). */
+  readonly activeNow: boolean
+}
+
+function normalizeModelLookupId(modelId: string): string {
+  const trimmed = modelId.trim().toLowerCase()
+  const slash = trimmed.lastIndexOf("/")
+  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+}
+
+/** Finds a matching discounted model entry for a given catalog model ID. */
+export function findModelDiscount(
+  models: ReadonlyArray<DiscountedModel> | undefined,
+  modelId: string | undefined,
+): DiscountedModel | undefined {
+  if (!models?.length || !modelId) return undefined
+  const target = normalizeModelLookupId(modelId)
+  if (!target) return undefined
+  return models.find((item) => normalizeModelLookupId(item.modelId) === target)
+}
+
+/** Resolves whether a given Alibaba model has a percentage discount and whether it applies right now. */
+export function resolveModelDiscount(
+  models: ReadonlyArray<DiscountedModel> | undefined,
+  modelId: string | undefined,
+  nowMs = Date.now(),
+): ResolvedModelDiscount | undefined {
+  const match = findModelDiscount(models, modelId)
+  if (!match || !match.percentOff || match.percentOff <= 0) return undefined
+  const nightOnly = Boolean(match.nightOnly)
+  const activeNow = !nightOnly || computeNightWindowInfo(nowMs).isActive
+  return {
+    modelId: match.modelId,
+    percentOff: Math.round(match.percentOff),
+    nightOnly,
+    activeNow,
+  }
+}
+
+/** Strips any previously appended discount suffix from a catalog model display name. */
+export function stripDiscountNameSuffix(name: string): string {
+  return name.replace(/\s+\(-\d+%(?:\s+night(?:\s+only)?)?\)$/u, "").trimEnd()
+}
+
+/** Formats the suffix appended to an Alibaba model's display name in model pickers. */
+export function formatDiscountNameSuffix(discount: ResolvedModelDiscount | undefined): string | undefined {
+  if (!discount) return undefined
+  if (!discount.nightOnly) return `(-${discount.percentOff}%)`
+  return discount.activeNow ? `(-${discount.percentOff}% night)` : `(-${discount.percentOff}% night only)`
+}
+
+/**
+ * Formats the compact footer badge when the active Alibaba model currently has an active discount.
+ * Returns undefined when disconnected, when the model has no discount, or when a night-only discount is inactive.
+ */
+export function formatFooterDiscountBadge(
+  models: ReadonlyArray<DiscountedModel> | undefined,
+  modelId: string | undefined,
+  nowMs = Date.now(),
+): string | undefined {
+  const resolved = resolveModelDiscount(models, modelId, nowMs)
+  if (!resolved || !resolved.activeNow) return undefined
+  return resolved.nightOnly ? `-${resolved.percentOff}% night` : `-${resolved.percentOff}%`
+}

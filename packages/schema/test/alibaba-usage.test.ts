@@ -4,12 +4,17 @@ import {
   buildOAuthPortCommands,
   computeNightWindowInfo,
   computeSessionQuotaDelta,
+  formatDiscountNameSuffix,
+  formatFooterDiscountBadge,
   formatFooterQuota,
   formatSessionQuotaDelta,
   hasAlibabaTokenPlanModel,
   isAlibabaTokenPlanProvider,
   normalizeSessionQuota,
   reconcileSessionQuota,
+  resolveModelDiscount,
+  stripDiscountNameSuffix,
+  type DiscountedModel,
   type TokenPlan,
 } from "../src/alibaba-usage.js"
 
@@ -142,4 +147,36 @@ test("buildAlibabaLoginUrl formats default and custom notice host/port", () => {
   expect(buildAlibabaLoginUrl({ state: "abc123", noticeHost: "bad host/path", noticePort: 70000 })).toBe(
     "https://modelstudio.console.alibabacloud.com/console-login?notice=127.0.0.1:65535?state=abc123",
   )
+})
+
+test("resolves Alibaba model discounts for picker names and footer badges", () => {
+  const discounts: DiscountedModel[] = [
+    { provider: "alibaba-token-plan", modelId: "qwen3.5-plus", percentOff: 30, nightOnly: false },
+    { provider: "alibaba-token-plan", modelId: "qwen3-coder-plus", percentOff: 50, nightOnly: true },
+  ]
+  const dayUtc = Date.UTC(2026, 10, 23, 11, 0, 0) // outside 14:00-00:00 UTC night window
+  const nightUtc = Date.UTC(2026, 10, 23, 18, 0, 0) // inside night window
+
+  // Always-on discount shows in both name and footer
+  expect(formatDiscountNameSuffix(resolveModelDiscount(discounts, "qwen3.5-plus", dayUtc))).toBe("(-30%)")
+  expect(formatFooterDiscountBadge(discounts, "qwen3.5-plus", dayUtc)).toBe("-30%")
+
+  // Night-only discount shows inactive suffix in picker during day, and nothing in footer during day
+  expect(formatDiscountNameSuffix(resolveModelDiscount(discounts, "qwen3-coder-plus", dayUtc))).toBe(
+    "(-50% night only)",
+  )
+  expect(formatFooterDiscountBadge(discounts, "qwen3-coder-plus", dayUtc)).toBeUndefined()
+
+  // Night-only discount shows active in both name and footer during night window
+  expect(formatDiscountNameSuffix(resolveModelDiscount(discounts, "qwen3-coder-plus", nightUtc))).toBe("(-50% night)")
+  expect(formatFooterDiscountBadge(discounts, "qwen3-coder-plus", nightUtc)).toBe("-50% night")
+
+  // Non-discounted model or disconnected list returns undefined (shows nothing)
+  expect(formatDiscountNameSuffix(resolveModelDiscount(discounts, "qwen-max", nightUtc))).toBeUndefined()
+  expect(formatFooterDiscountBadge(discounts, "qwen-max", nightUtc)).toBeUndefined()
+  expect(formatFooterDiscountBadge([], "qwen3.5-plus", nightUtc)).toBeUndefined()
+
+  // Strip suffix prevents duplication across catalog reloads
+  expect(stripDiscountNameSuffix("Qwen 3.5 Plus (-30%)")).toBe("Qwen 3.5 Plus")
+  expect(stripDiscountNameSuffix("Qwen3 Coder (-50% night only)")).toBe("Qwen3 Coder")
 })

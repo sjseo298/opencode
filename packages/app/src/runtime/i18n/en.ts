@@ -1908,7 +1908,8 @@ export const dict = {
   "composer.footer.percent": "quota {{percent}}",
   "composer.footer.quota": "quota {{monthly}} ({{session}})",
   "composer.footer.quota.tooltip":
-    "Alibaba Token Plan — Monthly: {{monthly}} · Session: {{session}} (start: {{baseline}}) · Poll every {{minutes}} min",
+    "Alibaba Token Plan — Monthly: {{monthly}} · Session: {{session}} (start: {{baseline}}) · Poll every {{minutes}} min · Click to refresh now",
+  "composer.footer.quota.clickToRefresh": "Click to refresh Alibaba Token Plan quota now",
 
   "settings.compactionModel.title": "Compaction model",
   "settings.compactionModel.description":

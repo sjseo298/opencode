@@ -60,6 +60,7 @@ const CACHE_TTL_MS = 60_000
 const HTTP_TIMEOUT_MS = 15_000
 const LOGIN_TIMEOUT_MS = 15 * 60_000
 const STORAGE_KEY = "console-session"
+const DISCOUNTS_CACHE_KEY = "discounts-cache"
 
 const StoredSessionSchema = Schema.Struct({
   accessToken: Schema.String,
@@ -74,6 +75,7 @@ function optionalNumber() {
 export type StoredSession = typeof StoredSessionSchema.Type
 
 const decodeStoredSession = Schema.decodeUnknownOption(StoredSessionSchema)
+const decodeCachedDiscounts = Schema.decodeUnknownOption(AlibabaUsage.DiscountedModelsSchema)
 
 const UsageFieldsSchema = Schema.Struct({
   success: Schema.optionalKey(Schema.Boolean),
@@ -897,10 +899,21 @@ export const Plugin = define({
       }
     })
 
+    const readCachedDiscounts = Effect.fn("AlibabaUsagePlugin.readCachedDiscounts")(function* () {
+      return Option.getOrUndefined(decodeCachedDiscounts(yield* ctx.storage.get(DISCOUNTS_CACHE_KEY)))
+    })
+
     const fetchDiscountedModels = Effect.fn("AlibabaUsagePlugin.fetchDiscountedModels")(function* (refresh?: boolean) {
       const now = yield* Clock.currentTimeMillis
-      if (!refresh && cachedModels?.ok && now - cachedModels.checkedAt < CACHE_TTL_MS) {
+      if (!refresh && cachedModels?.ok && now - cachedModels.checkedAt < AlibabaUsage.DISCOUNTS_DAILY_TTL_MS) {
         return cachedModels
+      }
+      if (!refresh && !cachedModels) {
+        const stored = yield* readCachedDiscounts()
+        if (stored?.ok && now - stored.checkedAt < AlibabaUsage.DISCOUNTS_DAILY_TTL_MS) {
+          cachedModels = stored
+          return stored
+        }
       }
       const session = yield* readSession()
       if (!session?.accessToken) {
@@ -929,7 +942,11 @@ export const Plugin = define({
           }) satisfies AlibabaUsage.DiscountedModels,
       }).pipe(Effect.catch((err) => Effect.succeed(err)))
 
-      if (result.ok) cachedModels = result
+      if (result.ok) {
+        cachedModels = result
+        yield* ctx.storage.set(DISCOUNTS_CACHE_KEY, result).pipe(Effect.ignore)
+        yield* ctx.provider.reload().pipe(Effect.ignore)
+      }
       return result
     })
 
@@ -971,21 +988,49 @@ export const Plugin = define({
     // error leaves the static catalog untouched. Chat models are never touched. Refreshed on demand by the
     // image, video and models tools through ProviderRefresh.refreshDemand (no periodic polling).
     yield* ctx.provider.transform((providers) => {
-      if (!mediaLoaded) return
-      for (const model of providers.get(TOKEN_PLAN_PROVIDER)?.models.values() ?? []) {
-        if (model.type === "image" || model.type === "video") providers.models.remove(TOKEN_PLAN_PROVIDER, model.id)
+      if (mediaLoaded) {
+        for (const model of providers.get(TOKEN_PLAN_PROVIDER)?.models.values() ?? []) {
+          if (model.type === "image" || model.type === "video") providers.models.remove(TOKEN_PLAN_PROVIDER, model.id)
+        }
+        for (const item of mediaModels) {
+          providers.models.update(TOKEN_PLAN_PROVIDER, item.modelId, (model) => {
+            model.modelID = Model.ID.make(item.modelId)
+            model.name = item.name || item.modelId
+            model.type = item.type
+            model.package =
+              item.type === "image" ? "@opencode/ai/providers/alibaba/images" : "@opencode/ai/providers/alibaba/videos"
+            model.capabilities = { tools: false, input: ["text"], output: [item.type] }
+          })
+        }
       }
-      for (const item of mediaModels) {
-        providers.models.update(TOKEN_PLAN_PROVIDER, item.modelId, (model) => {
-          model.modelID = Model.ID.make(item.modelId)
-          model.name = item.name || item.modelId
-          model.type = item.type
-          model.package =
-            item.type === "image" ? "@opencode/ai/providers/alibaba/images" : "@opencode/ai/providers/alibaba/videos"
-          model.capabilities = { tools: false, input: ["text"], output: [item.type] }
-        })
+
+      // Annotate Alibaba Token Plan model names with their active daily-cached discount percentage.
+      const discounts = cachedModels?.ok ? cachedModels.models : undefined
+      if (!discounts?.length) return
+      const now = Date.now()
+      for (const providerID of [TOKEN_PLAN_PROVIDER, "alibaba-token-plan-cn"] as const) {
+        const record = providers.get(providerID)
+        if (!record) continue
+        for (const model of record.models.values()) {
+          const resolved = AlibabaUsage.resolveModelDiscount(discounts, model.id, now)
+          const suffix = AlibabaUsage.formatDiscountNameSuffix(resolved)
+          if (!suffix) continue
+          providers.models.update(providerID, model.id, (draft) => {
+            const baseName = AlibabaUsage.stripDiscountNameSuffix(draft.name || model.id)
+            draft.name = `${baseName} ${suffix}`
+          })
+        }
       }
     })
+
+    // Seed daily discounts from disk cache on startup, then refresh once per 24h in the background if connected.
+    const storedDiscounts = yield* readCachedDiscounts().pipe(Effect.orElseSucceed(() => undefined))
+    const startupNow = yield* Clock.currentTimeMillis
+    if (storedDiscounts?.ok && startupNow - storedDiscounts.checkedAt < AlibabaUsage.DISCOUNTS_DAILY_TTL_MS) {
+      cachedModels = storedDiscounts
+    } else {
+      yield* Effect.forkDetach(fetchDiscountedModels(false).pipe(Effect.ignore))
+    }
 
     const refreshMedia = Effect.fn("AlibabaUsagePlugin.refreshMedia")(function* () {
       const result = yield* fetchMediaModels()
@@ -1222,6 +1267,7 @@ export const Plugin = define({
             yield* saveSession(candidate)
             cached = check.ok ? check : undefined
             cachedModels = undefined
+            yield* Effect.forkDetach(fetchDiscountedModels(true).pipe(Effect.ignore))
             const entry = pendingLogins.get(input.state)
             if (entry) {
               entry.status = "complete"
@@ -1241,6 +1287,7 @@ export const Plugin = define({
           }),
         logout: () =>
           ctx.storage.remove(STORAGE_KEY).pipe(
+            Effect.tap(() => ctx.storage.remove(DISCOUNTS_CACHE_KEY).pipe(Effect.ignore)),
             Effect.tap(() =>
               Effect.sync(() => {
                 cached = undefined
@@ -1248,6 +1295,7 @@ export const Plugin = define({
                 cachedMedia = undefined
               }),
             ),
+            Effect.tap(() => ctx.provider.reload().pipe(Effect.ignore)),
             Effect.as({ ok: true }),
           ),
       })

@@ -2,10 +2,13 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import {
   AlibabaUsageRpc,
   computeSessionQuotaDelta,
+  formatFooterDiscountBadge,
   formatQuotaPercent,
   formatSessionQuotaDelta,
   hasAlibabaTokenPlanModel,
+  isAlibabaTokenPlanProvider,
   normalizeSessionQuota,
+  type DiscountedModel,
   type SessionQuota,
 } from "@opencode/schema/alibaba-usage"
 import { readSessionRoleModels } from "@opencode/schema/objectives"
@@ -96,39 +99,120 @@ export function ComposerStatusBar(props: {
   const persistedQuota = createMemo(() => normalizeSessionQuota(session()?.metadata?.alibabaQuota))
   const [polledQuota, setPolledQuota] = createSignal<SessionQuota | undefined>()
   const [quotaOffline, setQuotaOffline] = createSignal(false)
+  const [quotaRefreshing, setQuotaRefreshing] = createSignal(false)
+  const [manualQuotaVisible, setManualQuotaVisible] = createSignal(false)
+  const [discountedModels, setDiscountedModels] = createSignal<readonly DiscountedModel[]>([])
+
+  createEffect(() => {
+    if (!isAlibaba()) {
+      setDiscountedModels([])
+
+      return
+    }
+
+    const rpc = sdk.api.rpc(AlibabaUsageRpc)
+    const directory = workspace().directory
+    let cancelled = false
+
+    void rpc
+      .discountedModels({}, { location: { directory } })
+      .then((result) => {
+        if (cancelled) return
+
+        setDiscountedModels(result.ok ? result.models : [])
+      })
+      .catch(() => {
+        if (!cancelled) setDiscountedModels([])
+      })
+
+    onCleanup(() => {
+      cancelled = true
+    })
+  })
+
+  const discountBadge = createMemo(() => {
+    const model = activeModel()
+
+    if (!model || !isAlibabaTokenPlanProvider(model.provider.id)) return undefined
+
+    return formatFooterDiscountBadge(discountedModels(), model.id)
+  })
+
+  let resetPollTimer: (() => void) | undefined
+
+  const runQuotaPoll = async (options: { refresh?: boolean; minIntervalMs?: number; isCancelled?: () => boolean }) => {
+    const sessionID = props.sessionID
+
+    if (!sessionID) return
+
+    const rpc = sdk.api.rpc(AlibabaUsageRpc)
+    const directory = workspace().directory
+
+    try {
+      const payload = options.refresh
+        ? { sessionID, refresh: true }
+        : { sessionID, minIntervalMs: options.minIntervalMs }
+
+      const result = await rpc.sessionQuota(payload, { location: { directory } })
+
+      if (options.isCancelled?.()) return
+
+      if (result.snapshot) setPolledQuota(result.snapshot)
+      setQuotaOffline(!result.ok || Boolean(result.needsAuth))
+    } catch {
+      if (!options.isCancelled?.()) setQuotaOffline(true)
+    }
+  }
+
+  const refreshQuotaNow = async () => {
+    if (quotaRefreshing() || !props.sessionID || !isAlibaba() || !footerEnabled()) return
+
+    setQuotaRefreshing(true)
+    setManualQuotaVisible(true)
+    resetPollTimer?.()
+
+    try {
+      await runQuotaPoll({ refresh: true })
+    } finally {
+      setQuotaRefreshing(false)
+      resetPollTimer?.()
+    }
+  }
 
   createEffect(() => {
     setPolledQuota(undefined)
     setQuotaOffline(false)
+    setManualQuotaVisible(false)
+    resetPollTimer = undefined
 
     if (!gated()) return
     const sessionID = props.sessionID
 
     if (!sessionID) return
-    const rpc = sdk.api.rpc(AlibabaUsageRpc)
-    const directory = workspace().directory
     const intervalMs = pollMinutes() * 60_000
     let cancelled = false
+    let timer: ReturnType<typeof setInterval> | undefined
 
-    const poll = async (minIntervalMs: number) => {
-      try {
-        const result = await rpc.sessionQuota({ sessionID, minIntervalMs }, { location: { directory } })
+    const scheduleTimer = () => {
+      if (timer !== undefined) clearInterval(timer)
 
-        if (cancelled) return
+      if (cancelled) return
 
-        if (result.snapshot) setPolledQuota(result.snapshot)
-        setQuotaOffline(!result.ok || Boolean(result.needsAuth))
-      } catch {
-        if (!cancelled) setQuotaOffline(true)
-      }
+      timer = setInterval(
+        () => void runQuotaPoll({ minIntervalMs: Math.max(1_000, intervalMs - 2_000), isCancelled: () => cancelled }),
+        intervalMs,
+      )
     }
 
-    void poll(intervalMs)
-    const timer = setInterval(() => void poll(Math.max(1_000, intervalMs - 2_000)), intervalMs)
+    resetPollTimer = scheduleTimer
+    void runQuotaPoll({ minIntervalMs: intervalMs, isCancelled: () => cancelled })
+    scheduleTimer()
 
     onCleanup(() => {
       cancelled = true
-      clearInterval(timer)
+      resetPollTimer = undefined
+
+      if (timer !== undefined) clearInterval(timer)
     })
   })
 
@@ -148,7 +232,9 @@ export function ComposerStatusBar(props: {
 
     if (!footerEnabled() || !isAlibaba()) return undefined
 
-    if (!isRunning()) return language.t("composer.footer.quotaNotActive")
+    if (quotaRefreshing()) return language.t("composer.footer.quotaPending")
+
+    if (!isRunning() && !manualQuotaVisible()) return language.t("composer.footer.quotaNotActive")
     const current = activeQuota()
 
     if (quotaOffline() && !current) return language.t("composer.footer.quotaOffline")
@@ -164,7 +250,7 @@ export function ComposerStatusBar(props: {
   const quotaTooltip = createMemo(() => {
     const current = activeQuota()
 
-    if (!isRunning() || !current) return undefined
+    if ((!isRunning() && !manualQuotaVisible()) || !current) return language.t("composer.footer.quota.clickToRefresh")
 
     return language.t("composer.footer.quota.tooltip", {
       monthly: formatQuotaPercent(current.currentPercent),
@@ -228,28 +314,35 @@ export function ComposerStatusBar(props: {
                     ·
                   </span>
                 </Show>
-                <Show
-                  when={quotaTooltip()}
-                  fallback={
-                    <span
-                      data-slot="composer-alibaba-quota"
-                      class="inline-flex h-5 items-center whitespace-nowrap font-mono text-[12px] leading-[var(--line-height-compact)] tabular-nums text-v2-text-text-faint"
-                    >
-                      {label()}
-                    </span>
-                  }
-                >
-                  {(tooltip) => (
-                    <Tooltip placement="top" value={tooltip()}>
-                      <span
-                        data-slot="composer-alibaba-quota"
-                        class="inline-flex h-5 items-center whitespace-nowrap font-mono text-[12px] leading-[var(--line-height-compact)] tabular-nums text-v2-text-text-faint"
-                      >
-                        {label()}
-                      </span>
-                    </Tooltip>
-                  )}
+                <Tooltip placement="top" value={quotaTooltip()}>
+                  <button
+                    type="button"
+                    data-slot="composer-alibaba-quota"
+                    data-action="composer-alibaba-quota"
+                    disabled={quotaRefreshing()}
+                    class="inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded-[4px] px-1 font-mono text-[12px] leading-[var(--line-height-compact)] tabular-nums text-v2-text-text-faint transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+                    onClick={() => void refreshQuotaNow()}
+                  >
+                    {label()}
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </Show>
+          <Show when={discountBadge()}>
+            {(badge) => (
+              <>
+                <Show when={contextLimit() || quotaLabel()}>
+                  <span aria-hidden="true" class="text-v2-text-text-faint">
+                    ·
+                  </span>
                 </Show>
+                <span
+                  data-slot="composer-alibaba-discount"
+                  class="inline-flex h-5 items-center whitespace-nowrap font-mono text-[12px] font-medium leading-[var(--line-height-compact)] tabular-nums text-v2-state-fg-success"
+                >
+                  {badge()}
+                </span>
               </>
             )}
           </Show>
