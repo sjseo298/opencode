@@ -520,6 +520,7 @@ export const layer = (options?: Options) =>
       yield* syncWellknownPoll
       yield* reloadLock.withPermit(reconcile(sources))
 
+      const services = yield* Effect.context<Effect.Services<ReturnType<typeof reload>>>()
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
@@ -568,7 +569,10 @@ export const layer = (options?: Options) =>
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
           yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
-          yield* requestReload
+          yield* reload().pipe(
+            Effect.provideContext(services),
+            Effect.catchCause((cause) => Effect.logError("failed to reload config after update", { cause })),
+          )
         },
         (effect) => updateLock.withPermit(effect),
       )

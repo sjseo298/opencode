@@ -1154,7 +1154,10 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
               if (contextWindow !== undefined) draft.compaction.context_window = contextWindow
             })
             .catch(() => undefined),
-          data.location.config.sync(location.ref).catch(() => undefined),
+          (() => {
+            data.location.config.invalidate(location.ref)
+            return data.location.config.sync(location.ref).catch(() => undefined)
+          })(),
         ]),
       )
       .catch(toast.error)

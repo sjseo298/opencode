@@ -506,7 +506,11 @@ export function createCompactionModelSelection(input: {
     void sdk.api.experimental.config
       .update({ compaction: patch })
       .then(() => {
-        if (directory) return data.location.config.sync({ directory }).catch(() => undefined)
+        if (!directory) return
+
+        data.location.config.invalidate({ directory })
+
+        return data.location.config.sync({ directory }).catch(() => undefined)
       })
       .then(() => {
         setCompactionOverride(undefined)
@@ -530,7 +534,11 @@ export function createCompactionModelSelection(input: {
     void sdk.api.experimental.config
       .update({ compaction: { context_window: contextWindow } })
       .then(() => {
-        if (directory) return data.location.config.sync({ directory }).catch(() => undefined)
+        if (!directory) return
+
+        data.location.config.invalidate({ directory })
+
+        return data.location.config.sync({ directory }).catch(() => undefined)
       })
       .then(() => setCompactionContextOverride(undefined))
       .catch((cause: unknown) => {
