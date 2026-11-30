@@ -204,9 +204,35 @@ export async function applyExecutionModel(sessionID: string, model: ExecutionMod
   }
 }
 
-const activeMechanicalHandoffs = new Set<string>()
+const activeMechanicalHandoffs = new Map<string, Promise<ObjectivesHandoffOutput>>()
 
 export const COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS = 30 * 60_000
+const COMPACTION_BARRIER_POLL_INTERVAL_MS = 1_500
+
+async function readLatestCompactionMessage(
+  sessionApi: any,
+  sessionID: string,
+): Promise<{ id?: string; status?: string; summary: string; error?: string } | undefined> {
+  if (typeof sessionApi?.messages !== "function") return undefined
+  const raw = await sessionApi.messages({ sessionID }).catch(() => undefined)
+  const list: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.messages) ? raw.messages : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const msg = list[i]
+    if (msg?.type !== "compaction") continue
+    return {
+      id: typeof msg.id === "string" ? msg.id : undefined,
+      status: typeof msg.status === "string" ? msg.status : undefined,
+      summary: typeof msg.summary === "string" ? msg.summary.trim() : "",
+      error:
+        typeof msg.error?.message === "string"
+          ? msg.error.message
+          : typeof msg.error === "string"
+            ? msg.error
+            : undefined,
+    }
+  }
+  return undefined
+}
 
 /**
  * Checks whether the session's latest substantive message (ignoring idle/model-switched/failed
@@ -281,6 +307,10 @@ export async function runCompactionBarrier(
       return { ok: true, summary: existingCompaction.summary }
     }
 
+    // 1c. Snapshot the latest compaction message ID before admitting a new compaction
+    const previousCompaction = await readLatestCompactionMessage(sessionApi, sessionID)
+    const previousCompactionID = previousCompaction?.id
+
     // 2. Open durable event subscription BEFORE admitting compaction so the ended/failed event cannot be missed
     const stream: AsyncIterable<any> | undefined =
       typeof eventApi?.subscribe === "function"
@@ -298,47 +328,108 @@ export async function runCompactionBarrier(
       if (typeof sessionApi.wait === "function") {
         await sessionApi.wait({ sessionID })
       }
-      return { ok: true, summary: "" }
+      const recovered = await readAlreadyCompactedSummary(sessionApi, sessionID)
+      return { ok: true, summary: recovered.alreadyCompacted ? recovered.summary : "" }
     }
 
-    // 4. Strictly wait for the matching durable compaction terminal event
-    for await (const evt of stream) {
-      const data = evt?.data
-      if (!data || data.sessionID !== sessionID) continue
-      if (admittedID && data.inputID && data.inputID !== admittedID) continue
+    type BarrierOutcome = { ok: true; summary: string } | { ok: false; error: string }
 
-      if (evt.type === "session.compaction.ended") {
-        if (typeof sessionApi.wait === "function") {
-          await sessionApi.wait({ sessionID }).catch(() => undefined)
-        }
-        return { ok: true, summary: typeof data.text === "string" ? data.text.trim() : "" }
-      }
+    // 4a. Event-stream waiter (fast path when durable bus delivers the terminal event)
+    const waitForEvent = async (): Promise<BarrierOutcome> => {
+      for await (const evt of stream) {
+        const data = evt?.data
+        if (!data || data.sessionID !== sessionID) continue
+        if (admittedID && data.inputID && data.inputID !== admittedID) continue
 
-      if (evt.type === "session.compaction.failed") {
-        const errType = typeof data.error?.type === "string" ? data.error.type : ""
-        const msg =
-          typeof data.error?.message === "string"
-            ? data.error.message
-            : typeof data.error === "string"
-              ? data.error
-              : "Compaction failed"
-        // If Core reports "Nothing to compact yet" (compaction.unavailable), recover idempotently
-        // by reusing the latest completed compaction summary instead of deadlocking the handoff.
-        if (errType === "compaction.unavailable" || /nothing to compact/i.test(msg)) {
+        if (evt.type === "session.compaction.ended") {
           if (typeof sessionApi.wait === "function") {
             await sessionApi.wait({ sessionID }).catch(() => undefined)
           }
-          const recovered = await readAlreadyCompactedSummary(sessionApi, sessionID)
-          return { ok: true, summary: recovered.alreadyCompacted ? recovered.summary : "" }
+          return { ok: true, summary: typeof data.text === "string" ? data.text.trim() : "" }
         }
-        return { ok: false, error: msg }
+
+        if (evt.type === "session.compaction.failed") {
+          const errType = typeof data.error?.type === "string" ? data.error.type : ""
+          const msg =
+            typeof data.error?.message === "string"
+              ? data.error.message
+              : typeof data.error === "string"
+                ? data.error
+                : "Compaction failed"
+          // If Core reports "Nothing to compact yet" (compaction.unavailable), recover idempotently
+          // by reusing the latest completed compaction summary instead of deadlocking the handoff.
+          if (errType === "compaction.unavailable" || /nothing to compact/i.test(msg)) {
+            if (typeof sessionApi.wait === "function") {
+              await sessionApi.wait({ sessionID }).catch(() => undefined)
+            }
+            const recovered = await readAlreadyCompactedSummary(sessionApi, sessionID)
+            return { ok: true, summary: recovered.alreadyCompacted ? recovered.summary : "" }
+          }
+          return { ok: false, error: msg }
+        }
+      }
+      return {
+        ok: false,
+        error: `Compaction timed out after ${Math.round(effectiveTimeoutMs / 1000)}s before completing.`,
       }
     }
 
-    return {
-      ok: false,
-      error: `Compaction timed out after ${Math.round(effectiveTimeoutMs / 1000)}s before completing.`,
+    // 4b. Polling fallback: if the event stream misses or lags behind the terminal event (e.g. lazy
+    // subscription or local model finishing while stream re-attaches), detect the persisted terminal
+    // compaction message directly from session history so the handoff never deadlocks.
+    const waitForPersistedCompaction = async (): Promise<BarrierOutcome> => {
+      while (!abortController.signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, COMPACTION_BARRIER_POLL_INTERVAL_MS)
+          abortController.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t)
+              resolve()
+            },
+            { once: true },
+          )
+        })
+        if (abortController.signal.aborted) break
+
+        const latest = await readLatestCompactionMessage(sessionApi, sessionID)
+        const isNewCompaction =
+          Boolean(latest) &&
+          ((admittedID !== undefined && latest?.id === admittedID) ||
+            (latest?.id !== undefined && latest.id !== previousCompactionID))
+
+        if (isNewCompaction && latest?.status === "completed") {
+          if (typeof sessionApi.wait === "function") {
+            await sessionApi.wait({ sessionID }).catch(() => undefined)
+          }
+          return { ok: true, summary: latest.summary }
+        }
+
+        if (isNewCompaction && latest?.status === "failed") {
+          const msg = latest.error || "Compaction failed"
+          if (/nothing to compact/i.test(msg)) {
+            const recovered = await readAlreadyCompactedSummary(sessionApi, sessionID)
+            return { ok: true, summary: recovered.alreadyCompacted ? recovered.summary : "" }
+          }
+          return { ok: false, error: msg }
+        }
+
+        // Also check if the session already settled with a completed compaction at the tail.
+        const settled = await readAlreadyCompactedSummary(sessionApi, sessionID)
+        if (settled.alreadyCompacted) {
+          if (typeof sessionApi.wait === "function") {
+            await sessionApi.wait({ sessionID }).catch(() => undefined)
+          }
+          return { ok: true, summary: settled.summary }
+        }
+      }
+      return {
+        ok: false,
+        error: `Compaction timed out after ${Math.round(effectiveTimeoutMs / 1000)}s before completing.`,
+      }
     }
+
+    return await Promise.race([waitForEvent(), waitForPersistedCompaction()])
   } catch (err) {
     return {
       ok: false,
@@ -368,16 +459,17 @@ export async function executeMechanicalPlanHandoff(input: {
   if (!sessionID || sessionID === "default-session") {
     return { ok: false, compacted: false, error: "Invalid sessionID." }
   }
-  if (activeMechanicalHandoffs.has(sessionID)) {
-    return { ok: false, compacted: false, error: "A plan handoff is already in progress for this session." }
+  const existingHandoff = activeMechanicalHandoffs.get(sessionID)
+  if (existingHandoff) {
+    return await existingHandoff
   }
   const sessionApi = activePluginContext?.session
   if (!sessionApi) {
     return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
   }
 
-  activeMechanicalHandoffs.add(sessionID)
-  try {
+  const run = (async (): Promise<ObjectivesHandoffOutput> => {
+    try {
     // Step 1: ensure origin session is completely idle
     if (typeof sessionApi.wait === "function") {
       await sessionApi.wait({ sessionID }).catch(() => undefined)
@@ -549,6 +641,10 @@ export async function executeMechanicalPlanHandoff(input: {
   } finally {
     activeMechanicalHandoffs.delete(sessionID)
   }
+  })()
+
+  activeMechanicalHandoffs.set(sessionID, run)
+  return await run
 }
 
 export const pendingReplanRequests = new Map<string, PendingReplanRequestView>()
@@ -581,16 +677,17 @@ export async function executeMechanicalReplanHandoff(input: {
   if (!sessionID || sessionID === "default-session") {
     return { ok: false, compacted: false, error: "Invalid sessionID." }
   }
-  if (activeMechanicalHandoffs.has(sessionID)) {
-    return { ok: false, compacted: false, error: "A handoff is already in progress for this session." }
+  const existingHandoff = activeMechanicalHandoffs.get(sessionID)
+  if (existingHandoff) {
+    return await existingHandoff
   }
   const sessionApi = activePluginContext?.session
   if (!sessionApi) {
     return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
   }
 
-  activeMechanicalHandoffs.add(sessionID)
-  try {
+  const run = (async (): Promise<ObjectivesHandoffOutput> => {
+    try {
     if (typeof sessionApi.wait === "function") {
       await sessionApi.wait({ sessionID }).catch(() => undefined)
     }
@@ -659,6 +756,10 @@ export async function executeMechanicalReplanHandoff(input: {
   } finally {
     activeMechanicalHandoffs.delete(sessionID)
   }
+  })()
+
+  activeMechanicalHandoffs.set(sessionID, run)
+  return await run
 }
 
 export async function cancelMechanicalReplan(sessionID: string): Promise<{ ok: boolean }> {
