@@ -565,7 +565,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const redo = actions.revert.redo
 
   const compact = () => {
-    const sessionID = actions.session.identity.params.id
+    const sessionID = actions.session.identity.sessionID() ?? actions.session.identity.params.id
 
     if (sessionID) dispatchCommands({ type: "compact.requested", sessionID })
   }
@@ -821,6 +821,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         },
       )
   }
+
   // Every change to what the list below reads rebuilds all commands, registers every keybind again and re-renders the
   // controls that show one. The transcript changes with each message, tool update and history page, so the list reads
   // it only through values that change when a command does.
@@ -938,7 +939,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       title: language.t("command.session.compact"),
       description: language.t("command.session.compact.description"),
       slash: "compact",
-      disabled: !actions.session.identity.params.id || !hasMessages(),
+      disabled: !(actions.session.identity.sessionID() ?? actions.session.identity.params.id),
       onSelect: compact,
     }),
     sessionCommand({

@@ -183,6 +183,8 @@ export function Composer(props: {
             executionLabel={execModelLabel()}
             compactionSelection={compactionSelection}
             compactionLabel={compactionModelLabel()}
+            canCompact={Boolean(params.id)}
+            onCompact={() => command.trigger("session.compact")}
             keybind={command.keybindParts("model.choose")}
             onClose={props.model.restoreFocus}
             onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
@@ -207,6 +209,8 @@ function ComposerRoleModelsControl(props: {
   executionLabel: ComposerModelLabel
   compactionSelection: ReturnType<typeof createCompactionModelSelection>
   compactionLabel: ComposerModelLabel
+  canCompact: boolean
+  onCompact: () => void
   keybind: string[]
   onClose: () => void
   onUnpaidClick: () => void
@@ -383,14 +387,27 @@ function ComposerRoleModelsControl(props: {
                 active={false}
                 label={props.compactionLabel}
                 variants={[]}
-                extraAction={
-                  !props.compactionSelection.isAuto()
-                    ? {
-                        label: language.t("composer.model.useAuto"),
-                        onClick: () => props.compactionSelection.resetToAuto(),
-                      }
-                    : undefined
-                }
+                extraActions={[
+                  ...(props.canCompact
+                    ? [
+                        {
+                          label: language.t("composer.model.compactNow"),
+                          onClick: () => {
+                            setOpen(false)
+                            props.onCompact()
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(!props.compactionSelection.isAuto()
+                    ? [
+                        {
+                          label: language.t("composer.model.useAuto"),
+                          onClick: () => props.compactionSelection.resetToAuto(),
+                        },
+                      ]
+                    : []),
+                ]}
                 onChange={() => openRoleDialog(props.compactionSelection, language.t("command.model.compaction"))}
               />
             </div>
@@ -409,7 +426,7 @@ function RoleModelRow(props: {
   variants: string[]
   currentVariant?: string
   onSelectVariant?: (variant: string | undefined) => void
-  extraAction?: { label: string; onClick: () => void }
+  extraActions?: ReadonlyArray<{ label: string; onClick: () => void }>
   onChange: () => void
 }) {
   const language = useLanguage()
@@ -435,19 +452,19 @@ function RoleModelRow(props: {
           </Show>
         </div>
         <div class="flex shrink-0 items-center gap-1">
-          <Show when={props.extraAction}>
+          <For each={props.extraActions ?? []}>
             {(action) => (
               <Button
                 type="button"
                 variant="ghost-faint"
                 size="small"
                 class="h-6 px-1.5 text-11-medium"
-                onClick={action().onClick}
+                onClick={action.onClick}
               >
-                {action().label}
+                {action.label}
               </Button>
             )}
-          </Show>
+          </For>
           <Button
             type="button"
             variant="ghost-muted"

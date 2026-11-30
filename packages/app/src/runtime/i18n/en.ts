@@ -158,6 +158,7 @@ export const dict = {
   "composer.model.thinking": "Thinking",
   "composer.model.compactionAuto": "Auto (active model)",
   "composer.model.useAuto": "Auto",
+  "composer.model.compactNow": "Compact",
   "dialog.compactionContext.title": "Compaction model context window",
   "dialog.compactionContext.description":
     "Specify the available context window (in tokens) for {{model}}. Defaults to 256k (262,144) if unspecified.",
