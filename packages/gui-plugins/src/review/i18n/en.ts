@@ -7,6 +7,8 @@ export default {
   "folder.more": "{{count}} · more not shown",
   "folder.failed": "Couldn't load changes",
   "command.open": "Open review",
+  "action.openFile": "Open file",
+  "action.openFileTooltip": "Open this file in the file browser",
   "mobile.title.one": "Change",
   "mobile.title.other": "Changes",
   "empty.git": "No uncommitted changes yet",

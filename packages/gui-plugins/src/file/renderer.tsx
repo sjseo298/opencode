@@ -673,6 +673,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             draggable={false}
             active={props.active}
             onFileClick={(node) => props.onFileClick(node.path)}
+            onFileDoubleClick={props.onFileDoubleClick ? (node) => props.onFileDoubleClick?.(node.path) : undefined}
           />
         </Suspense>
       </FileProvider>
@@ -688,10 +689,14 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
             active={props.active}
             highlighted={props.highlighted}
             onFileClick={(path) => props.onFileClick(path)}
+            onFileDoubleClick={props.onFileDoubleClick}
           />
         </Suspense>
       </FileProvider>
     )),
+    open: (session, path) => {
+      open(session, path)
+    },
   })
 
   /**

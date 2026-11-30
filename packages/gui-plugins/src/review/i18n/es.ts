@@ -20,6 +20,8 @@ export default {
   "folder.more": "{{count}} · hay más sin mostrar",
   "folder.failed": "No se pudieron cargar los cambios",
   "command.open": "Abrir revisión",
+  "action.openFile": "Abrir archivo",
+  "action.openFileTooltip": "Abrir este archivo en el explorador de archivos",
   "load.failed": "No se pudieron cargar los cambios",
   "load.timeout": "El servidor tardó demasiado en responder",
   offline: "No se puede acceder a este servidor",

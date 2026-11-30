@@ -1,5 +1,8 @@
 import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack, type JSX } from "solid-js"
+import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { Loader } from "@opencode/ui/loader"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { Dynamic } from "solid-js/web"
 import type { FileDiffInfo } from "@opencode/client/promise"
 import {
@@ -152,10 +155,50 @@ function ReviewPanel(props: ReviewPanelProps) {
     return live.status === "active" ? live.value : undefined
   }
 
+  const fileTree = () => {
+    const live = ctx.use(FileTree)()
+
+    return live.status === "active" ? live.value : undefined
+  }
+
+  const openInFileBrowser = (path: string) => {
+    if (isReviewFolder(path)) return
+
+    fileTree()?.open?.(props.session, path)
+  }
+
+  const canOpenActiveFile = createMemo(() => {
+    const file = activeDiff()
+
+    if (!file || isReviewFolder(file)) return false
+
+    if (sourceActiveItem()?.status === "deleted") return false
+
+    return Boolean(fileTree()?.open)
+  })
+
   const openInButton = () => (
-    <Show when={openIn()}>
-      {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
-    </Show>
+    <div class="flex items-center gap-1">
+      <Show when={canOpenActiveFile() ? activeDiff() : undefined}>
+        {(file) => (
+          <Tooltip value={ctx.t("action.openFileTooltip")} placement="bottom">
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="small"
+              data-action="review-open-file"
+              onClick={() => openInFileBrowser(file())}
+            >
+              <Icon name="file" size="small" />
+              <span>{ctx.t("action.openFile")}</span>
+            </Button>
+          </Tooltip>
+        )}
+      </Show>
+      <Show when={openIn()}>
+        {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
+      </Show>
+    </div>
   )
 
   const diffs = () => props.diffs
@@ -335,6 +378,7 @@ function ReviewPanel(props: ReviewPanelProps) {
           state={props.state}
           status={props.status}
           onSelectFile={props.onSelectFile}
+          onOpenFile={openInFileBrowser}
           diffs={diffs()}
           filteredFiles={filteredFiles()}
           searching={searching()}
@@ -392,6 +436,7 @@ function ReviewPanelSidebar(props: {
   state: ReviewPanelState
   status: ReviewDiffView["status"]
   onSelectFile: (path: string) => void
+  onOpenFile: (path: string) => void
   diffs: RenderDiff[]
   filteredFiles: string[]
   searching: boolean
@@ -481,6 +526,7 @@ function ReviewPanelSidebar(props: {
                     labels={props.folderLabels}
                     active={props.activeDiff}
                     onFileClick={props.onSelectFile}
+                    onFileDoubleClick={props.onOpenFile}
                   />
                 )}
               </Show>
@@ -504,6 +550,7 @@ function ReviewPanelSidebar(props: {
                       setExplicitHighlight(path)
                       props.onSelectFile(path)
                     }}
+                    onFileDoubleClick={props.onOpenFile}
                   />
                 )}
               </Show>

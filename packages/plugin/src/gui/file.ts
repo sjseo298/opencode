@@ -24,6 +24,12 @@ export interface FileTreeProps {
    * @param path - The picked file's path.
    */
   onFileClick(path: string): void
+  /**
+   * Runs when the user double-clicks a file.
+   *
+   * @param path - The double-clicked file's path.
+   */
+  onFileDoubleClick?(path: string): void
 }
 
 /** What `FileTree.List` renders: a flat list of workspace files. */
@@ -46,6 +52,12 @@ export interface FileListProps {
    * @param path - The picked file's path.
    */
   onFileClick(path: string): void
+  /**
+   * Runs when the user double-clicks a file.
+   *
+   * @param path - The double-clicked file's path.
+   */
+  onFileDoubleClick?(path: string): void
 }
 
 /** The file browser's virtualized tree and flat list, for other panels that list workspace files. */
@@ -64,6 +76,13 @@ export interface FileTree {
    * @returns The list.
    */
   List(props: FileListProps): JSX.Element
+  /**
+   * Opens a workspace file in the file browser tab, selecting it in the file tree and rendering its viewer.
+   *
+   * @param session - The session whose workspace the file belongs to.
+   * @param path - The workspace-relative file path to open.
+   */
+  open?(session: MountedSession, path: string): void
 }
 
 /** The file plugin provides this. */
