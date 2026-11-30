@@ -1,0 +1,93 @@
+import { createMemo } from "solid-js"
+import { isObjectivesExecutionPhase } from "@opencode/schema/objectives"
+import { useLocal } from "../context/local"
+import { useData } from "../context/data"
+import { useLocation } from "../context/location"
+import { useRoute } from "../context/route"
+import { useDialog } from "../ui/dialog"
+import { DialogSelect } from "../ui/dialog-select"
+import { DialogModel } from "./dialog-model"
+import { DialogCompactionModel } from "./dialog-config"
+
+type RoleChoice = "plan" | "execution" | "compaction"
+
+export function DialogModelRoles() {
+  const local = useLocal()
+  const data = useData()
+  const location = useLocation()
+  const route = useRoute()
+  const dialog = useDialog()
+
+  const inExecution = createMemo(() => {
+    if (route.data.type !== "session") return false
+    return isObjectivesExecutionPhase(data.session.get(route.data.sessionID)?.metadata)
+  })
+
+  const compactionLabel = createMemo(() => {
+    const entries = data.location.config.list(location.ref) ?? []
+    const configured = entries
+      .flatMap((entry) => {
+        if (entry.type !== "document" || !entry.info.compaction?.model) return []
+        const m = entry.info.compaction.model
+        return typeof m === "string" ? [m] : [`${m.providerID}/${m.model}${m.variant ? `#${m.variant}` : ""}`]
+      })
+      .at(-1)
+    if (!configured) return "Auto (active model)"
+    const [base, variant] = configured.split("#")
+    const slash = base.indexOf("/")
+    if (slash <= 0) return configured
+    const providerID = base.slice(0, slash)
+    const modelID = base.slice(slash + 1)
+    const model = (data.location.model.list(location.ref) ?? []).find(
+      (item) => item.providerID === providerID && item.id === modelID,
+    )
+    const providerName =
+      (data.location.provider.list(location.ref) ?? []).find((item) => item.id === providerID)?.name ?? providerID
+    const name = model?.name || modelID
+    return `${providerName} / ${name}${variant ? ` (${variant})` : ""}`
+  })
+
+  const options = createMemo(() => {
+    const plan = local.model.plan.parsed()
+    const planVariant = local.model.plan.variant.current()
+    const planDesc = `${plan.provider ? `${plan.provider} / ` : ""}${plan.model}${planVariant ? ` (${planVariant})` : ""}`
+
+    const exec = local.model.execution.parsed()
+    const execVariant = local.model.execution.variant.current()
+    const execDesc = `${exec.provider ? `${exec.provider} / ` : ""}${exec.model}${execVariant ? ` (${execVariant})` : ""}`
+
+    return [
+      {
+        value: "plan" as RoleChoice,
+        title: "Plan",
+        description: planDesc,
+        footer: !inExecution() ? "Active now" : "Planning phase",
+        onSelect: () => dialog.replace(() => <DialogModel mode="plan" />),
+      },
+      {
+        value: "execution" as RoleChoice,
+        title: "Execution",
+        description: execDesc,
+        footer: inExecution() ? "Active now" : "Execution phase",
+        onSelect: () => dialog.replace(() => <DialogModel mode="execution" />),
+      },
+      {
+        value: "compaction" as RoleChoice,
+        title: "Compaction",
+        description: compactionLabel(),
+        footer: "Global",
+        onSelect: () => dialog.replace(() => <DialogCompactionModel />),
+      },
+    ]
+  })
+
+  return (
+    <DialogSelect<RoleChoice>
+      title="Models by role"
+      options={options()}
+      current={inExecution() ? "execution" : "plan"}
+      renderFilter={false}
+      flat={true}
+    />
+  )
+}

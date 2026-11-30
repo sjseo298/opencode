@@ -1,7 +1,10 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
 import { useParams } from "@solidjs/router"
+import { Popover } from "@kobalte/core/popover"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
+import { isObjectivesExecutionPhase } from "@opencode/schema/objectives"
+import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
@@ -9,11 +12,12 @@ import { Keybind } from "@opencode/ui/keybind"
 import { Slash } from "@opencode/ui/slash"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { ComposerEditor } from "./editor/editor"
-import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
-import { createRoleModelSelection } from "@/providers/models/role-models"
+import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { createCompactionModelSelection, createRoleModelSelection } from "@/providers/models/role-models"
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useData } from "@/runtime/server/current"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -35,6 +39,7 @@ export function Composer(props: {
   const command = useCommand()
   const language = useLanguage()
   const params = useParams()
+  const data = useData()
 
   const planSelection = createRoleModelSelection({
     role: "plan",
@@ -46,6 +51,18 @@ export function Composer(props: {
     role: "execution",
     base: props.model.model.selection,
     sessionID: () => params.id,
+  })
+
+  const compactionSelection = createCompactionModelSelection({
+    base: props.model.model.selection,
+  })
+
+  const inExecutionPhase = createMemo(() => {
+    const sid = params.id
+
+    if (!sid) return false
+
+    return isObjectivesExecutionPhase(data.session.get(sid)?.metadata)
   })
 
   const modelName = () => {
@@ -62,7 +79,7 @@ export function Composer(props: {
     return language.t("dialog.model.select.title")
   }
 
-  const modelLabel = () => {
+  const execModelLabel = (): ComposerModelLabel => {
     const preview = props.model.model.preview
     const current = executionSelection.standard?.() ?? executionSelection.current()
 
@@ -77,15 +94,39 @@ export function Composer(props: {
     return { provider: preview ? preview.provider : props.model.model.providerName, model: modelName() }
   }
 
-  const planModelLabel = () => {
+  const planModelLabel = (): ComposerModelLabel => {
     const current = planSelection.standard?.() ?? planSelection.current()
 
     if (current) {
       return { provider: current.provider.name, model: current.name }
     }
 
-    return modelLabel()
+    return execModelLabel()
   }
+
+  const compactionModelLabel = (): ComposerModelLabel => {
+    if (compactionSelection.isAuto()) {
+      return { provider: "", model: language.t("composer.model.compactionAuto") }
+    }
+
+    const current = compactionSelection.current()
+
+    if (current) {
+      return { provider: current.provider.name, model: current.name }
+    }
+
+    const raw = compactionSelection.raw()
+
+    return { provider: "", model: raw || language.t("composer.model.compactionAuto") }
+  }
+
+  const activeRolePrefix = () =>
+    inExecutionPhase() ? language.t("composer.model.execPrefix") : language.t("composer.model.planPrefix")
+
+  const activeModelLabel = () => (inExecutionPhase() ? execModelLabel() : planModelLabel())
+
+  const activeVariant = () =>
+    inExecutionPhase() ? executionSelection.variant.current() : planSelection.variant.current()
 
   return (
     <div class="flex flex-col gap-3">
@@ -104,80 +145,69 @@ export function Composer(props: {
         suggestionBoundary={props.suggestionBoundary}
         footer={props.footer}
         modelControl={
-          <div class="flex min-w-0 items-center gap-1">
-            <ComposerModelControl
-              loading={props.model.model.loading}
-              preview={!!props.model.model.preview}
-              paid={props.model.model.paid}
-              prefix={language.t("composer.model.planPrefix")}
-              variant={planSelection.variant.current()}
-              title={language.t("command.model.plan")}
-              keybind={[]}
-              model={planSelection}
-              label={planModelLabel()}
-              onClose={props.model.restoreFocus}
-              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-            />
-            <ComposerModelControl
-              loading={props.model.model.loading}
-              preview={!!props.model.model.preview}
-              paid={props.model.model.paid}
-              prefix={language.t("composer.model.execPrefix")}
-              variant={executionSelection.variant.current()}
-              title={language.t("command.model.choose")}
-              keybind={command.keybindParts("model.choose")}
-              model={executionSelection}
-              label={modelLabel()}
-              onClose={props.model.restoreFocus}
-              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-            />
-          </div>
+          <ComposerRoleModelsControl
+            loading={props.model.model.loading}
+            preview={!!props.model.model.preview}
+            paid={props.model.model.paid}
+            inExecution={inExecutionPhase()}
+            activePrefix={activeRolePrefix()}
+            activeLabel={activeModelLabel()}
+            activeVariant={activeVariant()}
+            planSelection={planSelection}
+            planLabel={planModelLabel()}
+            executionSelection={executionSelection}
+            executionLabel={execModelLabel()}
+            compactionSelection={compactionSelection}
+            compactionLabel={compactionModelLabel()}
+            keybind={command.keybindParts("model.choose")}
+            onClose={props.model.restoreFocus}
+            onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
+          />
         }
       />
     </div>
   )
 }
 
-function ComposerModelControl(props: {
+function ComposerRoleModelsControl(props: {
   loading: boolean
   preview: boolean
   paid: boolean
-  prefix?: string
-  variant?: string
-  title: string
+  inExecution: boolean
+  activePrefix: string
+  activeLabel: ComposerModelLabel
+  activeVariant?: string
+  planSelection: ComposerModel["model"]["selection"]
+  planLabel: ComposerModelLabel
+  executionSelection: ComposerModel["model"]["selection"]
+  executionLabel: ComposerModelLabel
+  compactionSelection: ReturnType<typeof createCompactionModelSelection>
+  compactionLabel: ComposerModelLabel
   keybind: string[]
-  model: ComposerModel["model"]["selection"]
-  label: ComposerModelLabel
   onClose: () => void
   onUnpaidClick: () => void
 }) {
-  // A preview paints the chip in its resting state, and the loaded names replace it in place.
   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
   const mobile = createMediaQuery("(max-width: 767px)")
   const dialog = useDialog()
+  const language = useLanguage()
+  const [open, setOpen] = createSignal(false)
 
-  const open = (detail: number) => {
-    if (!props.paid) return props.onUnpaidClick()
-    // A pointer open keeps focus in the composer, so the dialog returns it to the caret. A keyboard open
-    // (a click with no pointer presses) returns focus to this trigger instead of moving it to the editor.
-    void dialog.show(
-      () => <DialogSelectModel model={props.model} title={props.title} />,
-      detail === 0 ? undefined : props.onClose,
-    )
-  }
-
-  // A previewed chip is visible before the catalog loads, so a click on it opens the dialog once loading finishes,
-  // unless the user moved on first.
   const [chip, setChip] = createSignal(createModelChipState())
   const pending = createMemo(() => selectModelChipPending(chip()))
   let timer: ReturnType<typeof setTimeout> | undefined
   let trigger: HTMLButtonElement | undefined
 
+  const openMenu = () => {
+    if (!props.paid) return props.onUnpaidClick()
+    setOpen((prev) => !prev)
+  }
+
   const dispatch = (event: ModelChipEvent) => {
     const next = transitionModelChip(chip(), event)
     setChip(next.state)
     next.effects.forEach((effect) => {
-      if (effect.type === "open") return open(effect.detail)
+      if (effect.type === "open") return openMenu()
       clearTimeout(timer)
 
       if (effect.type === "timer.start")
@@ -190,10 +220,12 @@ function ComposerModelControl(props: {
   })
 
   createEffect(() => {
-    if (mobile() || dialog.active) untrack(() => dispatch({ type: "cancelled" }))
+    if (dialog.active) {
+      setOpen(false)
+      untrack(() => dispatch({ type: "cancelled" }))
+    }
   })
 
-  // Any other press, key or window switch means the user moved on, so the late catalog must not pop the dialog.
   createEffect(() => {
     if (!pending()) return
     const cancel = () => dispatch({ type: "cancelled" })
@@ -211,93 +243,236 @@ function ComposerModelControl(props: {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  const content = () => (
-    <>
-      <span class="flex min-w-0 whitespace-nowrap leading-4">
-        <Show when={props.prefix}>
-          {(prefix) => <span class="mr-1 shrink-0 text-v2-text-text-faint">{prefix()}</span>}
-        </Show>
-        <Show when={props.label.provider}>
-          {(name) => (
-            <>
-              <bdi class="min-w-0 shrink-[2] truncate text-v2-text-text-faint">{name()}</bdi>
-              <Slash />
-              <span class="sr-only">{" / "}</span>
-            </>
-          )}
-        </Show>
-        <bdi class="min-w-0 truncate">{props.label.model}</bdi>
-        <Show when={props.variant}>
-          {(variant) => <span class="ml-1 shrink-0 text-v2-text-text-faint">{`(${variant()})`}</span>}
-        </Show>
-      </span>
-      <span class="-ml-0.5 -mr-1 flex shrink-0">
-        <Icon name="chevron-down" />
-      </span>
-    </>
-  )
+  const openRoleDialog = (model: ComposerModel["model"]["selection"], title: string) => {
+    setOpen(false)
+    void dialog.show(() => <DialogSelectModel model={model} title={title} />, props.onClose)
+  }
 
   return (
     <Show when={!props.loading || props.preview}>
-      <Tooltip
-        inactive={mobile()}
-        placement="top"
-        value={
-          <>
-            {props.title}
-            <Keybind keys={props.keybind} variant="neutral" />
-          </>
-        }
-      >
-        {/* While loading, the drawer would open on a catalog that isn't there yet, so the inert chip stands in. */}
-        <Show
-          when={mobile() && !props.loading}
-          fallback={
-            <Button
-              ref={trigger}
-              data-action="composer-model"
-              data-control-type="dialog"
-              variant="ghost-muted"
-              size="normal"
-              class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
-              classList={{ "animate-in fade-in": shouldAnimate() }}
-              style={{ height: "28px" }}
-              aria-busy={pending() || undefined}
-              onMouseDown={(event: MouseEvent) => event.preventDefault()}
-              onClick={(event: MouseEvent) =>
-                dispatch({
-                  type: "clicked",
-                  detail: event.detail,
-                  loading: props.loading,
-                  mobile: mobile(),
-                  dialogOpen: !!dialog.active,
-                })
-              }
-            >
-              {content()}
-            </Button>
+      <Popover open={open()} onOpenChange={setOpen} placement="top-start" gutter={8}>
+        <Tooltip
+          inactive={mobile() || open()}
+          placement="top"
+          value={
+            <>
+              {language.t("composer.model.rolesTooltip")}
+              <Keybind keys={props.keybind} variant="neutral" />
+            </>
           }
         >
-          <ModelSelectorDrawer
-            model={props.model}
-            trigger={(triggerProps) => (
+          <Popover.Trigger
+            as={Button}
+            ref={trigger}
+            data-action="composer-model"
+            data-control-type="popover"
+            variant="ghost-muted"
+            size="normal"
+            class="min-w-0 max-w-[70cqw] justify-start ![font-weight:440]"
+            classList={{ "animate-in fade-in": shouldAnimate() }}
+            style={{ height: "28px" }}
+            aria-busy={pending() || undefined}
+            onMouseDown={(event: MouseEvent) => event.preventDefault()}
+            onClick={(event: MouseEvent) => {
+              if (!props.loading) {
+                if (!props.paid) {
+                  event.preventDefault()
+                  props.onUnpaidClick()
+                }
+
+                return
+              }
+
+              event.preventDefault()
+              dispatch({
+                type: "clicked",
+                detail: event.detail,
+                loading: props.loading,
+                mobile: mobile(),
+                dialogOpen: !!dialog.active,
+              })
+            }}
+          >
+            <span class="flex min-w-0 items-center whitespace-nowrap leading-4">
+              <span class="mr-1.5 shrink-0 rounded bg-v2-background-bg-layer-02 px-1 py-0.5 text-[11px] font-medium leading-none text-v2-text-text-faint">
+                {props.activePrefix}
+              </span>
+              <Show when={props.activeLabel.provider}>
+                {(name) => (
+                  <>
+                    <bdi class="min-w-0 shrink-[2] truncate text-v2-text-text-faint">{name()}</bdi>
+                    <Slash />
+                    <span class="sr-only">{" / "}</span>
+                  </>
+                )}
+              </Show>
+              <bdi class="min-w-0 truncate">{props.activeLabel.model}</bdi>
+              <Show when={props.activeVariant}>
+                {(variant) => <span class="ml-1 shrink-0 text-v2-text-text-faint">{`(${variant()})`}</span>}
+              </Show>
+            </span>
+            <span class="-ml-0.5 -mr-1 flex shrink-0">
+              <Icon name="chevron-down" />
+            </span>
+          </Popover.Trigger>
+        </Tooltip>
+        <Popover.Portal>
+          <Popover.Content
+            data-slot="composer-role-models-panel"
+            class="z-50 w-[356px] max-w-[calc(100vw-24px)] overflow-hidden rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 shadow-[var(--v2-elevation-floating)] focus:outline-none"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              props.onClose()
+            }}
+          >
+            <div class="border-b border-v2-border-border-muted px-3 py-2 text-12-medium text-v2-text-text-faint">
+              {language.t("composer.model.rolesTitle")}
+            </div>
+            <div class="flex flex-col divide-y divide-v2-border-border-muted">
+              <RoleModelRow
+                roleLabel={language.t("composer.model.planPrefix")}
+                badge={!props.inExecution ? language.t("composer.model.roleActive") : undefined}
+                active={!props.inExecution}
+                label={props.planLabel}
+                variants={props.planSelection.variant.list()}
+                currentVariant={props.planSelection.variant.current()}
+                onSelectVariant={(variant) => props.planSelection.variant.set(variant)}
+                onChange={() => openRoleDialog(props.planSelection, language.t("command.model.plan"))}
+              />
+              <RoleModelRow
+                roleLabel={language.t("composer.model.execPrefix")}
+                badge={props.inExecution ? language.t("composer.model.roleActive") : undefined}
+                active={props.inExecution}
+                label={props.executionLabel}
+                variants={props.executionSelection.variant.list()}
+                currentVariant={props.executionSelection.variant.current()}
+                onSelectVariant={(variant) => props.executionSelection.variant.set(variant)}
+                onChange={() => openRoleDialog(props.executionSelection, language.t("command.model.choose"))}
+              />
+              <RoleModelRow
+                roleLabel={language.t("composer.model.compactionPrefix")}
+                badge={language.t("composer.model.roleGlobal")}
+                active={false}
+                label={props.compactionLabel}
+                variants={[]}
+                extraAction={
+                  !props.compactionSelection.isAuto()
+                    ? {
+                        label: language.t("composer.model.useAuto"),
+                        onClick: () => props.compactionSelection.resetToAuto(),
+                      }
+                    : undefined
+                }
+                onChange={() => openRoleDialog(props.compactionSelection, language.t("command.model.compaction"))}
+              />
+            </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover>
+    </Show>
+  )
+}
+
+function RoleModelRow(props: {
+  roleLabel: string
+  badge?: string
+  active: boolean
+  label: ComposerModelLabel
+  variants: string[]
+  currentVariant?: string
+  onSelectVariant?: (variant: string | undefined) => void
+  extraAction?: { label: string; onClick: () => void }
+  onChange: () => void
+}) {
+  const language = useLanguage()
+
+  return (
+    <div class="flex flex-col gap-1.5 px-3 py-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            classList={{
+              "bg-v2-text-text-strong": props.active,
+              "bg-v2-border-border-strong": !props.active,
+            }}
+          />
+          <span class="text-12-medium text-v2-text-text-strong">{props.roleLabel}</span>
+          <Show when={props.badge}>
+            {(badge) => (
+              <Badge class="shrink-0 text-[10px]" variant={props.active ? "accent" : "subtle"}>
+                {badge()}
+              </Badge>
+            )}
+          </Show>
+        </div>
+        <div class="flex shrink-0 items-center gap-1">
+          <Show when={props.extraAction}>
+            {(action) => (
               <Button
-                {...triggerProps}
-                variant="ghost-muted"
-                size="normal"
-                style={{ height: "28px" }}
-                class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
-                classList={{ "animate-in fade-in": shouldAnimate() }}
-                data-action="composer-model"
-                data-control-type="drawer"
+                type="button"
+                variant="ghost-faint"
+                size="small"
+                class="h-6 px-1.5 text-11-medium"
+                onClick={action().onClick}
               >
-                {content()}
+                {action().label}
               </Button>
             )}
-            onClose={props.onClose}
-          />
+          </Show>
+          <Button
+            type="button"
+            variant="ghost-muted"
+            size="small"
+            class="h-6 px-2 text-11-medium"
+            onClick={props.onChange}
+          >
+            {language.t("composer.model.change")}
+          </Button>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="flex min-w-0 items-center text-left text-13-regular text-v2-text-text-base hover:text-v2-text-text-strong focus:outline-none"
+        onClick={props.onChange}
+      >
+        <Show when={props.label.provider}>
+          {(provider) => (
+            <>
+              <span class="shrink-0 text-v2-text-text-faint">{provider()}</span>
+              <span class="mx-1 shrink-0 text-v2-text-text-faint">/</span>
+            </>
+          )}
         </Show>
-      </Tooltip>
-    </Show>
+        <span class="min-w-0 break-all">{props.label.model}</span>
+      </button>
+
+      <Show when={props.variants.length > 0 && props.onSelectVariant}>
+        <div class="flex flex-wrap items-center gap-1 pt-0.5">
+          <span class="mr-0.5 text-[11px] text-v2-text-text-faint">{`${language.t("composer.model.thinking")}:`}</span>
+          <For each={["default", ...props.variants.filter((v) => v !== "default")]}>
+            {(variant) => {
+              const selected = () => (props.currentVariant ?? "default") === variant
+
+              return (
+                <button
+                  type="button"
+                  class="rounded px-1.5 py-0.5 text-[11px] leading-tight transition-colors"
+                  classList={{
+                    "bg-v2-background-bg-layer-03 font-medium text-v2-text-text-strong": selected(),
+                    "text-v2-text-text-faint hover:bg-v2-background-bg-layer-02 hover:text-v2-text-text-base":
+                      !selected(),
+                  }}
+                  onClick={() => props.onSelectVariant?.(variant === "default" ? undefined : variant)}
+                >
+                  {variant}
+                </button>
+              )
+            }}
+          </For>
+        </div>
+      </Show>
+    </div>
   )
 }

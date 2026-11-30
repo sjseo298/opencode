@@ -1,7 +1,7 @@
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
-import { createRoleModelSelection } from "@/providers/models/role-models"
+import { createCompactionModelSelection, createRoleModelSelection } from "@/providers/models/role-models"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
@@ -111,12 +111,18 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     sessionID: () => params.id,
   })
 
+  const compactionModel = createCompactionModelSelection({ base: model })
+
   const chooseModel = () => {
     void dialog.show(() => <DialogSelectModel model={executionModel} title={language.t("command.model.choose")} />)
   }
 
   const choosePlanModel = () => {
     void dialog.show(() => <DialogSelectModel model={planModel} title={language.t("command.model.plan")} />)
+  }
+
+  const chooseCompactionModel = () => {
+    void dialog.show(() => <DialogSelectModel model={compactionModel} title={language.t("command.model.compaction")} />)
   }
 
   const chooseVariant = async () => {
@@ -167,6 +173,13 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       description: language.t("command.model.plan.description"),
       slash: "modelPlan",
       onSelect: choosePlanModel,
+    }),
+    modelCommand({
+      id: "model.compaction",
+      title: language.t("command.model.compaction"),
+      description: language.t("command.model.compaction.description"),
+      slash: "modelCompaction",
+      onSelect: chooseCompactionModel,
     }),
     modelCommand({
       id: "model.variant.cycle",

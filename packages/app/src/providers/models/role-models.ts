@@ -1,9 +1,10 @@
-import { createSignal } from "solid-js"
+import { createEffect, createMemo, createSignal } from "solid-js"
 import { Option, Schema } from "effect"
 import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
+import { useWorkspaceLocation } from "@/workspaces/location"
 
 const PLAN_STORAGE_KEY = "opencode.roleModels.plan"
 
@@ -339,6 +340,165 @@ export function createRoleModelSelection(input: {
       }
 
       input.base.set(next, options)
+    },
+  }
+}
+
+const CompactionModelObjectSchema = Schema.Struct({
+  providerID: Schema.String,
+  model: Schema.String,
+  variant: Schema.optional(Schema.String),
+})
+
+type CompactionModelConfig = string | typeof CompactionModelObjectSchema.Type
+
+type ParsedCompactionModel = {
+  providerID: string
+  modelID: string
+  variant?: string
+}
+
+type CompactionOverride = { kind: "auto" } | { kind: "model"; ref: ParsedCompactionModel }
+
+const decodeCompactionString = Schema.decodeUnknownOption(Schema.String)
+
+const decodeCompactionObject = Schema.decodeUnknownOption(CompactionModelObjectSchema)
+
+function parseCompactionString(str: string): ParsedCompactionModel | undefined {
+  const trimmed = str.trim()
+
+  if (!trimmed) return undefined
+
+  const [base, variant] = trimmed.split("#")
+  const slash = base.indexOf("/")
+
+  if (slash <= 0 || slash === base.length - 1) return undefined
+
+  const result: ParsedCompactionModel = {
+    providerID: base.slice(0, slash),
+    modelID: base.slice(slash + 1),
+  }
+
+  if (variant) result.variant = variant
+
+  return result
+}
+
+function parseCompactionModelRef(raw: CompactionModelConfig): ParsedCompactionModel | undefined {
+  const str = Option.getOrUndefined(decodeCompactionString(raw))
+
+  if (str !== undefined) return parseCompactionString(str)
+
+  const obj = Option.getOrUndefined(decodeCompactionObject(raw))
+
+  if (!obj) return undefined
+
+  const result: ParsedCompactionModel = {
+    providerID: obj.providerID,
+    modelID: obj.model,
+  }
+
+  if (obj.variant) result.variant = obj.variant
+
+  return result
+}
+
+// Optimistic global override shared across composers until the server config syncs back.
+const [compactionOverride, setCompactionOverride] = createSignal<CompactionOverride | undefined>(undefined)
+
+export function createCompactionModelSelection(input: { base: ModelSelection }): ModelSelection & {
+  readonly isAuto: () => boolean
+  readonly raw: () => string
+  readonly resetToAuto: () => void
+} {
+  const data = useData()
+  const sdk = useServerSDK()
+  const workspace = useWorkspaceLocation()
+
+  createEffect(() => {
+    const directory = workspace().directory
+
+    if (!directory) return
+
+    if (data.location.config.list({ directory }) === undefined) {
+      void data.location.config.sync({ directory }).catch(() => undefined)
+    }
+  })
+
+  const serverRef = createMemo(() => {
+    const directory = workspace().directory
+    const entries = directory ? data.location.config.list({ directory }) : undefined
+
+    if (!entries) return undefined
+
+    return entries
+      .flatMap((entry) => {
+        if (entry.type !== "document" || !entry.info.compaction?.model) return []
+
+        const parsed = parseCompactionModelRef(entry.info.compaction.model)
+
+        return parsed ? [parsed] : []
+      })
+      .at(-1)
+  })
+
+  const activeRef = createMemo(() => {
+    const override = compactionOverride()
+
+    if (override?.kind === "auto") return undefined
+
+    if (override?.kind === "model") return override.ref
+
+    return serverRef()
+  })
+
+  const resolveCurrent = () => {
+    const ref = activeRef()
+
+    if (!ref) return undefined
+
+    return input.base.list().find((item) => item.provider.id === ref.providerID && item.id === ref.modelID)
+  }
+
+  const persistGlobal = (next: ParsedCompactionModel | undefined) => {
+    setCompactionOverride(next ? { kind: "model", ref: next } : { kind: "auto" })
+    const value = next ? `${next.providerID}/${next.modelID}` : null
+    const directory = workspace().directory
+    void sdk.api.experimental.config
+      .update({ compaction: { model: value } })
+      .then(() => {
+        if (directory) return data.location.config.sync({ directory }).catch(() => undefined)
+      })
+      .then(() => setCompactionOverride(undefined))
+      .catch(() => setCompactionOverride(undefined))
+  }
+
+  return {
+    ...input.base,
+    current: resolveCurrent,
+    standard: resolveCurrent,
+    key: () => {
+      const ref = activeRef()
+
+      return ref ? { providerID: ref.providerID, modelID: ref.modelID } : undefined
+    },
+    isAuto: () => activeRef() === undefined,
+    raw: () => {
+      const ref = activeRef()
+
+      if (!ref) return ""
+
+      return `${ref.providerID}/${ref.modelID}${ref.variant ? `#${ref.variant}` : ""}`
+    },
+    resetToAuto: () => persistGlobal(undefined),
+    set: (next) => {
+      if (!next) {
+        persistGlobal(undefined)
+
+        return
+      }
+
+      persistGlobal({ providerID: next.providerID, modelID: next.modelID })
     },
   }
 }

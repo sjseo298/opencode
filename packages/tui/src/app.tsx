@@ -64,11 +64,12 @@ import { LocationProvider, useLocation } from "./context/location"
 import { LocalProvider, useLocal } from "./context/local"
 import { PermissionProvider } from "./context/permission"
 import { DialogModel } from "./component/dialog-model"
+import { DialogModelRoles } from "./component/dialog-model-roles"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
 import { DialogStatus } from "./component/dialog-status"
-import { DialogConfig } from "./component/dialog-config"
+import { DialogCompactionModel, DialogConfig } from "./component/dialog-config"
 import { DialogDebug } from "./component/dialog-debug"
 import { DialogPair } from "./component/dialog-pair"
 import { DialogHighlights } from "./component/dialog-highlights"
@@ -922,6 +923,15 @@ function App() {
       })),
       {
         name: "model.list",
+        title: "Models by role",
+        suggested: true,
+        category: "Agent",
+        run: () => {
+          dialog.replace(() => <DialogModelRoles />)
+        },
+      },
+      {
+        name: "model.execution",
         title: "Switch execution model",
         suggested: true,
         category: "Agent",
@@ -938,6 +948,15 @@ function App() {
         slash: { name: "modelPlan" },
         run: () => {
           dialog.replace(() => <DialogModel mode="plan" />)
+        },
+      },
+      {
+        name: "model.compaction",
+        title: "Switch compaction model",
+        category: "Agent",
+        slash: { name: "modelCompaction" },
+        run: () => {
+          dialog.replace(() => <DialogCompactionModel />)
         },
       },
       {

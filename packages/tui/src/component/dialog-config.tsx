@@ -1023,7 +1023,7 @@ export function DialogConfig(props: { current?: string }) {
   )
 }
 
-function DialogCompactionModel(props: { onClose?: () => void }) {
+export function DialogCompactionModel(props: { onClose?: () => void }) {
   const config = useConfig()
   const data = useData()
   const location = useLocation()

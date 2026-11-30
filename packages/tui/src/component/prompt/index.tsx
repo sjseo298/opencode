@@ -1687,8 +1687,7 @@ export function Prompt(props: PromptProps) {
   const promptDisplay = createMemo<{
     agentLabel: string | undefined
     agentColor: RGBA | undefined
-    planModelLabel: string
-    planVariant: string | undefined
+    roleLabel: "Plan" | "Exec"
     modelLabel: string
     providerLabel: string
     variant: string | undefined
@@ -1696,7 +1695,8 @@ export function Prompt(props: PromptProps) {
   }>(
     (previous) => {
       const location = currentLocation.ref ?? data.location.default()
-      const sessionLocation = props.sessionID ? data.session.get(props.sessionID)?.location : location
+      const currentSession = props.sessionID ? data.session.get(props.sessionID) : undefined
+      const sessionLocation = currentSession?.location ?? location
       if (!sessionLocation || locationKey(sessionLocation) !== locationKey(location)) return previous
 
       const loading = data.location.agent.list(location) === undefined || !local.model.catalogReady
@@ -1705,26 +1705,27 @@ export function Prompt(props: PromptProps) {
       if (loading && !failed) return previous
 
       const agent = local.agent.current()
-      const execModel = local.model.execution.parsed()
-      const planModel = local.model.plan.parsed()
+      const inExecution = isObjectivesExecutionPhase(currentSession?.metadata)
+      const activeModel = inExecution ? local.model.execution.parsed() : local.model.plan.parsed()
+      const activeVariant = inExecution
+        ? (local.model.execution.variant.current() ?? local.model.variant.current())
+        : (local.model.plan.variant.current() ?? local.model.variant.current())
       return {
         agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
-        planModelLabel: planModel.model,
-        planVariant: local.model.plan.variant.current(),
-        modelLabel: execModel.model,
-        providerLabel: execModel.provider,
-        variant: local.model.execution.variant.current() ?? local.model.variant.current(),
+        roleLabel: inExecution ? "Exec" : "Plan",
+        modelLabel: activeModel.model,
+        providerLabel: activeModel.provider,
+        variant: activeVariant,
         speed: local.model.speed.current(),
       }
     },
     {
       agentLabel: undefined,
       agentColor: undefined,
-      planModelLabel: local.model.plan.parsed().model,
-      planVariant: undefined,
-      modelLabel: local.model.execution.parsed().model,
-      providerLabel: local.model.execution.parsed().provider,
+      roleLabel: "Plan",
+      modelLabel: local.model.plan.parsed().model,
+      providerLabel: local.model.plan.parsed().provider,
       variant: undefined,
       speed: undefined,
     },
@@ -2022,8 +2023,7 @@ export function Prompt(props: PromptProps) {
                 mode={store.mode}
                 agent={agentLabel()}
                 auto={local.permission.mode === "autoaccept"}
-                planModel={promptDisplay().planModelLabel}
-                planVariant={promptDisplay().planVariant}
+                role={promptDisplay().roleLabel}
                 model={promptDisplay().modelLabel}
                 provider={promptDisplay().providerLabel}
                 variant={promptDisplay().variant}
