@@ -1964,6 +1964,14 @@ export const dict = {
   "settings.objectives.row.localModelReadyTimeout.title": "Local model ready timeout (local_model_ready_timeout_ms)",
   "settings.objectives.row.localModelReadyTimeout.description":
     "Maximum wait for a local model endpoint (/health or /props) to report ready after switching models (default: 90 s).",
+  "settings.objectives.row.compactionHandoffTimeout.title":
+    "Compaction & handoff timeout (compaction_handoff_timeout_ms)",
+  "settings.objectives.row.compactionHandoffTimeout.description":
+    "Maximum wait for compaction and model handoff during plan approval or replanning (default: 30 min).",
+  "settings.objectives.row.requireAlibabaAuthForQuota.title":
+    "Require Alibaba OAuth for quota tracking (require_alibaba_auth_for_quota)",
+  "settings.objectives.row.requireAlibabaAuthForQuota.description":
+    "When enabled, mechanically interrupts sending prompts to Alibaba Token Plan models if OAuth is not connected, opening the OAuth login dialog so session quota % is tracked (default: on).",
   "settings.alibaba.section.title": "Alibaba Token Plan",
   "settings.alibaba.row.pollInterval.title": "Usage poll interval (usage_poll_minutes)",
   "settings.alibaba.row.pollInterval.description":

@@ -3095,6 +3095,8 @@ export type ExperimentalConfigUpdateInput = {
         readonly subagent_model?: string | null | undefined
         readonly local_model_switch_delay_ms?: number | null | undefined
         readonly local_model_ready_timeout_ms?: number | null | undefined
+        readonly compaction_handoff_timeout_ms?: number | null | undefined
+        readonly require_alibaba_auth_for_quota?: boolean | null | undefined
       }
     | undefined
   readonly alibaba?:

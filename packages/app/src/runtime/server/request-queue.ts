@@ -25,8 +25,8 @@ const requestHeadersTimeoutMs = 60_000
 const setupRequestHeadersTimeoutMs = 10 * 60_000
 
 // Objectives handoff RPCs (approveAndHandoff / confirmReplan) run local-model compaction and
-// cold model loading before responding, which can legitimately take many minutes on large contexts.
-const handoffRequestHeadersTimeoutMs = 30 * 60_000
+// cold model loading before responding; allow up to 60m so user-configured timeouts are respected.
+const handoffRequestHeadersTimeoutMs = 60 * 60_000
 
 export function createRequestQueue(input: {
   fetch: typeof globalThis.fetch

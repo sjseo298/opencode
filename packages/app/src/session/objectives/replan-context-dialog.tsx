@@ -12,6 +12,12 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
 import { showToast } from "@/shell/notifications/toast"
 import { useWorkspaceLocation } from "@/workspaces/location"
+import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+  readObjectivesCompactionHandoffTimeoutMs,
+} from "@/providers/alibaba/auth-gate"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 
 type ReplanChoice = ReplanContextMode | "cancel"
 
@@ -152,8 +158,27 @@ export function DialogReplanContext(props: {
       return
     }
 
+    const configDocs = data.location.config.list({ directory })
+    const planProviderID = readSessionRoleModels(data.session.get(props.sessionID)?.metadata).planModel?.providerID
+
+    const authed = await ensureAlibabaAuthForModel({
+      sdk: serverSDK,
+      dialog,
+      providerID: planProviderID,
+      requireAuth: readObjectivesAlibabaAuthRequired(configDocs),
+      directory,
+      sessionID: props.sessionID,
+    })
+
+    if (!authed) {
+      setBusyAction(undefined)
+
+      return
+    }
+
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), REPLAN_TIMEOUT_MS)
+    const timeoutMs = readObjectivesCompactionHandoffTimeoutMs(configDocs) || REPLAN_TIMEOUT_MS
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     activeRun = { controller, timer }
 
     showToast({

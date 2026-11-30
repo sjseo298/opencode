@@ -642,6 +642,35 @@ export const settings: Setting[] = [
     keywords: ["objectives", "local", "model", "ready", "timeout", "health", "local_model_ready_timeout_ms"],
   },
   {
+    title: "Compaction & handoff timeout",
+    category: "Objectives Protocol",
+    path: ["objectives", "compaction_handoff_timeout_ms"],
+    description:
+      "Max wait (ms) for compaction and model handoff during plan approval or replanning (default: 1800000 ms = 30 min)",
+    default: 1_800_000,
+    step: 300_000,
+    min: 60_000,
+    max: 3_600_000,
+    format: (value) => `${Math.round(Number(value) / 60_000)} min (def: 30 min)`,
+    keywords: ["objectives", "compaction", "handoff", "timeout", "plan", "replan", "compaction_handoff_timeout_ms"],
+  },
+  {
+    title: "Require Alibaba OAuth for quota",
+    category: "Objectives Protocol",
+    path: ["objectives", "require_alibaba_auth_for_quota"],
+    description:
+      "Interrupt sending messages to Alibaba models and open OAuth login if not connected, so session quota % is tracked (default: true)",
+    default: true,
+    keywords: [
+      "objectives",
+      "alibaba",
+      "oauth",
+      "auth",
+      "quota",
+      "require_alibaba_auth_for_quota",
+    ],
+  },
+  {
     title: "Token-plan poll interval",
     category: "Alibaba Token Plan",
     path: ["alibaba", "usage_poll_minutes"],

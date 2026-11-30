@@ -37,6 +37,11 @@ import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
 import { buildSlashCommandEntries, parseClientSlashCommand } from "./client-slash-command"
+import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+} from "@/providers/alibaba/auth-gate"
+import { getPlanModelDefault } from "@/providers/models/role-models"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -577,6 +582,45 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
             if (adapter.working() && submitView().canSubmit && prompt.context.items().length === 0) queue?.steerFirst()
 
             return
+          }
+
+          if (mode() === "normal") {
+            const rawText = prompt
+              .current()
+              .map((part) => ("content" in part ? part.content : ""))
+              .join("")
+              .trim()
+
+            const isSlash = rawText.startsWith("/")
+
+            if (!isSlash) {
+              const activeProviderID = adapter.controls().model.selection.current()?.provider.id
+
+              const targetProviderID =
+                adapter.kind === "new-session"
+                  ? (getPlanModelDefault()?.providerID ?? activeProviderID)
+                  : activeProviderID
+
+              const sessionID = adapter.kind === "active-session" ? adapter.session().id : undefined
+
+              const requireAuth = readObjectivesAlibabaAuthRequired(
+                data.location.config.list({ directory: sdk().directory }),
+              )
+
+              void ensureAlibabaAuthForModel({
+                sdk: serverSDK,
+                dialog,
+                providerID: targetProviderID,
+                requireAuth,
+                directory: sdk().directory,
+                sessionID,
+              }).then((authed) => {
+                if (!authed) return
+                void submission.submit(new Event("submit"), submitOptions)
+              })
+
+              return
+            }
           }
 
           void submission.submit(new Event("submit"), submitOptions)

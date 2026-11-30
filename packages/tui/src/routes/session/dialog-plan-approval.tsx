@@ -18,6 +18,10 @@ import {
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
+import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+} from "../../component/dialog-alibaba-auth-gate"
 
 export type PlanApprovalAction = "fresh_session" | "same_session" | "refine_plan" | "revoke_approval" | "close"
 
@@ -267,6 +271,20 @@ export function DialogPlanApproval(props: {
     }
 
     if (choice === "same_session" || choice === "fresh_session") {
+      const loc = data.session.get(props.sessionID)?.location ?? location.ref
+      const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
+      const authed = await ensureAlibabaAuthForModel({
+        client,
+        dialog,
+        location,
+        providerID: targetProviderID,
+        requireAuth: readObjectivesAlibabaAuthRequired(data.location.config.list(loc)),
+        sessionID: props.sessionID,
+      })
+      if (!authed) {
+        setPending(false)
+        return
+      }
       setPending(true)
       const selected = selectedModelRef()
       const switchingModel = Boolean(selected && modelChanged())

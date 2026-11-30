@@ -598,6 +598,45 @@ export const ObjectivesProtocolSection: Component<{
         </SettingsRow>
 
         <SettingsRow
+          title={language.t("settings.objectives.row.compactionHandoffTimeout.title")}
+          description={language.t("settings.objectives.row.compactionHandoffTimeout.description")}
+        >
+          <Select
+            data-action="settings-objectives-compaction-handoff-timeout"
+            options={[300000, 600000, 900000, 1800000, 2700000, 3600000].map((v) => ({
+              value: v,
+              label: `${Math.round(v / 60000)} min${v === DEFAULT_OBJECTIVES_UI_CONFIG.compaction_handoff_timeout_ms ? " (default)" : ""}`,
+            }))}
+            current={{
+              value: props.controller.current().compaction_handoff_timeout_ms,
+              label: `${Math.round(props.controller.current().compaction_handoff_timeout_ms / 60000)} min${
+                props.controller.current().compaction_handoff_timeout_ms ===
+                DEFAULT_OBJECTIVES_UI_CONFIG.compaction_handoff_timeout_ms
+                  ? " (default)"
+                  : ""
+              }`,
+            }}
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("compaction_handoff_timeout_ms", o.value)}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title={language.t("settings.objectives.row.requireAlibabaAuthForQuota.title")}
+          description={language.t("settings.objectives.row.requireAlibabaAuthForQuota.description")}
+        >
+          <div data-action="settings-objectives-require-alibaba-auth">
+            <Switch
+              checked={props.controller.current().require_alibaba_auth_for_quota}
+              onChange={(checked) => props.controller.update("require_alibaba_auth_for_quota", checked)}
+            />
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
           title={language.t("settings.objectives.row.embeddingsEnabled.title")}
           description={language.t("settings.objectives.row.embeddingsEnabled.description")}
         >

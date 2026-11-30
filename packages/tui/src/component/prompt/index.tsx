@@ -40,6 +40,10 @@ import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
+import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+} from "../dialog-alibaba-auth-gate"
 import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "../../util/locale"
@@ -1260,6 +1264,24 @@ export function Prompt(props: PromptProps) {
         variant: "warning",
       })
       return false
+    }
+
+    if (usesModel && !isCommand) {
+      const targetProviderID = !props.sessionID
+        ? (local.model.plan.current()?.providerID ?? selection.providerID)
+        : (data.session.get(props.sessionID)?.model?.providerID ?? selection.providerID)
+      const requireAlibabaAuth = readObjectivesAlibabaAuthRequired(
+        data.location.config.list(currentLocation.ref),
+      )
+      const authed = await ensureAlibabaAuthForModel({
+        client,
+        dialog,
+        location: currentLocation,
+        providerID: targetProviderID,
+        requireAuth: requireAlibabaAuth,
+        sessionID: props.sessionID,
+      })
+      if (!authed) return false
     }
 
     // Snapshot the composer and clear it synchronously, before the first await.

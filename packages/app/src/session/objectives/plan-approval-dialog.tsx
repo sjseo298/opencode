@@ -14,6 +14,11 @@ import { sessionHref } from "@/shell/routes/session"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+  readObjectivesCompactionHandoffTimeoutMs,
+} from "@/providers/alibaba/auth-gate"
+import {
   normalizePrimaryObjectiveView,
   prepareRefinementMetadata,
   type PrimaryObjectiveView,
@@ -337,9 +342,20 @@ export function DialogPlanApproval(props: {
     }
 
     const controller = new AbortController()
+    const runDirectory = sessionInfo()?.location.directory ?? location().directory
+
+    const configuredTimeoutMs = readObjectivesCompactionHandoffTimeoutMs(
+      data.location.config.list({ directory: runDirectory }),
+    )
+
+    const effectiveTimeoutMs =
+      effect.type === "same.run" || effect.type === "fresh.run"
+        ? Math.max(effect.timeoutMs, configuredTimeoutMs)
+        : effect.timeoutMs
+
     runs.set(effect.attempt, {
       controller,
-      timer: setTimeout(() => dispatch({ type: "action.timed-out", attempt: effect.attempt }), effect.timeoutMs),
+      timer: setTimeout(() => dispatch({ type: "action.timed-out", attempt: effect.attempt }), effectiveTimeoutMs),
     })
 
     if (effect.type === "same.run") {
@@ -541,6 +557,31 @@ export function DialogPlanApproval(props: {
   const view = createMemo(() => selectPlanApprovalView(machine()))
 
   const selectAction = (action: PlanApprovalAction) => {
+    if (action === "same_session" || action === "fresh_session") {
+      const directory = sessionInfo()?.location.directory ?? location().directory
+      const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
+      const requireAuth = readObjectivesAlibabaAuthRequired(data.location.config.list({ directory }))
+
+      void ensureAlibabaAuthForModel({
+        sdk: serverSDK,
+        dialog,
+        providerID: targetProviderID,
+        requireAuth,
+        directory,
+        sessionID: props.sessionID,
+      }).then((authed) => {
+        if (!authed) return
+        dispatch({
+          type: "action.selected",
+          action,
+          sessionID: props.sessionID,
+          model: modelChanged() ? selectedModelRef() : undefined,
+        })
+      })
+
+      return
+    }
+
     dispatch({
       type: "action.selected",
       action,

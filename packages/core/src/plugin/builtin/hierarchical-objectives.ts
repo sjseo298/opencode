@@ -260,9 +260,10 @@ export async function runCompactionBarrier(
   }
 
   const cfg = getObjectivesConfig(sessionID)
+  const configuredTimeoutMs = cfg.compactionHandoffTimeoutMs || COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS
   const effectiveTimeoutMs = Math.max(
     60_000,
-    timeoutMs ?? Math.max(COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS, cfg.localModelReadyTimeoutMs * 2),
+    timeoutMs ?? Math.max(configuredTimeoutMs, cfg.localModelReadyTimeoutMs * 2),
   )
   const abortController = new AbortController()
   const timer = setTimeout(() => abortController.abort(), effectiveTimeoutMs)

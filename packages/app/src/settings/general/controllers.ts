@@ -373,6 +373,8 @@ export type ObjectivesConfigValues = {
   subagent_model?: string
   local_model_switch_delay_ms: number
   local_model_ready_timeout_ms: number
+  compaction_handoff_timeout_ms: number
+  require_alibaba_auth_for_quota: boolean
 }
 
 export const DEFAULT_OBJECTIVES_UI_CONFIG: ObjectivesConfigValues = {
@@ -393,6 +395,8 @@ export const DEFAULT_OBJECTIVES_UI_CONFIG: ObjectivesConfigValues = {
   llamacpp_kv_offload: true,
   local_model_switch_delay_ms: 5000,
   local_model_ready_timeout_ms: 90000,
+  compaction_handoff_timeout_ms: 1800000,
+  require_alibaba_auth_for_quota: true,
 }
 
 export function createServerObjectivesController(server: Accessor<ServerConnection.Any | undefined>) {
@@ -470,6 +474,12 @@ export function createServerObjectivesController(server: Accessor<ServerConnecti
 
         if (obj.local_model_ready_timeout_ms !== undefined)
           merged.local_model_ready_timeout_ms = obj.local_model_ready_timeout_ms
+
+        if (obj.compaction_handoff_timeout_ms !== undefined)
+          merged.compaction_handoff_timeout_ms = obj.compaction_handoff_timeout_ms
+
+        if (obj.require_alibaba_auth_for_quota !== undefined)
+          merged.require_alibaba_auth_for_quota = obj.require_alibaba_auth_for_quota
       }
 
       lastSynced = { ...merged }
@@ -500,6 +510,8 @@ export function createServerObjectivesController(server: Accessor<ServerConnecti
         "subagent_model",
         "local_model_switch_delay_ms",
         "local_model_ready_timeout_ms",
+        "compaction_handoff_timeout_ms",
+        "require_alibaba_auth_for_quota",
       ]
 
       const patch: { [K in keyof ObjectivesConfigValues]?: ObjectivesConfigValues[K] | null } = {}

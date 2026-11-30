@@ -84,6 +84,14 @@ export class Info extends Schema.Class<Info>("Config.Objectives")({
     description:
       "Maximum wait in milliseconds for a local model endpoint (/health or /props) to report ready after switching models (default: 90000).",
   }),
+  compaction_handoff_timeout_ms: PositiveInt.pipe(optional).annotate({
+    description:
+      "Maximum wait in milliseconds for compaction and model handoff during plan approval or replanning (default: 1800000 = 30 minutes).",
+  }),
+  require_alibaba_auth_for_quota: Schema.Boolean.pipe(optional).annotate({
+    description:
+      "When true (default), mechanically interrupts sending messages to Alibaba Token Plan models if the Alibaba OAuth connection is not active, opening the OAuth dialog so session quota percentage can be tracked.",
+  }),
 }) {}
 
 export const Patch = Schema.Struct({
@@ -106,5 +114,7 @@ export const Patch = Schema.Struct({
   subagent_model: Schema.NullOr(Schema.String).pipe(optional),
   local_model_switch_delay_ms: Schema.NullOr(NonNegativeInt).pipe(optional),
   local_model_ready_timeout_ms: Schema.NullOr(NonNegativeInt).pipe(optional),
+  compaction_handoff_timeout_ms: Schema.NullOr(PositiveInt).pipe(optional),
+  require_alibaba_auth_for_quota: Schema.NullOr(Schema.Boolean).pipe(optional),
 }).annotate({ identifier: "Config.Objectives.Patch" })
 export type Patch = typeof Patch.Type

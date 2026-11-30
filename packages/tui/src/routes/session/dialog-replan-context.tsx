@@ -13,6 +13,11 @@ import { useTheme } from "../../context/theme"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
+import {
+  ensureAlibabaAuthForModel,
+  readObjectivesAlibabaAuthRequired,
+} from "../../component/dialog-alibaba-auth-gate"
 
 type ReplanChoice = ReplanContextMode | "cancel"
 
@@ -128,6 +133,17 @@ export function DialogReplanContext(props: {
       }
       return
     }
+
+    const planProviderID = readSessionRoleModels(data.session.get(props.sessionID)?.metadata).planModel?.providerID
+    const authed = await ensureAlibabaAuthForModel({
+      client,
+      dialog,
+      location,
+      providerID: planProviderID,
+      requireAuth: readObjectivesAlibabaAuthRequired(data.location.config.list(loc)),
+      sessionID: props.sessionID,
+    })
+    if (!authed) return
 
     setPending(true)
     setPendingLabel(

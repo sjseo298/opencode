@@ -2724,6 +2724,8 @@ export type ConfigEntry =
           subagent_model?: string
           local_model_switch_delay_ms?: number
           local_model_ready_timeout_ms?: number
+          compaction_handoff_timeout_ms?: number
+          require_alibaba_auth_for_quota?: boolean
         }
         alibaba?: { usage_poll_minutes?: number; footer_indicator?: boolean }
         skills?: Array<string>
@@ -5312,6 +5314,8 @@ export type ExperimentalConfigUpdateInput = {
         readonly subagent_model?: string | null
         readonly local_model_switch_delay_ms?: number | null
         readonly local_model_ready_timeout_ms?: number | null
+        readonly compaction_handoff_timeout_ms?: number | null
+        readonly require_alibaba_auth_for_quota?: boolean | null
       }
     | undefined
   readonly alibaba?:

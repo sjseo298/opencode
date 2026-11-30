@@ -495,6 +495,8 @@ const objectivesCamelAliases: Readonly<Record<string, keyof typeof ConfigObjecti
   subagentModel: "subagent_model",
   localModelSwitchDelayMs: "local_model_switch_delay_ms",
   localModelReadyTimeoutMs: "local_model_ready_timeout_ms",
+  compactionHandoffTimeoutMs: "compaction_handoff_timeout_ms",
+  requireAlibabaAuthForQuota: "require_alibaba_auth_for_quota",
 }
 
 function normalizeObjectives(

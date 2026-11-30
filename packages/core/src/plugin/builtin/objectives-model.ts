@@ -165,6 +165,10 @@ export interface ObjectivesProtocolConfig {
   localModelSwitchDelayMs: number
   /** Maximum wait (ms) for a local model endpoint /health or /props to report ready (default: 90000) */
   localModelReadyTimeoutMs: number
+  /** Maximum wait (ms) for compaction & handoff during plan approval or replanning (default: 1800000 = 30m) */
+  compactionHandoffTimeoutMs: number
+  /** Require active Alibaba OAuth connection before sending prompts to Alibaba models for quota tracking (default: true) */
+  requireAlibabaAuthForQuota: boolean
 }
 
 export const DEFAULT_OBJECTIVES_CONFIG: Readonly<ObjectivesProtocolConfig> = {
@@ -186,6 +190,8 @@ export const DEFAULT_OBJECTIVES_CONFIG: Readonly<ObjectivesProtocolConfig> = {
   llamacppKvOffload: true,
   localModelSwitchDelayMs: 5_000,
   localModelReadyTimeoutMs: 90_000,
+  compactionHandoffTimeoutMs: 1_800_000,
+  requireAlibabaAuthForQuota: true,
 }
 
 type ObjectivesConfigStore = {
@@ -330,6 +336,12 @@ export function normalizeObjectivesConfigInput(raw: unknown): Partial<Objectives
 
   const readyTimeout = toNonNegativeInt(r.localModelReadyTimeoutMs ?? r.local_model_ready_timeout_ms)
   if (readyTimeout !== undefined) out.localModelReadyTimeoutMs = readyTimeout
+
+  const handoffTimeout = toPositiveInt(r.compactionHandoffTimeoutMs ?? r.compaction_handoff_timeout_ms)
+  if (handoffTimeout !== undefined) out.compactionHandoffTimeoutMs = handoffTimeout
+
+  const requireAlibaba = toBool(r.requireAlibabaAuthForQuota ?? r.require_alibaba_auth_for_quota)
+  if (requireAlibaba !== undefined) out.requireAlibabaAuthForQuota = requireAlibaba
 
   return out
 }

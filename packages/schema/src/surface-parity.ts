@@ -118,6 +118,8 @@ export const SHARED_SERVER_SETTINGS: readonly SettingParityEntry[] = [
   { path: "objectives.subagent_model", surfaces: ["tui", "web"] },
   { path: "objectives.local_model_switch_delay_ms", surfaces: ["tui", "web"] },
   { path: "objectives.local_model_ready_timeout_ms", surfaces: ["tui", "web"] },
+  { path: "objectives.compaction_handoff_timeout_ms", surfaces: ["tui", "web"] },
+  { path: "objectives.require_alibaba_auth_for_quota", surfaces: ["tui", "web"] },
   { path: "alibaba.usage_poll_minutes", surfaces: ["tui", "web"] },
   { path: "alibaba.footer_indicator", surfaces: ["tui", "web"] },
   { path: "antigravity.connection_timeout_seconds", surfaces: ["tui", "web"] },
