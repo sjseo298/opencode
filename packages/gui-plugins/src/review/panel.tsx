@@ -167,40 +167,6 @@ function ReviewPanel(props: ReviewPanelProps) {
     fileTree()?.open?.(props.session, path)
   }
 
-  const canOpenActiveFile = createMemo(() => {
-    const file = activeDiff()
-
-    if (!file || isReviewFolder(file)) return false
-
-    if (sourceActiveItem()?.status === "deleted") return false
-
-    return Boolean(fileTree()?.open)
-  })
-
-  const openInButton = () => (
-    <div class="flex items-center gap-1">
-      <Show when={canOpenActiveFile() ? activeDiff() : undefined}>
-        {(file) => (
-          <Tooltip value={ctx.t("action.openFileTooltip")} placement="bottom">
-            <Button
-              type="button"
-              variant="ghost-muted"
-              size="small"
-              data-action="review-open-file"
-              onClick={() => openInFileBrowser(file())}
-            >
-              <Icon name="file" size="small" />
-              <span>{ctx.t("action.openFile")}</span>
-            </Button>
-          </Tooltip>
-        )}
-      </Show>
-      <Show when={openIn()}>
-        {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
-      </Show>
-    </div>
-  )
-
   const diffs = () => props.diffs
 
   const searching = createMemo(() => props.state.filter().trim().length > 0)
@@ -242,6 +208,40 @@ function ReviewPanel(props: ReviewPanelProps) {
   })
 
   const sourceActiveItem = createMemo(() => diffs().find((diff) => diff.file === activeDiff()))
+
+  const canOpenActiveFile = createMemo(() => {
+    const file = activeDiff()
+
+    if (!file || isReviewFolder(file)) return false
+
+    if (sourceActiveItem()?.status === "deleted") return false
+
+    return Boolean(fileTree()?.open)
+  })
+
+  const openInButton = () => (
+    <div class="flex items-center gap-1">
+      <Show when={canOpenActiveFile() ? activeDiff() : undefined}>
+        {(file) => (
+          <Tooltip value={ctx.t("action.openFileTooltip")} placement="bottom">
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="small"
+              data-action="review-open-file"
+              onClick={() => openInFileBrowser(file())}
+            >
+              <Icon name="file" size="small" />
+              <span>{ctx.t("action.openFile")}</span>
+            </Button>
+          </Tooltip>
+        )}
+      </Show>
+      <Show when={openIn()}>
+        {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
+      </Show>
+    </div>
+  )
 
   // The previewed file's full patch, when its listed patch has no hunks. The request lives as long as the panel.
   const [detailState, setDetailState] = createSignal<ReviewDetailState>(INITIAL_REVIEW_DETAIL_STATE)
