@@ -91,7 +91,13 @@ export type RequestQueueTransition = {
 
 export type RequestClassification =
   | { readonly bypass: true }
-  | { readonly bypass: false; readonly slow: boolean; readonly setup: boolean; readonly priority: RequestPriority }
+  | {
+      readonly bypass: false
+      readonly slow: boolean
+      readonly setup: boolean
+      readonly longRunning: boolean
+      readonly priority: RequestPriority
+    }
 
 const none: readonly RequestQueueEffect[] = []
 
@@ -169,6 +175,7 @@ export function classifyRequest(method: string, url: URL, prefix = ""): RequestC
     bypass: false,
     slow: slowRequestPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`)),
     setup: method === "POST" && pathname === "/api/worktree",
+    longRunning: method === "POST" && pathname.startsWith("/api/rpc/objectives.handoff/"),
     priority: method !== "GET" ? 2 : pathname === "/api/session" || initialMessages ? 1 : 0,
   }
 }

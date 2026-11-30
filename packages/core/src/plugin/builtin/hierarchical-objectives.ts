@@ -206,11 +206,47 @@ export async function applyExecutionModel(sessionID: string, model: ExecutionMod
 
 const activeMechanicalHandoffs = new Set<string>()
 
+export const COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS = 30 * 60_000
+
 /**
- * Mechanical, race-free compaction barrier.
- * Subscribes to `session.compaction.ended` / `session.compaction.failed` BEFORE admitting
- * `session.compact`, then waits strictly for that exact compaction to reach a terminal state
- * and for the session to settle idle. Fails closed on compaction failure or timeout.
+ * Checks whether the session's latest substantive message (ignoring idle/model-switched/failed
+ * compaction entries) is already a completed compaction. Used to make compaction barriers
+ * idempotent when a user retries after a client disconnect or when "Nothing to compact yet" fires.
+ */
+async function readAlreadyCompactedSummary(
+  sessionApi: any,
+  sessionID: string,
+): Promise<{ alreadyCompacted: true; summary: string } | { alreadyCompacted: false }> {
+  if (typeof sessionApi?.messages !== "function") return { alreadyCompacted: false }
+  const raw = await sessionApi.messages({ sessionID }).catch(() => undefined)
+  const list: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.messages) ? raw.messages : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const msg = list[i]
+    if (!msg) continue
+    if (msg.type === "idle" || msg.type === "model-switched") continue
+    if (msg.type === "compaction") {
+      if (msg.status === "failed") continue
+      if (msg.status === "completed") {
+        return {
+          alreadyCompacted: true,
+          summary: typeof msg.summary === "string" ? msg.summary.trim() : "",
+        }
+      }
+      return { alreadyCompacted: false }
+    }
+    // Reached a user or assistant message after any previous compaction -> needs fresh compaction
+    return { alreadyCompacted: false }
+  }
+  return { alreadyCompacted: false }
+}
+
+/**
+ * Mechanical, race-free, idempotent compaction barrier.
+ * 1. If the session is already freshly compacted (no new user/assistant messages since the last
+ *    completed compaction), reuses its summary immediately instead of failing with "Nothing to compact yet".
+ * 2. Subscribes to `session.compaction.ended` / `session.compaction.failed` BEFORE admitting
+ *    `session.compact`, then waits up to 30 minutes (default) for that exact compaction to finish
+ *    and for the session to settle idle. Fails closed on real compaction errors or timeout.
  */
 export async function runCompactionBarrier(
   sessionID: string,
@@ -224,7 +260,10 @@ export async function runCompactionBarrier(
   }
 
   const cfg = getObjectivesConfig(sessionID)
-  const effectiveTimeoutMs = Math.max(60_000, timeoutMs ?? Math.max(180_000, cfg.localModelReadyTimeoutMs * 2))
+  const effectiveTimeoutMs = Math.max(
+    60_000,
+    timeoutMs ?? Math.max(COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS, cfg.localModelReadyTimeoutMs * 2),
+  )
   const abortController = new AbortController()
   const timer = setTimeout(() => abortController.abort(), effectiveTimeoutMs)
 
@@ -232,6 +271,13 @@ export async function runCompactionBarrier(
     // 1. Ensure session is settled before starting compaction
     if (typeof sessionApi.wait === "function") {
       await sessionApi.wait({ sessionID }).catch(() => undefined)
+    }
+
+    // 1b. Idempotency check: if the session was already freshly compacted (e.g., client disconnected
+    // while compaction finished on the server), reuse the completed compaction summary directly.
+    const existingCompaction = await readAlreadyCompactedSummary(sessionApi, sessionID)
+    if (existingCompaction.alreadyCompacted) {
+      return { ok: true, summary: existingCompaction.summary }
     }
 
     // 2. Open durable event subscription BEFORE admitting compaction so the ended/failed event cannot be missed
@@ -268,12 +314,22 @@ export async function runCompactionBarrier(
       }
 
       if (evt.type === "session.compaction.failed") {
+        const errType = typeof data.error?.type === "string" ? data.error.type : ""
         const msg =
           typeof data.error?.message === "string"
             ? data.error.message
             : typeof data.error === "string"
               ? data.error
               : "Compaction failed"
+        // If Core reports "Nothing to compact yet" (compaction.unavailable), recover idempotently
+        // by reusing the latest completed compaction summary instead of deadlocking the handoff.
+        if (errType === "compaction.unavailable" || /nothing to compact/i.test(msg)) {
+          if (typeof sessionApi.wait === "function") {
+            await sessionApi.wait({ sessionID }).catch(() => undefined)
+          }
+          const recovered = await readAlreadyCompactedSummary(sessionApi, sessionID)
+          return { ok: true, summary: recovered.alreadyCompacted ? recovered.summary : "" }
+        }
         return { ok: false, error: msg }
       }
     }

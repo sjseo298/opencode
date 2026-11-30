@@ -1,6 +1,6 @@
 import type { SessionInfo } from "@opencode/client/promise"
 
-export const PLAN_APPROVAL_TIMEOUT_MS = 300_000
+export const PLAN_APPROVAL_TIMEOUT_MS = 30 * 60_000
 
 export type PlanApprovalAction =
   | "fresh_session"

@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import {
   ObjectivesHandoffRpc,
@@ -28,6 +28,52 @@ export function DialogReplanContext(props: {
   const theme = useTheme().surface("dialog")
   const [pending, setPending] = createSignal(false)
   const [pendingLabel, setPendingLabel] = createSignal("")
+  const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
+  const [elapsedSec, setElapsedSec] = createSignal(0)
+  const [spinnerIdx, setSpinnerIdx] = createSignal(0)
+  const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+  const formatElapsed = (sec: number) => {
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+  }
+
+  createEffect(() => {
+    if (!pending()) {
+      setBusyStartedAt(undefined)
+      setElapsedSec(0)
+      return
+    }
+    const started = Date.now()
+    setBusyStartedAt(started)
+    setElapsedSec(0)
+    const tick = setInterval(() => {
+      setSpinnerIdx((i) => (i + 1) % spinnerFrames.length)
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }, 250)
+    onCleanup(() => clearInterval(tick))
+  })
+
+  const liveProgressStatus = createMemo(() => {
+    const started = busyStartedAt()
+    if (!started) return pendingLabel()
+    const messages = data.session.message.list(props.sessionID)
+    const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
+    if (latestCompaction && latestCompaction.type === "compaction") {
+      const createdAt = latestCompaction.time?.created ?? 0
+      if (latestCompaction.status === "running") {
+        return "Compactando contexto de la sesión…"
+      }
+      if (latestCompaction.status === "completed" && createdAt >= started - 2000) {
+        const modelLabel = latestCompaction.model
+          ? ` (${latestCompaction.model.providerID}/${latestCompaction.model.id})`
+          : ""
+        return `Compactación completada${modelLabel} — cambiando al modelo de planificación…`
+      }
+    }
+    return pendingLabel() || "Preparando transición al modelo de planificación (espera hasta 30 min)…"
+  })
 
   onMount(() => {
     dialog.setSize("large")
@@ -214,8 +260,10 @@ export function DialogReplanContext(props: {
         </box>
 
         <Show when={pending()}>
-          <text fg={theme.text.feedback.info.base}>
-            <b>⏳ {pendingLabel()}</b>
+          <text fg={theme.text.feedback.info.base} wrapMode="word">
+            <b>
+              {spinnerFrames[spinnerIdx()]} {liveProgressStatus()} [{formatElapsed(elapsedSec())}]
+            </b>
           </text>
         </Show>
 

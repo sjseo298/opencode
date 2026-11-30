@@ -8,6 +8,7 @@ import {
   pendingForcedReplanSessions,
   pendingReplanHandoffSessions,
   pendingReplanRequests,
+  runCompactionBarrier,
   setPrimaryObjective,
   addSecondaryObjective,
   updateSecondaryObjective,
@@ -5943,6 +5944,64 @@ describe("hierarchical-objectives plugin", () => {
       expect(calls[0]).toBe("compact")
       expect(calls).toContain("prompt:role-banner")
       clearSessionObjectives(sid)
+    })
+
+    test("runCompactionBarrier is idempotent when session is already freshly compacted or returns compaction.unavailable", async () => {
+      const sidPre = "barrier-already-compacted"
+      const sidUnavailable = "barrier-unavailable-recovery"
+      let compactCalls = 0
+
+      const mockCtx = {
+        options: {},
+        session: {
+          wait: async () => undefined,
+          messages: async ({ sessionID }: { sessionID: string }) => {
+            if (sessionID === sidPre) {
+              return [
+                { type: "user", text: "Plan" },
+                { type: "compaction", status: "completed", summary: "Resumen ya existente" },
+                { type: "idle", outcome: "succeeded" },
+                { type: "compaction", status: "failed", error: { type: "compaction.unavailable", message: "Nothing to compact yet" } },
+              ]
+            }
+            return [
+              { type: "compaction", status: "completed", summary: "Resumen recuperado" },
+              { type: "user", text: "hola" },
+            ]
+          },
+          compact: async () => {
+            compactCalls++
+            return { id: "cmp-unavail" }
+          },
+          hook: async () => undefined,
+        },
+        event: {
+          subscribe: async function* () {
+            yield {
+              type: "session.compaction.failed",
+              data: {
+                sessionID: sidUnavailable,
+                inputID: "cmp-unavail",
+                error: { type: "compaction.unavailable", message: "Nothing to compact yet" },
+              },
+            }
+          },
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+
+      // Case 1: session's last substantive message is already a completed compaction -> skip compact() and reuse summary
+      const resPre = await runCompactionBarrier(sidPre)
+      expect(resPre.ok).toBe(true)
+      if (resPre.ok) expect(resPre.summary).toBe("Resumen ya existente")
+      expect(compactCalls).toBe(0)
+
+      // Case 2: compact() fails with compaction.unavailable ("Nothing to compact yet") -> recover cleanly instead of deadlocking
+      const resUnavail = await runCompactionBarrier(sidUnavailable)
+      expect(resUnavail.ok).toBe(true)
+      expect(compactCalls).toBe(1)
     })
   })
 })

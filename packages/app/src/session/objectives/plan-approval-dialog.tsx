@@ -50,6 +50,63 @@ export function DialogPlanApproval(props: {
   const language = useLanguage()
 
   const [machine, setMachine] = createSignal(createPlanApprovalState())
+  const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
+  const [elapsedSec, setElapsedSec] = createSignal(0)
+
+  const formatElapsed = (sec: number) => {
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+  }
+
+  createEffect(() => {
+    const busy = selectPlanApprovalView(machine()).busy
+
+    if (!busy) {
+      setBusyStartedAt(undefined)
+      setElapsedSec(0)
+
+      return
+    }
+
+    const started = Date.now()
+    setBusyStartedAt(started)
+    setElapsedSec(0)
+
+    const id = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }, 1000)
+
+    onCleanup(() => clearInterval(id))
+  })
+
+  const liveProgressStatus = createMemo(() => {
+    const started = busyStartedAt()
+
+    if (!started) return undefined
+
+    const messages = data.session.message.list(props.sessionID)
+    const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
+
+    if (latestCompaction && latestCompaction.type === "compaction") {
+      const createdAt = latestCompaction.time?.created ?? 0
+
+      if (latestCompaction.status === "running") {
+        return "Compactando contexto de la sesión…"
+      }
+
+      if (latestCompaction.status === "completed" && createdAt >= started - 2000) {
+        const modelLabel = latestCompaction.model
+          ? ` (${latestCompaction.model.providerID}/${latestCompaction.model.id})`
+          : ""
+
+        return `Compactación completada${modelLabel} — cargando modelo ejecutor y entregando control…`
+      }
+    }
+
+    return "Preparando compactación y cambio al modelo ejecutor (espera hasta 30 min)…"
+  })
 
   const runs = new Map<
     number,
@@ -684,6 +741,22 @@ export function DialogPlanApproval(props: {
 
               {/* Options Selection Area */}
               <div class="flex flex-col gap-2">
+                <Show when={view().busy && liveProgressStatus()}>
+                  {(status) => (
+                    <div
+                      data-slot="plan-approval-progress"
+                      role="status"
+                      aria-live="polite"
+                      class="flex items-center justify-between gap-3 rounded-lg border border-v2-border-border-strong bg-v2-background-bg-layer-02 px-3 py-2.5 text-[12px]"
+                    >
+                      <div class="flex items-center gap-2 min-w-0">
+                        <Loader class="size-4 shrink-0" />
+                        <span class="font-medium text-v2-text-text-base truncate">{status()}</span>
+                      </div>
+                      <Badge>{formatElapsed(elapsedSec())}</Badge>
+                    </div>
+                  )}
+                </Show>
                 <div class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
                   {language.t("dialog.planApproval.chooseAction")}
                 </div>

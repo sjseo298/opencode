@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
@@ -15,7 +15,7 @@ import { useWorkspaceLocation } from "@/workspaces/location"
 
 type ReplanChoice = ReplanContextMode | "cancel"
 
-const REPLAN_TIMEOUT_MS = 300_000
+const REPLAN_TIMEOUT_MS = 30 * 60_000
 
 export function DialogReplanContext(props: {
   sessionID: string
@@ -28,7 +28,69 @@ export function DialogReplanContext(props: {
 
   const [activeIndex, setActiveIndex] = createSignal(0)
   const [busyAction, setBusyAction] = createSignal<ReplanChoice | undefined>(undefined)
+  const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
+  const [elapsedSec, setElapsedSec] = createSignal(0)
   const [errorText, setErrorText] = createSignal<string | undefined>(undefined)
+
+  const formatElapsed = (sec: number) => {
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+  }
+
+  createEffect(() => {
+    const busy = Boolean(busyAction())
+
+    if (!busy) {
+      setBusyStartedAt(undefined)
+      setElapsedSec(0)
+
+      return
+    }
+
+    const started = Date.now()
+    setBusyStartedAt(started)
+    setElapsedSec(0)
+
+    const id = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }, 1000)
+
+    onCleanup(() => clearInterval(id))
+  })
+
+  const liveProgressStatus = createMemo(() => {
+    const action = busyAction()
+    const started = busyStartedAt()
+
+    if (!action || !started) return undefined
+
+    if (action === "keep_full") {
+      return `Cambiando al modelo de planificación (${props.request.planModelLabel ?? "planModel"}) con contexto completo…`
+    }
+
+    const messages = data.session.message.list(props.sessionID)
+    const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
+
+    if (latestCompaction && latestCompaction.type === "compaction") {
+      const createdAt = latestCompaction.time?.created ?? 0
+
+      if (latestCompaction.status === "running") {
+        return "Compactando contexto de la sesión…"
+      }
+
+      if (latestCompaction.status === "completed" && createdAt >= started - 2000) {
+        const modelLabel = latestCompaction.model
+          ? ` (${latestCompaction.model.providerID}/${latestCompaction.model.id})`
+          : ""
+
+        return `Compactación completada${modelLabel} — cambiando al modelo de planificación…`
+      }
+    }
+
+    return "Preparando compactación y cambio al modelo de planificación (espera hasta 30 min)…"
+  })
 
   let activeRun: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | undefined
 
@@ -211,6 +273,23 @@ export function DialogReplanContext(props: {
               <strong class="text-v2-text-text-base">Solicitud:</strong> {props.request.userRequest}
             </div>
           </div>
+
+          <Show when={liveProgressStatus()}>
+            {(status) => (
+              <div
+                data-slot="replan-context-progress"
+                role="status"
+                aria-live="polite"
+                class="flex items-center justify-between gap-3 rounded-lg border border-v2-border-border-strong bg-v2-background-bg-layer-02 px-3 py-2.5 text-[12px]"
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <Loader class="size-4 shrink-0" />
+                  <span class="font-medium text-v2-text-text-base truncate">{status()}</span>
+                </div>
+                <Badge>{formatElapsed(elapsedSec())}</Badge>
+              </div>
+            )}
+          </Show>
 
           <Show when={errorText()}>
             {(msg) => (

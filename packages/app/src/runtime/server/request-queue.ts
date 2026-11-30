@@ -24,6 +24,10 @@ const requestHeadersTimeoutMs = 60_000
 // kills the script midway and leaves a registered but half-initialised worktree behind.
 const setupRequestHeadersTimeoutMs = 10 * 60_000
 
+// Objectives handoff RPCs (approveAndHandoff / confirmReplan) run local-model compaction and
+// cold model loading before responding, which can legitimately take many minutes on large contexts.
+const handoffRequestHeadersTimeoutMs = 30 * 60_000
+
 export function createRequestQueue(input: {
   fetch: typeof globalThis.fetch
   /** The server URL's path, such as `/opencode`, when the server sits under a prefix. */
@@ -33,6 +37,7 @@ export function createRequestQueue(input: {
   stallMs?: number
   headersTimeoutMs?: number
   setupHeadersTimeoutMs?: number
+  handoffHeadersTimeoutMs?: number
   log?: (message: string, data: RequestStallSnapshot) => void
   now?: () => number
 }) {
@@ -44,6 +49,7 @@ export function createRequestQueue(input: {
 
   const headersTimeoutMs = input.headersTimeoutMs ?? requestHeadersTimeoutMs
   const setupHeadersTimeoutMs = input.setupHeadersTimeoutMs ?? setupRequestHeadersTimeoutMs
+  const handoffHeadersTimeoutMs = input.handoffHeadersTimeoutMs ?? handoffRequestHeadersTimeoutMs
   // Call the browser fetch unbound; `input.fetch(...)` would make `this` the options object.
   const base = input.fetch
   const now = input.now ?? Date.now
@@ -141,7 +147,7 @@ export function createRequestQueue(input: {
 
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
-        kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
+        kind.longRunning ? handoffHeadersTimeoutMs : kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
       return base(new Request(request, { signal: controller.signal })).finally(() => {

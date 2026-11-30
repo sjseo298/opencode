@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ModelInfo } from "@opencode/client"
@@ -38,6 +38,52 @@ export function DialogPlanApproval(props: {
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   const [pending, setPending] = createSignal(false)
+  const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
+  const [elapsedSec, setElapsedSec] = createSignal(0)
+  const [spinnerIdx, setSpinnerIdx] = createSignal(0)
+  const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+  const formatElapsed = (sec: number) => {
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+  }
+
+  createEffect(() => {
+    if (!pending()) {
+      setBusyStartedAt(undefined)
+      setElapsedSec(0)
+      return
+    }
+    const started = Date.now()
+    setBusyStartedAt(started)
+    setElapsedSec(0)
+    const tick = setInterval(() => {
+      setSpinnerIdx((i) => (i + 1) % spinnerFrames.length)
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }, 250)
+    onCleanup(() => clearInterval(tick))
+  })
+
+  const liveProgressStatus = createMemo(() => {
+    const started = busyStartedAt()
+    if (!started) return undefined
+    const messages = data.session.message.list(props.sessionID)
+    const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
+    if (latestCompaction && latestCompaction.type === "compaction") {
+      const createdAt = latestCompaction.time?.created ?? 0
+      if (latestCompaction.status === "running") {
+        return "Compactando contexto de la sesión…"
+      }
+      if (latestCompaction.status === "completed" && createdAt >= started - 2000) {
+        const modelLabel = latestCompaction.model
+          ? ` (${latestCompaction.model.providerID}/${latestCompaction.model.id})`
+          : ""
+        return `Compactación completada${modelLabel} — cargando modelo ejecutor y entregando control…`
+      }
+    }
+    return "Preparando compactación y cambio al modelo ejecutor (espera hasta 30 min)…"
+  })
 
   onMount(() => {
     dialog.setSize("xlarge")
@@ -499,6 +545,17 @@ export function DialogPlanApproval(props: {
 
         {/* Options Selection Area - ALWAYS VISIBLE AT THE BOTTOM */}
         <box flexDirection="column" gap={0}>
+          <Show when={pending() && liveProgressStatus()}>
+            {(status) => (
+              <box paddingLeft={1} paddingRight={1} paddingBottom={1}>
+                <text fg={theme.text.feedback.info.base} wrapMode="word">
+                  <b>
+                    {spinnerFrames[spinnerIdx()]} {status()} [{formatElapsed(elapsedSec())}]
+                  </b>
+                </text>
+              </box>
+            )}
+          </Show>
           <text fg={theme.text.muted}>
             <b>Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):</b>
           </text>
