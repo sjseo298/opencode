@@ -12,6 +12,7 @@ import { DialogThemeList } from "./dialog-theme-list"
 import { errorMessage } from "../util/error"
 import { AntigravityAccountsRpc, type AntigravitySettings } from "@opencode/schema/antigravity"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 
 function parseContextWindowTokens(raw: string): number | undefined {
   const trimmed = raw.trim().toLowerCase().replaceAll(",", "").replaceAll("_", "")
@@ -1078,7 +1079,7 @@ export function DialogConfig(props: { current?: string }) {
   )
 }
 
-export function DialogCompactionModel(props: { onClose?: () => void }) {
+export function DialogCompactionModel(props: { onClose?: () => void; sessionID?: string }) {
   const config = useConfig()
   const data = useData()
   const location = useLocation()
@@ -1086,7 +1087,7 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
   const dialog = useDialog()
   const toast = useToast()
 
-  const currentModel = createMemo(() => {
+  const globalModel = createMemo(() => {
     const entries = data.location.config.list(location.ref) ?? []
     const fromServer = entries
       .flatMap((entry) => {
@@ -1098,6 +1099,15 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
       })
       .at(-1)
     return fromServer ?? "active"
+  })
+
+  const currentModel = createMemo(() => {
+    if (props.sessionID) {
+      const roles = readSessionRoleModels(data.session.get(props.sessionID)?.metadata)
+      if (roles.compactionModel === "auto") return "active"
+      if (roles.compactionModel) return `${roles.compactionModel.providerID}/${roles.compactionModel.id}`
+    }
+    return globalModel()
   })
 
   const options = createMemo(() => {
@@ -1127,6 +1137,10 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
   })
 
   const currentContextWindow = createMemo(() => {
+    if (props.sessionID) {
+      const roles = readSessionRoleModels(data.session.get(props.sessionID)?.metadata)
+      if (roles.compactionContextWindow !== undefined) return roles.compactionContextWindow
+    }
     const entries = data.location.config.list(location.ref) ?? []
     return (
       entries
@@ -1139,6 +1153,28 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
   })
 
   const saveCompaction = (modelValue: string, contextWindow?: number) => {
+    if (props.sessionID) {
+      const session = data.session.get(props.sessionID)
+      const { compactionContextWindow: _prevCtx, ...baseMeta } = session?.metadata ?? {}
+      const slash = modelValue.indexOf("/")
+      const providerID = slash > 0 ? modelValue.slice(0, slash) : ""
+      const id = slash > 0 ? modelValue.slice(slash + 1) : modelValue
+      const nextMeta =
+        modelValue === "active"
+          ? { ...baseMeta, compactionModel: "auto" }
+          : contextWindow !== undefined
+            ? { ...baseMeta, compactionModel: { providerID, id }, compactionContextWindow: contextWindow }
+            : { ...baseMeta, compactionModel: { providerID, id } }
+      void client.api.session
+        .update({ sessionID: props.sessionID, metadata: nextMeta })
+        .catch(toast.error)
+        .finally(() => {
+          if (props.onClose) return props.onClose()
+          dialog.clear()
+        })
+      return
+    }
+
     const patch =
       contextWindow !== undefined
         ? { model: modelValue === "active" ? null : modelValue, context_window: contextWindow }
@@ -1169,7 +1205,7 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
 
   return (
     <DialogSelect
-      title="Compaction model"
+      title={props.sessionID ? "Compaction model (session)" : "Compaction model (global)"}
       searchInTitle
       titlePlaceholder="Search models"
       options={options()}

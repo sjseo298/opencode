@@ -108,11 +108,20 @@ export interface ExecutionModelView {
 export interface SessionRoleModels {
   planModel?: ExecutionModelView
   executionModel?: ExecutionModelView
+  /**
+   * Per-session compaction model override.
+   * - `ExecutionModelView`: use this dedicated model for this session.
+   * - `"auto"`: explicitly use the session's active model (overrides any global `compaction.model`).
+   * - `undefined`: inherit the global `compaction.model` setting.
+   */
+  compactionModel?: ExecutionModelView | "auto"
+  /** Per-session context window (tokens) override for `compactionModel`. */
+  compactionContextWindow?: number
 }
 
 const decodeModelRefOption = Schema.decodeUnknownOption(Model.Ref)
 
-/** Safely decodes a persisted `session.metadata.planModel` or `executionModel` reference. */
+/** Safely decodes a persisted `session.metadata.planModel`, `executionModel`, or `compactionModel` reference. */
 export function normalizeSessionModelRef(raw: unknown): ExecutionModelView | undefined {
   const decoded = Option.getOrUndefined(decodeModelRefOption(raw))
   if (!decoded) return undefined
@@ -123,14 +132,23 @@ export function normalizeSessionModelRef(raw: unknown): ExecutionModelView | und
   }
 }
 
-/** Reads the per-session Plan and Execution models from `session.metadata`. */
+/** Reads the per-session Plan, Execution, and Compaction models from `session.metadata`. */
 export function readSessionRoleModels(metadata: SessionMetadata | undefined): SessionRoleModels {
   const planModel = normalizeSessionModelRef(metadata?.planModel)
   const objectives = normalizePrimaryObjectiveView(metadata?.objectives)
   const executionModel = normalizeSessionModelRef(metadata?.executionModel) ?? objectives?.executionModel
+  const rawCompaction = metadata?.compactionModel
+  const compactionModel = rawCompaction === "auto" ? "auto" : normalizeSessionModelRef(rawCompaction)
+  const rawCompactionCtx = metadata?.compactionContextWindow
+  const compactionContextWindow =
+    typeof rawCompactionCtx === "number" && Number.isInteger(rawCompactionCtx) && rawCompactionCtx > 0
+      ? rawCompactionCtx
+      : undefined
   return {
     ...(planModel ? { planModel } : {}),
     ...(executionModel ? { executionModel } : {}),
+    ...(compactionModel ? { compactionModel } : {}),
+    ...(compactionContextWindow !== undefined ? { compactionContextWindow } : {}),
   }
 }
 

@@ -59,6 +59,7 @@ export function Composer(props: {
 
   const compactionSelection = createCompactionModelSelection({
     base: props.model.model.selection,
+    sessionID: () => params.id,
     onPickModel: (picked) => {
       void dialog.show(
         () => (
@@ -379,11 +380,15 @@ function ComposerRoleModelsControl(props: {
               />
               <RoleModelRow
                 roleLabel={language.t("composer.model.compactionPrefix")}
-                badge={
-                  props.compactionSelection.isAuto()
-                    ? language.t("composer.model.roleGlobal")
-                    : `${formatContextWindowShort(props.compactionSelection.contextWindow())} ctx · ${language.t("composer.model.roleGlobal")}`
-                }
+                badge={(() => {
+                  const scope = props.compactionSelection.isSessionOverride()
+                    ? language.t("composer.model.roleSession")
+                    : language.t("composer.model.roleGlobal")
+
+                  return props.compactionSelection.isAuto()
+                    ? scope
+                    : `${formatContextWindowShort(props.compactionSelection.contextWindow())} ctx · ${scope}`
+                })()}
                 active={false}
                 label={props.compactionLabel}
                 variants={[]}

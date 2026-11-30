@@ -46,6 +46,8 @@ import { SessionUsage } from "./usage.js"
 // Conflict resolution: Keep this import when upstream updates compaction.ts
 import { UnifiedKV } from "./unified-kv.js"
 import { CompactionHeuristic } from "./compaction-heuristic.js"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
+import { Provider } from "@opencode/schema/provider"
 
 export type Settings = {
   auto: boolean
@@ -303,12 +305,34 @@ export const layer = Layer.effect(
     })
 
     /** The model that writes the summary, and the request size it aims for. */
+    const resolveCompactionTarget = (session: SessionContext.Loaded["session"], settings: Settings) => {
+      const roles = readSessionRoleModels(session.metadata)
+      if (roles.compactionModel === "auto") {
+        return { model: undefined, contextWindow: undefined }
+      }
+      if (roles.compactionModel) {
+        return {
+          model: Model.Ref.make({
+            providerID: Provider.ID.make(roles.compactionModel.providerID),
+            id: Model.ID.make(roles.compactionModel.id),
+            ...(roles.compactionModel.variant ? { variant: Model.VariantID.make(roles.compactionModel.variant) } : {}),
+          }),
+          contextWindow: roles.compactionContextWindow ?? settings.context_window,
+        }
+      }
+      return {
+        model: settings.model,
+        contextWindow: settings.context_window,
+      }
+    }
+
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
       buffer: Settings["buffer"],
       native: boolean,
       otherTokens = 0,
       configuredModel?: Model.Ref,
+      configuredContextWindow?: number,
     ) {
       // A configured compaction model applies to every session, subagents included, and must resolve: falling
       // back silently to the session's model would compact with the very model the setting exists to avoid.
@@ -342,7 +366,7 @@ export const layer = Layer.effect(
         context.model
       const configuredWindow = configuredModel
         ? CompactionHeuristic.resolveEffectiveCompactorWindow(
-            state.get().context_window,
+            configuredContextWindow ?? state.get().context_window,
             CompactionHeuristic.getObservation(configuredModel),
           )
         : undefined
@@ -367,14 +391,15 @@ export const layer = Layer.effect(
       const otherTokens = isUnifiedKv(settings, context.model.ref)
         ? yield* resolveTreeOtherTokens(db, context.session, settings)
         : 0
-      const dedicated = CompactionHeuristic.isDedicatedCompactionModel(settings.model, context.model.ref)
+      const target = resolveCompactionTarget(context.session, settings)
+      const dedicated = CompactionHeuristic.isDedicatedCompactionModel(target.model, context.model.ref)
       const ceiling =
-        dedicated && settings.model
+        dedicated && target.model
           ? CompactionHeuristic.calculateDedicatedCeiling({
               execWindow: inputWindow(context.model.limit),
               compactorWindow: CompactionHeuristic.resolveEffectiveCompactorWindow(
-                settings.context_window,
-                CompactionHeuristic.getObservation(settings.model),
+                target.contextWindow,
+                CompactionHeuristic.getObservation(target.model),
               ),
               buffer: settings.buffer,
               otherTreeTokens: otherTokens,
@@ -392,9 +417,10 @@ export const layer = Layer.effect(
       const selection = yield* selectModel(
         context,
         settings.buffer,
-        !settings.model && context.model.compaction?.type === "native",
+        !target.model && context.model.compaction?.type === "native",
         otherTokens,
-        settings.model,
+        target.model,
+        target.contextWindow,
       ).pipe(Effect.result)
       if (Result.isFailure(selection)) {
         // A held background summary stays untouched: the configured model may become available again before the
@@ -445,9 +471,10 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
+      const target = resolveCompactionTarget(context.session, settings)
       // When compaction uses a dedicated model different from the active executor, there is no shared
       // prompt cache to exploit — wait until the threshold is reached and compact automatically.
-      if (CompactionHeuristic.isDedicatedCompactionModel(settings.model, context.model.ref)) return
+      if (CompactionHeuristic.isDedicatedCompactionModel(target.model, context.model.ref)) return
       // FORK: Unified KV context integration - skip precompute on local providers or unified KV
       if (UnifiedKV.shouldSkipPrecompute(settings, context)) return
       const otherTokens = isUnifiedKv(settings, context.model.ref)
@@ -492,7 +519,7 @@ export const layer = Layer.effect(
 
       // A background summary must use the configured compaction model too; when it is unavailable, skip the
       // summary instead of silently writing one with the session's model. The real compaction surfaces the error.
-      const model = yield* selectModel(context, settings.buffer, false, 0, settings.model).pipe(
+      const model = yield* selectModel(context, settings.buffer, false, 0, target.model, target.contextWindow).pipe(
         Effect.catch((failure) =>
           Effect.logWarning("background compaction skipped", { sessionID, cause: failure.error.message }).pipe(
             Effect.as(undefined),
@@ -1100,13 +1127,14 @@ export const layer = Layer.effect(
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
       const settings = state.get()
+      const target = resolveCompactionTarget(context.session, settings)
       let summaryText = outcome.text
-      if (settings.model && !outcome.native) {
+      if (target.model && !outcome.native) {
         const inputTokens = usage ? promptTokens(usage.tokens) : 0
         const outputTokens = usage?.tokens.output ?? 0
         const { warning } = CompactionHeuristic.recordObservation({
           ref: context.model.ref,
-          configuredWindow: settings.context_window,
+          configuredWindow: target.contextWindow,
           succeededInputTokens: inputTokens,
           succeededOutputTokens: outputTokens,
           rejections: outcome.rejections ?? 0,

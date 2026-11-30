@@ -9,8 +9,10 @@ import { createComposerProjectControls } from "./project/controller"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
 import {
+  getDraftCompactionModel,
   getExecutionModelDefault,
   getPlanModelDefault,
+  setDraftCompactionModel,
   toSessionModelMetadata,
 } from "@/providers/models/role-models"
 import { useData, useServer } from "@/runtime/server/current"
@@ -246,13 +248,34 @@ export function createNewSessionComposerAdapter(props: {
                         return { type: "session.created", attempt } as const
                       }
 
+                      const draftCompaction = getDraftCompactionModel()
+
+                      const entries: Array<[string, string | number | Record<string, string>]> = [
+                        ["planModel", planMetadata],
+                        ["executionModel", executionModel],
+                      ]
+
+                      if (draftCompaction?.kind === "auto") {
+                        entries.push(["compactionModel", "auto"])
+                      }
+
+                      if (draftCompaction?.kind === "model") {
+                        entries.push([
+                          "compactionModel",
+                          toSessionModelMetadata({
+                            providerID: draftCompaction.providerID,
+                            id: draftCompaction.modelID,
+                          }),
+                        ])
+                        entries.push(["compactionContextWindow", draftCompaction.contextWindow])
+                      }
+
+                      setDraftCompactionModel(undefined)
+
                       await serverSDK.api.session
                         .update({
                           sessionID: effect.sessionID,
-                          metadata: {
-                            planModel: planMetadata,
-                            executionModel,
-                          },
+                          metadata: Object.fromEntries(entries),
                         })
                         .catch(() => undefined)
 

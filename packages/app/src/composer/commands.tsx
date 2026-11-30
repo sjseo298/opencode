@@ -114,6 +114,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
 
   const compactionModel = createCompactionModelSelection({
     base: model,
+    sessionID: () => params.id,
     onPickModel: (picked) => {
       void dialog.show(() => (
         <DialogCompactionContextWindow

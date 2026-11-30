@@ -154,6 +154,7 @@ export const dict = {
   "composer.model.rolesTooltip": "View and configure Plan, Exec, and Compaction models",
   "composer.model.roleActive": "Active",
   "composer.model.roleGlobal": "Global",
+  "composer.model.roleSession": "Session",
   "composer.model.change": "Change",
   "composer.model.thinking": "Thinking",
   "composer.model.compactionAuto": "Auto (active model)",

@@ -362,8 +362,6 @@ type ParsedCompactionModel = {
   variant?: string
 }
 
-type CompactionOverride = { kind: "auto" } | { kind: "model"; ref: ParsedCompactionModel }
-
 const decodeCompactionString = Schema.decodeUnknownOption(Schema.String)
 
 const decodeCompactionObject = Schema.decodeUnknownOption(CompactionModelObjectSchema)
@@ -407,20 +405,30 @@ function parseCompactionModelRef(raw: CompactionModelConfig): ParsedCompactionMo
   return result
 }
 
-// Optimistic global overrides shared across composers until the server config syncs back.
-const [compactionOverride, setCompactionOverride] = createSignal<CompactionOverride | undefined>(undefined)
+export type DraftCompactionModel =
+  | { kind: "auto" }
+  | { kind: "model"; providerID: string; modelID: string; contextWindow: number }
 
-const [compactionContextOverride, setCompactionContextOverride] = createSignal<number | undefined>(undefined)
+const [draftCompactionModel, setDraftCompactionModelSignal] = createSignal<DraftCompactionModel | undefined>(undefined)
+
+export function getDraftCompactionModel() {
+  return draftCompactionModel()
+}
+
+export function setDraftCompactionModel(next: DraftCompactionModel | undefined) {
+  setDraftCompactionModelSignal(next)
+}
 
 export function createCompactionModelSelection(input: {
   base: ModelSelection
+  sessionID?: () => string | undefined
   onPickModel?: (picked: { providerID: string; modelID: string; label: string; suggestedContextWindow: number }) => void
 }): ModelSelection & {
   readonly isAuto: () => boolean
+  readonly isSessionOverride: () => boolean
   readonly raw: () => string
   readonly contextWindow: () => number
   readonly setWithContext: (next: { providerID: string; modelID: string }, contextWindow: number) => void
-  readonly setContextWindow: (contextWindow: number) => void
   readonly resetToAuto: () => void
 } {
   const data = useData()
@@ -470,19 +478,65 @@ export function createCompactionModelSelection(input: {
       .at(-1)
   })
 
-  const activeRef = createMemo(() => {
-    const override = compactionOverride()
+  const sessionRoles = createMemo(() => {
+    const sid = input.sessionID?.()
 
-    if (override?.kind === "auto") return undefined
+    if (!sid) return undefined
 
-    if (override?.kind === "model") return override.ref
+    return readSessionRoleModels(data.session.get(sid)?.metadata)
+  })
+
+  const isSessionOverride = createMemo(() => {
+    const sid = input.sessionID?.()
+
+    if (sid) return sessionRoles()?.compactionModel !== undefined
+
+    return draftCompactionModel() !== undefined
+  })
+
+  const activeRef = createMemo<ParsedCompactionModel | undefined>(() => {
+    const sid = input.sessionID?.()
+
+    if (sid) {
+      const roleModel = sessionRoles()?.compactionModel
+
+      if (roleModel === "auto") return undefined
+
+      if (roleModel) {
+        const ref: ParsedCompactionModel = { providerID: roleModel.providerID, modelID: roleModel.id }
+
+        if (roleModel.variant) ref.variant = roleModel.variant
+
+        return ref
+      }
+
+      return serverRef()
+    }
+
+    const draft = draftCompactionModel()
+
+    if (draft?.kind === "auto") return undefined
+
+    if (draft?.kind === "model") return { providerID: draft.providerID, modelID: draft.modelID }
 
     return serverRef()
   })
 
-  const activeContextWindow = createMemo(
-    () => compactionContextOverride() ?? serverContextWindow() ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW,
-  )
+  const activeContextWindow = createMemo(() => {
+    const sid = input.sessionID?.()
+
+    if (sid) {
+      return (
+        sessionRoles()?.compactionContextWindow ?? serverContextWindow() ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+      )
+    }
+
+    const draft = draftCompactionModel()
+
+    if (draft?.kind === "model") return draft.contextWindow
+
+    return serverContextWindow() ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+  })
 
   const resolveCurrent = () => {
     const ref = activeRef()
@@ -492,57 +546,44 @@ export function createCompactionModelSelection(input: {
     return input.base.list().find((item) => item.provider.id === ref.providerID && item.id === ref.modelID)
   }
 
-  const persistGlobal = (next: ParsedCompactionModel | undefined, contextWindow?: number) => {
-    setCompactionOverride(next ? { kind: "model", ref: next } : { kind: "auto" })
+  const persistForSession = (next: ParsedCompactionModel | undefined, contextWindow?: number) => {
+    const sid = input.sessionID?.()
 
-    if (contextWindow !== undefined) setCompactionContextOverride(contextWindow)
+    if (!sid) {
+      if (!next) {
+        setDraftCompactionModel({ kind: "auto" })
 
-    const value = next ? `${next.providerID}/${next.modelID}` : null
-    const directory = workspace().directory
+        return
+      }
 
-    const patch =
-      contextWindow !== undefined ? { model: value, context_window: contextWindow } : { model: value }
-
-    void sdk.api.experimental.config
-      .update({ compaction: patch })
-      .then(() => {
-        if (!directory) return
-
-        data.location.config.invalidate({ directory })
-
-        return data.location.config.sync({ directory }).catch(() => undefined)
+      setDraftCompactionModel({
+        kind: "model",
+        providerID: next.providerID,
+        modelID: next.modelID,
+        contextWindow: contextWindow ?? activeContextWindow(),
       })
-      .then(() => {
-        setCompactionOverride(undefined)
-        setCompactionContextOverride(undefined)
-      })
+
+      return
+    }
+
+    const session = data.session.get(sid)
+    const { compactionContextWindow: _prevCtx, ...baseMeta } = session?.metadata ?? {}
+
+    const nextMeta =
+      next && contextWindow !== undefined
+        ? {
+            ...baseMeta,
+            compactionModel: toSessionModelMetadata({ providerID: next.providerID, id: next.modelID }),
+            compactionContextWindow: contextWindow,
+          }
+        : {
+            ...baseMeta,
+            compactionModel: next ? toSessionModelMetadata({ providerID: next.providerID, id: next.modelID }) : "auto",
+          }
+
+    void sdk.api.session
+      .update({ sessionID: sid, metadata: nextMeta })
       .catch((cause: unknown) => {
-        setCompactionOverride(undefined)
-        setCompactionContextOverride(undefined)
-        showToast({
-          variant: "error",
-          title: language.t("common.requestFailed"),
-          description: formatServerError(cause, language.t),
-        })
-      })
-  }
-
-  const persistContextWindow = (contextWindow: number) => {
-    setCompactionContextOverride(contextWindow)
-    const directory = workspace().directory
-
-    void sdk.api.experimental.config
-      .update({ compaction: { context_window: contextWindow } })
-      .then(() => {
-        if (!directory) return
-
-        data.location.config.invalidate({ directory })
-
-        return data.location.config.sync({ directory }).catch(() => undefined)
-      })
-      .then(() => setCompactionContextOverride(undefined))
-      .catch((cause: unknown) => {
-        setCompactionContextOverride(undefined)
         showToast({
           variant: "error",
           title: language.t("common.requestFailed"),
@@ -561,6 +602,7 @@ export function createCompactionModelSelection(input: {
       return ref ? { providerID: ref.providerID, modelID: ref.modelID } : undefined
     },
     isAuto: () => activeRef() === undefined,
+    isSessionOverride,
     raw: () => {
       const ref = activeRef()
 
@@ -570,13 +612,12 @@ export function createCompactionModelSelection(input: {
     },
     contextWindow: activeContextWindow,
     setWithContext: (next, contextWindow) => {
-      persistGlobal({ providerID: next.providerID, modelID: next.modelID }, contextWindow)
+      persistForSession({ providerID: next.providerID, modelID: next.modelID }, contextWindow)
     },
-    setContextWindow: persistContextWindow,
-    resetToAuto: () => persistGlobal(undefined),
+    resetToAuto: () => persistForSession(undefined),
     set: (next) => {
       if (!next) {
-        persistGlobal(undefined)
+        persistForSession(undefined)
 
         return
       }
@@ -599,7 +640,7 @@ export function createCompactionModelSelection(input: {
         return
       }
 
-      persistGlobal({ providerID: next.providerID, modelID: next.modelID }, activeContextWindow())
+      persistForSession({ providerID: next.providerID, modelID: next.modelID }, activeContextWindow())
     },
   }
 }

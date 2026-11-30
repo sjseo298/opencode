@@ -956,7 +956,8 @@ function App() {
         category: "Agent",
         slash: { name: "modelCompaction" },
         run: () => {
-          dialog.replace(() => <DialogCompactionModel />)
+          const sessionID = route.data.type === "session" ? route.data.sessionID : undefined
+          dialog.replace(() => <DialogCompactionModel sessionID={sessionID} />)
         },
       },
       {

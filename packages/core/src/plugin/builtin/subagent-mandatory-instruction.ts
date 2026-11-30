@@ -1,4 +1,5 @@
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
+import { readSessionRoleModels } from "@opencode/schema/objectives"
 import { getObjectivesConfig } from "./objectives-model.js"
 import { CompactionHeuristic } from "../../session/compaction-heuristic.js"
 
@@ -344,13 +345,18 @@ export const Plugin = OpenCodePlugin.define({
       return hasParent
     }
 
-    function hasDedicatedCompactionModel(sessionModel?: { providerID?: string; id?: string }): boolean {
-      const configured = CompactionHeuristic.getConfiguredCompactionModel()
+    function hasDedicatedCompactionModel(session?: {
+      model?: { providerID?: string; id?: string }
+      metadata?: Parameters<typeof readSessionRoleModels>[0]
+    }): boolean {
+      const roles = readSessionRoleModels(session?.metadata)
+      if (roles.compactionModel === "auto") return false
+      const configured = roles.compactionModel ?? CompactionHeuristic.getConfiguredCompactionModel()
       if (!configured) return false
-      if (!sessionModel?.providerID || !sessionModel?.id) return true
+      if (!session?.model?.providerID || !session.model.id) return true
       return CompactionHeuristic.isDedicatedCompactionModel(configured, {
-        providerID: sessionModel.providerID,
-        id: sessionModel.id,
+        providerID: session.model.providerID,
+        id: session.model.id,
       })
     }
 
@@ -393,7 +399,7 @@ export const Plugin = OpenCodePlugin.define({
 
         if (event.messages && Array.isArray(event.messages) && event.messages.length > 0) {
           const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
-          if (!hasDedicatedCompactionModel(session?.model)) {
+          if (!hasDedicatedCompactionModel(session)) {
             const limit = getEffectiveContextLimit(session?.model)
             const safetyBuffer = Math.min(15_000, Math.floor(limit * 0.15))
             const ceiling = Math.max(10_000, limit - safetyBuffer)
@@ -420,7 +426,7 @@ export const Plugin = OpenCodePlugin.define({
 
       if (event.messages && Array.isArray(event.messages) && event.messages.length > 0) {
         const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
-        if (!hasDedicatedCompactionModel(session?.model)) {
+        if (!hasDedicatedCompactionModel(session)) {
           const limit = getEffectiveContextLimit(session?.model)
           const safetyBuffer = Math.min(15_000, Math.floor(limit * 0.15))
           const ceiling = Math.max(10_000, limit - safetyBuffer)

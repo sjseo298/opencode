@@ -1,6 +1,6 @@
 import { createMemo } from "solid-js"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
-import { isObjectivesExecutionPhase } from "@opencode/schema/objectives"
+import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import { useLocal } from "../context/local"
 import { useData } from "../context/data"
 import { useLocation } from "../context/location"
@@ -19,12 +19,36 @@ export function DialogModelRoles() {
   const route = useRoute()
   const dialog = useDialog()
 
-  const inExecution = createMemo(() => {
-    if (route.data.type !== "session") return false
-    return isObjectivesExecutionPhase(data.session.get(route.data.sessionID)?.metadata)
+  const sessionID = createMemo(() => (route.data.type === "session" ? route.data.sessionID : undefined))
+
+  const sessionRoles = createMemo(() => {
+    const sid = sessionID()
+    return sid ? readSessionRoleModels(data.session.get(sid)?.metadata) : undefined
   })
 
+  const inExecution = createMemo(() => {
+    const sid = sessionID()
+    if (!sid) return false
+    return isObjectivesExecutionPhase(data.session.get(sid)?.metadata)
+  })
+
+  const formatRef = (providerID: string, modelID: string, variant?: string) => {
+    const model = (data.location.model.list(location.ref) ?? []).find(
+      (item) => item.providerID === providerID && item.id === modelID,
+    )
+    const providerName =
+      (data.location.provider.list(location.ref) ?? []).find((item) => item.id === providerID)?.name ?? providerID
+    const name = model?.name || modelID
+    return `${providerName} / ${name}${variant ? ` (${variant})` : ""}`
+  }
+
   const compactionLabel = createMemo(() => {
+    const sessionCompaction = sessionRoles()?.compactionModel
+    if (sessionCompaction === "auto") return "Auto (active model)"
+    if (sessionCompaction) {
+      return formatRef(sessionCompaction.providerID, sessionCompaction.id, sessionCompaction.variant)
+    }
+
     const entries = data.location.config.list(location.ref) ?? []
     const configured = entries
       .flatMap((entry) => {
@@ -37,30 +61,31 @@ export function DialogModelRoles() {
     const [base, variant] = configured.split("#")
     const slash = base.indexOf("/")
     if (slash <= 0) return configured
-    const providerID = base.slice(0, slash)
-    const modelID = base.slice(slash + 1)
-    const model = (data.location.model.list(location.ref) ?? []).find(
-      (item) => item.providerID === providerID && item.id === modelID,
-    )
-    const providerName =
-      (data.location.provider.list(location.ref) ?? []).find((item) => item.id === providerID)?.name ?? providerID
-    const name = model?.name || modelID
-    return `${providerName} / ${name}${variant ? ` (${variant})` : ""}`
+    return formatRef(base.slice(0, slash), base.slice(slash + 1), variant)
   })
 
   const compactionContextLabel = createMemo(() => {
+    const sessionCompaction = sessionRoles()?.compactionModel
+    const isOverride = sessionCompaction !== undefined
+    const scope = isOverride ? "Session" : "Global"
+    if (sessionCompaction === "auto") return scope
+
     const entries = data.location.config.list(location.ref) ?? []
-    const configuredModel = entries.some((entry) => entry.type === "document" && Boolean(entry.info.compaction?.model))
-    if (!configuredModel) return "Global"
+    const hasModel =
+      Boolean(sessionCompaction) || entries.some((entry) => entry.type === "document" && Boolean(entry.info.compaction?.model))
+    if (!hasModel) return scope
+
     const ctx =
+      sessionRoles()?.compactionContextWindow ??
       entries
         .flatMap((entry) => {
           if (entry.type !== "document" || entry.info.compaction?.context_window === undefined) return []
           return [entry.info.compaction.context_window]
         })
-        .at(-1) ?? ConfigCompaction.DEFAULT_CONTEXT_WINDOW
+        .at(-1) ??
+      ConfigCompaction.DEFAULT_CONTEXT_WINDOW
     const short = ctx >= 1_048_576 && ctx % 1_048_576 === 0 ? `${ctx / 1_048_576}M` : `${Math.round(ctx / 1_024)}k`
-    return `${short} ctx · Global`
+    return `${short} ctx · ${scope}`
   })
 
   const options = createMemo(() => {
@@ -92,7 +117,7 @@ export function DialogModelRoles() {
         title: "Compaction",
         description: compactionLabel(),
         footer: compactionContextLabel(),
-        onSelect: () => dialog.replace(() => <DialogCompactionModel />),
+        onSelect: () => dialog.replace(() => <DialogCompactionModel sessionID={sessionID()} />),
       },
     ]
   })
