@@ -628,7 +628,12 @@ function ChatgptPlanFooter() {
   )
 }
 
-export function DialogSelectModel(props: { provider?: string; model?: ModelState; title?: string }) {
+export function DialogSelectModel(props: {
+  provider?: string
+  model?: ModelState
+  title?: string
+  keepOpenOnSelect?: boolean
+}) {
   const dialog = useDialog()
   const language = useLanguage()
 
@@ -638,7 +643,8 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     onSelect: () => {
       pendingPlace = undefined
       dispatch({ type: "dismissed" })
-      dialog.close()
+
+      if (!props.keepOpenOnSelect) dialog.close()
     },
   })
 

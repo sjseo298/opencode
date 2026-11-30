@@ -115,17 +115,15 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const compactionModel = createCompactionModelSelection({
     base: model,
     onPickModel: (picked) => {
-      queueMicrotask(() => {
-        void dialog.show(() => (
-          <DialogCompactionContextWindow
-            modelLabel={picked.label}
-            initialTokens={picked.suggestedContextWindow}
-            onConfirm={(tokens) => {
-              compactionModel.setWithContext({ providerID: picked.providerID, modelID: picked.modelID }, tokens)
-            }}
-          />
-        ))
-      })
+      void dialog.show(() => (
+        <DialogCompactionContextWindow
+          modelLabel={picked.label}
+          initialTokens={picked.suggestedContextWindow}
+          onConfirm={(tokens) => {
+            compactionModel.setWithContext({ providerID: picked.providerID, modelID: picked.modelID }, tokens)
+          }}
+        />
+      ))
     },
   })
 
@@ -138,7 +136,9 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   }
 
   const chooseCompactionModel = () => {
-    void dialog.show(() => <DialogSelectModel model={compactionModel} title={language.t("command.model.compaction")} />)
+    void dialog.show(() => (
+      <DialogSelectModel model={compactionModel} title={language.t("command.model.compaction")} keepOpenOnSelect />
+    ))
   }
 
   const chooseVariant = async () => {

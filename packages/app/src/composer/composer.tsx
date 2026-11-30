@@ -60,24 +60,21 @@ export function Composer(props: {
   const compactionSelection = createCompactionModelSelection({
     base: props.model.model.selection,
     onPickModel: (picked) => {
-      // Defer opening the mandatory context window dialog until the model select dialog closes.
-      queueMicrotask(() => {
-        void dialog.show(
-          () => (
-            <DialogCompactionContextWindow
-              modelLabel={picked.label}
-              initialTokens={picked.suggestedContextWindow}
-              onConfirm={(tokens) => {
-                compactionSelection.setWithContext(
-                  { providerID: picked.providerID, modelID: picked.modelID },
-                  tokens,
-                )
-              }}
-            />
-          ),
-          props.model.restoreFocus,
-        )
-      })
+      void dialog.show(
+        () => (
+          <DialogCompactionContextWindow
+            modelLabel={picked.label}
+            initialTokens={picked.suggestedContextWindow}
+            onConfirm={(tokens) => {
+              compactionSelection.setWithContext(
+                { providerID: picked.providerID, modelID: picked.modelID },
+                tokens,
+              )
+            }}
+          />
+        ),
+        props.model.restoreFocus,
+      )
     },
   })
 
@@ -271,9 +268,12 @@ function ComposerRoleModelsControl(props: {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  const openRoleDialog = (model: ComposerModel["model"]["selection"], title: string) => {
+  const openRoleDialog = (model: ComposerModel["model"]["selection"], title: string, keepOpenOnSelect = false) => {
     setOpen(false)
-    void dialog.show(() => <DialogSelectModel model={model} title={title} />, props.onClose)
+    void dialog.show(
+      () => <DialogSelectModel model={model} title={title} keepOpenOnSelect={keepOpenOnSelect} />,
+      props.onClose,
+    )
   }
 
   return (
@@ -408,7 +408,7 @@ function ComposerRoleModelsControl(props: {
                       ]
                     : []),
                 ]}
-                onChange={() => openRoleDialog(props.compactionSelection, language.t("command.model.compaction"))}
+                onChange={() => openRoleDialog(props.compactionSelection, language.t("command.model.compaction"), true)}
               />
             </div>
           </Popover.Content>
