@@ -253,6 +253,9 @@ export const Info = Schema.Struct({
       model: Schema.optional(Schema.String).annotate({
         description: "Model to use for conversation compaction; 'active' uses the session's active model",
       }),
+      context_window: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+        description: "Available context window in tokens for the dedicated compaction model (default: 262144 = 256k)",
+      }),
     }),
   ).annotate({ description: "Conversation compaction settings" }),
   objectives: Schema.optional(

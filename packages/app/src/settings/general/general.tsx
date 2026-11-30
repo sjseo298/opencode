@@ -193,8 +193,9 @@ export const CompactionModelSetting: Component<{
                 modelLabel={option.name}
                 initialTokens={props.controller.contextWindow()}
                 onConfirm={(tokens) => {
-                  props.controller.select(option.value)
-                  props.controller.selectContextWindow(tokens)
+                  void Promise.resolve(props.controller.select(option.value)).then(() =>
+                    props.controller.selectContextWindow(tokens),
+                  )
                 }}
               />
             ))

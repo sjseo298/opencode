@@ -5,6 +5,9 @@ import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/sch
 import type { ModelSelection } from "@/providers/models/selection"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
+import { formatServerError } from "@/runtime/server/errors"
+import { useLanguage } from "@/runtime/i18n/language"
+import { showToast } from "@/shell/notifications/toast"
 import { useWorkspaceLocation } from "@/workspaces/location"
 
 const PLAN_STORAGE_KEY = "opencode.roleModels.plan"
@@ -423,6 +426,7 @@ export function createCompactionModelSelection(input: {
   const data = useData()
   const sdk = useServerSDK()
   const workspace = useWorkspaceLocation()
+  const language = useLanguage()
 
   createEffect(() => {
     const directory = workspace().directory
@@ -508,9 +512,14 @@ export function createCompactionModelSelection(input: {
         setCompactionOverride(undefined)
         setCompactionContextOverride(undefined)
       })
-      .catch(() => {
+      .catch((cause: unknown) => {
         setCompactionOverride(undefined)
         setCompactionContextOverride(undefined)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
       })
   }
 
@@ -524,7 +533,14 @@ export function createCompactionModelSelection(input: {
         if (directory) return data.location.config.sync({ directory }).catch(() => undefined)
       })
       .then(() => setCompactionContextOverride(undefined))
-      .catch(() => setCompactionContextOverride(undefined))
+      .catch((cause: unknown) => {
+        setCompactionContextOverride(undefined)
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: formatServerError(cause, language.t),
+        })
+      })
   }
 
   return {

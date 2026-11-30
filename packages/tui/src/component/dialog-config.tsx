@@ -1143,14 +1143,20 @@ export function DialogCompactionModel(props: { onClose?: () => void }) {
       contextWindow !== undefined
         ? { model: modelValue === "active" ? null : modelValue, context_window: contextWindow }
         : { model: modelValue === "active" ? null : modelValue }
-    void Promise.all([
-      config.update((draft) => {
-        if (!draft.compaction || typeof draft.compaction !== "object") draft.compaction = {}
-        draft.compaction.model = modelValue
-        if (contextWindow !== undefined) draft.compaction.context_window = contextWindow
-      }),
-      client.api.experimental.config.update({ compaction: patch }),
-    ])
+    void client.api.experimental.config
+      .update({ compaction: patch })
+      .then(() =>
+        Promise.all([
+          config
+            .update((draft) => {
+              if (!draft.compaction || typeof draft.compaction !== "object") draft.compaction = {}
+              draft.compaction.model = modelValue
+              if (contextWindow !== undefined) draft.compaction.context_window = contextWindow
+            })
+            .catch(() => undefined),
+          data.location.config.sync(location.ref).catch(() => undefined),
+        ]),
+      )
       .catch(toast.error)
       .finally(() => {
         if (props.onClose) return props.onClose()
