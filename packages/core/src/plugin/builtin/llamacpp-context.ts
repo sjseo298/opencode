@@ -18,6 +18,8 @@ export type PropsResponse = {
   parallel?: unknown
   max_subagents?: unknown
   kv_unified?: unknown
+  model_path?: unknown
+  model_alias?: unknown
 }
 
 export type ContextInfo = {
@@ -26,6 +28,55 @@ export type ContextInfo = {
   totalSlots?: number
   maxSubagents?: number
   kvUnified?: boolean
+  modelPath?: string
+  modelAlias?: string
+}
+
+function normalizeModelToken(raw: string): string {
+  const base = raw.split(/[\\/]/).filter(Boolean).at(-1) ?? raw
+  return base
+    .replace(/\.gguf$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+}
+
+/**
+ * Verifies that the model currently loaded on the local server (as reported by `/props` or `/status`)
+ * matches the requested `modelID`. Prevents stamping an outgoing model's `n_ctx` onto an incoming
+ * model during a proxy hot-swap (e.g. `llamacppselector`).
+ * Returns `true` when the server omits model identity metadata (plain llama-server / legacy mocks).
+ */
+export function matchesReportedModel(
+  requestedModelID: string,
+  reported: Pick<ContextInfo, "modelPath" | "modelAlias">,
+): boolean {
+  const hasPath = typeof reported.modelPath === "string" && reported.modelPath.trim().length > 0
+  const hasAlias = typeof reported.modelAlias === "string" && reported.modelAlias.trim().length > 0
+  if (!hasPath && !hasAlias) return true
+
+  const reqBase = normalizeModelToken(requestedModelID)
+  if (!reqBase) return true
+
+  if (hasPath) {
+    const pathBase = normalizeModelToken(reported.modelPath!)
+    if (pathBase && pathBase === reqBase) return true
+  }
+
+  if (hasAlias) {
+    const aliasNorm = normalizeModelToken(reported.modelAlias!)
+    if (
+      aliasNorm.length >= 4 &&
+      (aliasNorm === reqBase ||
+        aliasNorm.endsWith(`-${reqBase}`) ||
+        aliasNorm.includes(reqBase) ||
+        reqBase.includes(aliasNorm))
+    ) {
+      return true
+    }
+  }
+
+  return false
 }
 
 export type CacheEntry = {
@@ -103,6 +154,7 @@ export type StatusResponse = {
     parallel?: unknown
     max_subagents?: unknown
     kv_unified?: unknown
+    active_alias?: unknown
   }
   kv_unified?: unknown
 }
@@ -113,6 +165,8 @@ export async function fetchContextInfo(baseURL: string, timeoutMs = 3_000): Prom
   let totalSlots: number | undefined
   let maxSubagents: number | undefined
   let kvUnified: boolean | undefined
+  let modelPath: string | undefined
+  let modelAlias: string | undefined
 
   const pUrl = propsUrl(baseURL)
   if (pUrl) {
@@ -120,6 +174,12 @@ export async function fetchContextInfo(baseURL: string, timeoutMs = 3_000): Prom
       const res = await fetch(pUrl, { signal: AbortSignal.timeout(timeoutMs) })
       if (res.ok) {
         const body = (await res.json()) as PropsResponse
+        if (typeof body.model_path === "string" && body.model_path.trim().length > 0) {
+          modelPath = body.model_path.trim()
+        }
+        if (typeof body.model_alias === "string" && body.model_alias.trim().length > 0) {
+          modelAlias = body.model_alias.trim()
+        }
         const value = body.default_generation_settings?.n_ctx ?? body.n_ctx
         if (typeof value === "number" && Number.isFinite(value) && value > 0) {
           limit = value
@@ -211,6 +271,10 @@ export async function fetchContextInfo(baseURL: string, timeoutMs = 3_000): Prom
           totalSlots = maxSubagents + 1
         }
 
+        if (modelAlias === undefined && typeof body.model?.active_alias === "string" && body.model.active_alias.trim().length > 0) {
+          modelAlias = body.model.active_alias.trim()
+        }
+
         if (kvUnified === undefined) {
           const rawKvUnified =
             body.kv_unified ??
@@ -254,7 +318,7 @@ export async function fetchContextInfo(baseURL: string, timeoutMs = 3_000): Prom
     }
   }
 
-  return { limit, used, totalSlots, maxSubagents, kvUnified }
+  return { limit, used, totalSlots, maxSubagents, kvUnified, modelPath, modelAlias }
 }
 
 export async function fetchContextLimit(baseURL: string, timeoutMs = 3_000): Promise<number | undefined> {
@@ -659,6 +723,9 @@ export const Plugin = OpenCodePlugin.define({
         (pID === "lmstudio" ? "http://127.0.0.1:1234" : "http://127.0.0.1:8080")
 
       const detected = await fetchContextInfo(baseURL, timeoutMs)
+      if (!matchesReportedModel(mID, detected)) {
+        return { updated: false }
+      }
       const effectiveLimit =
         !input.force && dynamicStore.isManualOverride?.(key)
           ? (dynamicStore.getLimit(key) ?? detected.limit)

@@ -3,6 +3,7 @@ import plugin, {
   propsUrl,
   fetchContextLimit,
   fetchContextInfo,
+  matchesReportedModel,
   getOrCreateDynamicContextStore,
 } from "../../../src/plugin/builtin/llamacpp-context.js"
 
@@ -412,6 +413,122 @@ describe("llamacpp-context", () => {
       expect(syntheticMessages.length).toBe(1)
       expect(syntheticMessages[0].text).toContain("65,536 tokens")
       expect(syntheticMessages[0].resume).toBe(false)
+    })
+
+    test("matchesReportedModel detects model mismatches during proxy hot-swap", () => {
+      // Missing metadata stays backward-compatible
+      expect(matchesReportedModel("gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", {})).toBe(true)
+
+      // Exact matching GGUF path / alias
+      expect(
+        matchesReportedModel("gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", {
+          modelPath: "/Volumes/Samsung2T/lmstudio/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+          modelAlias: "unsloth-Qwen3-6-35B-A3B-MTP-GGUF-Qwen3-6-35B-A3B-UD-Q4_K_XL",
+        }),
+      ).toBe(true)
+
+      // Outgoing Inkling model must NOT match incoming Qwen3.6 compactor
+      expect(
+        matchesReportedModel("gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", {
+          modelPath: "/Volumes/Samsung2T/lmstudio/unsloth/Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ4_XS.gguf",
+          modelAlias: "unsloth-Inkling-2-Mini-GGUF-Inkling-2-Mini-UD-IQ4_XS",
+        }),
+      ).toBe(false)
+
+      // Different quant of same family must NOT cross-contaminate
+      expect(
+        matchesReportedModel("gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", {
+          modelPath: "/Volumes/Samsung2T/lmstudio/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/Qwen3.6-35B-A3B-UD-Q5_K_S.gguf",
+          modelAlias: "unsloth-Qwen3-6-35B-A3B-MTP-GGUF-Qwen3-6-35B-A3B-UD-Q5_K_S",
+        }),
+      ).toBe(false)
+    })
+
+    test("does not stamp outgoing model n_ctx onto incoming model before proxy hot-swap completes", async () => {
+      delete (globalThis as any).__OPENCODE_DYNAMIC_CONTEXT__
+      let loadedModel = "inkling"
+      using server = Bun.serve({
+        port: 0,
+        fetch(req) {
+          const url = new URL(req.url)
+          if (url.pathname === "/props") {
+            if (loadedModel === "inkling") {
+              return Response.json({
+                n_ctx: 211968,
+                model_path: "/models/Inkling-2-Mini-UD-IQ4_XS.gguf",
+                model_alias: "unsloth-Inkling-2-Mini-UD-IQ4_XS",
+              })
+            }
+            return Response.json({
+              n_ctx: 262144,
+              model_path: "/models/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+              model_alias: "unsloth-Qwen3-6-35B-A3B-UD-Q4_K_XL",
+            })
+          }
+          return new Response("not found", { status: 404 })
+        },
+      })
+
+      let reloadCount = 0
+      const sessionHooks: Record<string, any> = {}
+      const mockCtx: any = {
+        options: {},
+        model: {
+          transform: async (fn: any) => {
+            fn({
+              provider: {
+                get: () => ({
+                  provider: {
+                    settings: { baseURL: server.url.toString() },
+                  },
+                }),
+              },
+              get: () => ({ limit: { context: 262144, output: 131072 } }),
+              update: () => {},
+            })
+          },
+          reload: async () => {
+            reloadCount += 1
+          },
+        },
+        session: {
+          hook: async (name: string, fn: any) => {
+            sessionHooks[name] = fn
+          },
+          get: async () => ({
+            model: { providerID: "llamacpp", id: "gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" },
+          }),
+          synthetic: async () => {},
+        },
+        command: {
+          transform: async () => {},
+        },
+      }
+
+      await plugin.setup(mockCtx)
+
+      const targetID = "gguf/unsloth/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+      // Request arrives before proxy hot-swaps away from Inkling (211,968)
+      await sessionHooks["model.request"]({
+        sessionID: "ses-hotswap-1",
+        baseURL: server.url.toString(),
+        model: { providerID: "llamacpp", id: targetID },
+      })
+
+      const store = getOrCreateDynamicContextStore()
+      expect(store.getLimit(`llamacpp/${targetID}`)).toBeUndefined()
+      expect(reloadCount).toBe(0)
+
+      // Once proxy hot-swaps to Qwen3.6 (262,144), the very next check applies 262,144 (no stale cache!)
+      loadedModel = "qwen36"
+      await sessionHooks["model.request"]({
+        sessionID: "ses-hotswap-1",
+        baseURL: server.url.toString(),
+        model: { providerID: "llamacpp", id: targetID },
+      })
+
+      expect(store.getLimit(`llamacpp/${targetID}`)).toBe(262144)
+      expect(reloadCount).toBe(1)
     })
   })
 })

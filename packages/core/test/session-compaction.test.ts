@@ -2419,3 +2419,35 @@ it.effect("fails immediately on length finish when usage was well below the cont
     }
   }),
 )
+
+it.effect("applies configured compaction context_window to model limit so output tokens are not clamped to 1024", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const providerID = Provider.ID.make("test")
+    const sessionID = Session.ID.make("ses_dedicated_window_override")
+    const session = yield* insertSession(sessionID)
+    const activeRef = Model.Ref.make({ providerID, id: Model.ID.make("summary-model") })
+    const configuredRef = Model.Ref.make({ providerID, id: Model.ID.make("dedicated-compactor") })
+
+    // dedicatedCompactionModel has catalog limit.context = 200_000.
+    // Configuring context_window = 262_144 makes cap = 222_823 (> 200_000).
+    // Without applying effectiveLimit to the resolved model, outputLimit(200_000, 222_823) clamps maxTokens to 1_024.
+    yield* compaction.transform((editor) => editor.configure({ model: configuredRef, context_window: 262_144 }))
+    try {
+      const messages = [textUser("Summarize conversation with dedicated compactor larger window.")]
+      const currentContext = loaded({ ...session, model: activeRef }, messages)
+      const outcome = yield* compaction.compact({
+        reason: "manual",
+        context: currentContext,
+        inputID: SessionMessage.ID.create(),
+      })
+      expect(outcome).toEqual({ status: "completed" })
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.maxTokens).toBeGreaterThan(1_024)
+      expect(requests[0]?.maxTokens).toBe(16_000)
+    } finally {
+      yield* compaction.transform((editor) => editor.configure({ model: undefined, context_window: undefined }))
+    }
+  }),
+)

@@ -379,7 +379,8 @@ export const layer = Layer.effect(
       const cap = Number.isFinite(ceiling)
         ? Math.max(RESERVE_MIN, ceiling)
         : calculateCeiling({ ...effectiveLimit, context: UNKNOWN_WINDOW }, buffer)
-      return { context: model === context.model ? context : { ...context, model }, cap }
+      const resolvedModel = effectiveLimit === model.limit ? model : { ...model, limit: effectiveLimit }
+      return { context: resolvedModel === context.model ? context : { ...context, model: resolvedModel }, cap }
     })
 
     const compact = Effect.fn("SessionCompaction.compact")(function* (trigger: Trigger): Effect.fn.Return<Outcome> {
@@ -1469,13 +1470,13 @@ const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["l
   const current = request.maxTokens
   if (current === undefined) return request
   const input = size ?? { measured: 0, estimated: estimateRequest(request) }
-  const maxTokens = Math.min(
-    current,
-    Math.max(
-      SessionModelRequest.outputLimit(limit, input),
-      Math.min(SUMMARY_OUTPUT_FLOOR, SessionModelRequest.outputLimit(limit, { measured: total(input), estimated: 0 })),
-    ),
+  const available = Math.max(
+    SessionModelRequest.outputLimit(limit, input),
+    Math.min(SUMMARY_OUTPUT_FLOOR, SessionModelRequest.outputLimit(limit, { measured: total(input), estimated: 0 })),
   )
+  // Avoid remaining trapped at OUTPUT_TOKEN_MIN (1024) when `prepare` was sized against a larger
+  // budget than the actual prompt, leaving ample room in the window for the summary.
+  const maxTokens = current <= 1_024 && available > current ? available : Math.min(current, available)
   if (maxTokens === current) return request
   return { ...request, maxTokens }
 }
