@@ -1,12 +1,13 @@
 import { describe, test, expect } from "bun:test"
 import { Plugin } from "../../../src/plugin/builtin/antigravity/index.js"
 import { generatePKCE, authorizeAntigravity } from "../../../src/plugin/builtin/antigravity/antigravity/oauth.js"
-import { ANTIGRAVITY_ENDPOINT, ANTIGRAVITY_SCOPES } from "../../../src/plugin/builtin/antigravity/constants.js"
+import { ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION, ANTIGRAVITY_ENDPOINT, ANTIGRAVITY_SCOPES } from "../../../src/plugin/builtin/antigravity/constants.js"
 import { AntigravityConfigSchema, DEFAULT_CONFIG } from "../../../src/plugin/builtin/antigravity/plugin/config/schema.js"
 import { loadConfig } from "../../../src/plugin/builtin/antigravity/plugin/config/loader.js"
 import { parseRateLimitReason } from "../../../src/plugin/builtin/antigravity/plugin/accounts.js"
 import { splitOverflowSystemInstruction } from "../../../src/plugin/builtin/antigravity/plugin/request.js"
-import { __testExports } from "../../../src/plugin/builtin/antigravity/plugin.js"
+import { wrapToolsAsFunctionDeclarations } from "../../../src/plugin/builtin/antigravity/plugin/transform/gemini.js"
+import { __testExports, createAntigravityPlugin } from "../../../src/plugin/builtin/antigravity/plugin.js"
 
 describe("Antigravity Builtin Plugin", () => {
   test("plugin is defined with correct ID", () => {
@@ -186,5 +187,137 @@ describe("Antigravity Builtin Plugin", () => {
     expect(contents[0]!.parts[0]!.text).toContain("Rule 2: Keep tests passing.")
     expect(contents[1]!.role).toBe("model")
     expect(contents[2]!.parts[0]!.text).toBe("hola")
+  })
+
+  test("google_search tool is removed and Gemini transform strips Google Search grounding", async () => {
+    const legacy = await createAntigravityPlugin("google")({
+      client: {
+        app: { log: async () => undefined },
+        auth: { set: async () => undefined },
+        tui: { showToast: async () => undefined },
+        session: {
+          prompt: async () => undefined,
+          abort: async () => undefined,
+          messages: async () => undefined,
+        },
+      },
+      directory: process.cwd(),
+      runtimeVersion: 2,
+    })
+    try {
+      expect("tool" in legacy).toBe(false)
+    } finally {
+      await legacy.dispose?.()
+    }
+
+    const payload: Record<string, unknown> = {
+      tools: [
+        { googleSearch: {} },
+        { name: "google_search", description: "Search Google" },
+        { name: "browse_navigate", description: "Navigate in user browser", parameters: { type: "OBJECT", properties: {} } },
+      ],
+    }
+    const result = wrapToolsAsFunctionDeclarations(payload)
+    expect(result.wrappedFunctionCount).toBe(1)
+    expect(result.passthroughToolCount).toBe(0)
+    expect(payload.tools).toEqual([
+      {
+        functionDeclarations: [
+          {
+            name: "browse_navigate",
+            description: "Navigate in user browser",
+            parameters: { type: "OBJECT", properties: {} },
+          },
+        ],
+      },
+    ])
+  })
+
+  test("AntigravityV2Plugin does not register google_search and instructs Antigravity models to use browse", async () => {
+    const registeredTools: string[] = []
+    const contextHooks: Array<(event: { model: { providerID: string; id: string }; system: Array<{ type: string; text: string }> }) => void> = []
+    const noopRegistration = { dispose: async () => undefined }
+
+    const cleanup = await Plugin.setup({
+      location: { directory: process.cwd() },
+      options: { discoverModels: false },
+      storage: {
+        get: async () => undefined,
+        set: async () => undefined,
+        remove: async () => undefined,
+      },
+      integration: {
+        transform: async () => noopRegistration,
+        connection: {
+          active: async () => undefined,
+          resolve: async () => undefined,
+          status: async () => undefined,
+        },
+      },
+      event: {
+        subscribe: ({ signal }: { signal: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) return resolve()
+              signal.addEventListener("abort", () => resolve(), { once: true })
+            })
+          },
+        }),
+      },
+      provider: {
+        transform: async () => noopRegistration,
+        reload: async () => undefined,
+      },
+      model: {
+        transform: async () => noopRegistration,
+        reload: async () => undefined,
+      },
+      aisdk: {
+        hook: async () => noopRegistration,
+      },
+      tool: {
+        transform: async (fn: (editor: { add: (def: { name: string }) => void }) => void) => {
+          fn({ add: (def) => registeredTools.push(def.name) })
+          return noopRegistration
+        },
+      },
+      session: {
+        hook: async (name: string, handler: (event: any) => void) => {
+          if (name === "context") contextHooks.push(handler)
+          return noopRegistration
+        },
+      },
+      rpc: {
+        register: async () => noopRegistration,
+      },
+    } as any)
+
+    try {
+      expect(registeredTools).not.toContain("google_search")
+      expect(contextHooks.length).toBe(1)
+
+      const antigravityEvent = {
+        model: { providerID: "google", id: "antigravity-gemini-3-pro" },
+        system: [] as Array<{ type: string; text: string }>,
+      }
+      contextHooks[0]!(antigravityEvent)
+      expect(antigravityEvent.system).toEqual([{ type: "text", text: ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION }])
+      expect(ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION).toContain("browse")
+      expect(ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION).toContain("user's browser")
+
+      // Idempotent on repeated calls
+      contextHooks[0]!(antigravityEvent)
+      expect(antigravityEvent.system.length).toBe(1)
+
+      // Does not affect non-Antigravity models
+      const otherEvent = {
+        model: { providerID: "google", id: "gemini-2.5-pro" },
+        system: [] as Array<{ type: string; text: string }>,
+      }
+      contextHooks[0]!(otherEvent)
+      expect(otherEvent.system).toEqual([])
+    } finally {
+      await cleanup?.()
+    }
   })
 })

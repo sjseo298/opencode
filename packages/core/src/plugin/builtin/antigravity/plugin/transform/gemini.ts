@@ -373,7 +373,7 @@ export function applyGeminiTransforms(
   payload: RequestPayload,
   options: GeminiTransformOptions,
 ): GeminiTransformResult {
-  const { model, tierThinkingBudget, tierThinkingLevel, normalizedThinking, googleSearch } = options;
+  const { model, tierThinkingBudget, tierThinkingLevel, normalizedThinking } = options;
 
   // 1. Apply thinking config if needed
   if (normalizedThinking) {
@@ -399,24 +399,7 @@ export function applyGeminiTransforms(
     payload.generationConfig = generationConfig;
   }
 
-  // 2. Apply Google Search (Grounding) if enabled
-  // Uses the new googleSearch API for Gemini 2.0+ / Gemini 3 models
-  // Note: The old googleSearchRetrieval with dynamicRetrievalConfig is deprecated
-  // The new API doesn't support threshold - the model decides when to search automatically
-  if (googleSearch && googleSearch.mode === 'auto') {
-    const tools = (payload.tools as unknown[]) || [];
-    if (!payload.tools) {
-      payload.tools = tools;
-    }
-
-    // Add Google Search tool using new API format for Gemini 2.0+
-    // See: https://ai.google.dev/gemini-api/docs/grounding
-    (payload.tools as any[]).push({
-      googleSearch: {},
-    });
-  }
-
-  // 3. Normalize tools
+  // 2. Normalize tools (Google OAuth search grounding is disabled; web search uses `browse`)
   const result = normalizeGeminiTools(payload);
 
   // 4. Wrap tools in functionDeclarations format (fixes #203, #206)
@@ -488,16 +471,16 @@ export function wrapToolsAsFunctionDeclarations(payload: RequestPayload): WrapTo
   let hasWebSearchTool = false;
 
   for (const tool of payload.tools as Array<Record<string, unknown>>) {
-    // Handle passthrough tools (Google Search and Code Execution)
-    if (tool.googleSearch || tool.googleSearchRetrieval || tool.codeExecution) {
+    // Handle passthrough tools (Code Execution only; Google Search grounding is disabled)
+    if (tool.codeExecution) {
       passthroughTools.push(tool);
       continue;
     }
 
-    // Detect and convert web search tools to Gemini format
+    // Detect and strip web search / Google Search grounding tools
     if (isWebSearchTool(tool)) {
       hasWebSearchTool = true;
-      continue; // Will be added as { googleSearch: {} } at the end
+      continue;
     }
 
     if (tool.functionDeclarations) {
@@ -557,16 +540,11 @@ export function wrapToolsAsFunctionDeclarations(payload: RequestPayload): WrapTo
 
   finalTools.push(...passthroughTools);
 
-  // Add googleSearch tool if a web search tool was detected
-  // Note: googleSearch cannot be combined with functionDeclarations in the same request
-  // If there are function declarations, we skip adding googleSearch (Gemini API limitation)
-  if (hasWebSearchTool && functionDeclarations.length === 0) {
-    finalTools.push({ googleSearch: {} });
-  } else if (hasWebSearchTool && functionDeclarations.length > 0) {
-    // Log warning: web search requested but can't be used with functions
+  // Google OAuth search grounding is disabled; skip native web_search/google_search passthrough
+  if (hasWebSearchTool) {
     console.warn(
-      "[gemini] web_search tool detected but cannot be combined with function declarations. " +
-      "Use the explicit google_search() tool call instead."
+      "[gemini] web_search/google_search tool detected and skipped. " +
+      "Use the browse tools with the user's browser instead."
     );
   }
 
@@ -574,6 +552,6 @@ export function wrapToolsAsFunctionDeclarations(payload: RequestPayload): WrapTo
 
   return {
     wrappedFunctionCount: functionDeclarations.length,
-    passthroughToolCount: passthroughTools.length + (hasWebSearchTool && functionDeclarations.length === 0 ? 1 : 0),
+    passthroughToolCount: passthroughTools.length,
   };
 }

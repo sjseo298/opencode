@@ -3,14 +3,13 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plugin"
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
+import { ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION } from "./constants.ts"
 import { createAntigravityPlugin } from "./plugin.ts"
-import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
+import { formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
 import { OPENCODE_V2_MODEL_DEFINITIONS, buildAccountModelDefinitions, ModelCatalogCacheSchema } from "./plugin/config/models-v2.ts"
 import { accountID, accountPoolIdentity, accountCredentialsIdentity, loadManagedAccounts, registerAccountManagement } from "./plugin/account-management.ts"
 import { checkAccountsQuota, type AvailableModel } from "./plugin/quota.ts"
 import { createLogger } from "./plugin/logger.ts"
-import { ensureProjectContext } from "./plugin/project.ts"
-import { executeSearch, type SearchArgs } from "./plugin/search.ts"
 import { startOAuthListener, type OAuthListener } from "./plugin/server.ts"
 import { loadAccounts, matchesAccountToken, saveAccountCredentials, updateAccountCredentials, updateAccounts, type AccountMetadataV3 } from "./plugin/storage.ts"
 import { AntigravityTokenRefreshError, refreshAccessToken } from "./plugin/token.ts"
@@ -618,44 +617,10 @@ export const AntigravityV2Plugin = Plugin.define({
         })
       }, { providerID: PROVIDER_ID }))
 
-      registrations.push(await ctx.tool.transform((editor) => {
-        editor.add({
-          name: "google_search",
-          description: "Search Google for current information and analyze URLs. Include URLs from the question in the urls argument.",
-          input: {
-            type: "object",
-            properties: {
-              query: { type: "string", minLength: 1 },
-              urls: { type: "array", items: { type: "string" } },
-              thinking: { type: "boolean", default: true },
-            },
-            required: ["query"],
-            additionalProperties: false,
-          },
-          async execute(input, context) {
-            return runCredentialOperation(async () => {
-              const signal = AbortSignal.any([context.signal, lifetime.signal, requestLifetime.signal])
-              signal.throwIfAborted()
-              const args = input as SearchArgs
-              if (!args || typeof args.query !== "string" || !args.query.trim()) throw new Error("A search query is required")
-              const resolved = await resolveAuth()
-              let auth = resolved?.auth
-              if (!auth) return { content: "Connect Google with Antigravity OAuth to use Google Search." }
-              const metadata = resolved?.accountID ? { antigravityAccountId: resolved.accountID } : undefined
-              if (!auth.access || accessTokenExpired(auth)) {
-                const previous = oauthCredential(auth, metadata)
-                auth = await refreshAccessToken(auth, client, PROVIDER_ID)
-                if (auth) await rememberAuth(auth, undefined, previous)
-              }
-              if (!auth?.access) throw new Error("Antigravity token refresh failed; please sign in again")
-              signal.throwIfAborted()
-              const project = await ensureProjectContext(auth)
-              if (project.auth.refresh !== auth.refresh) await rememberAuth(project.auth, undefined, oauthCredential(auth, metadata))
-              signal.throwIfAborted()
-              return { content: await executeSearch(args, auth.access, project.effectiveProjectId, signal) }
-            })
-          },
-        })
+      registrations.push(await ctx.session.hook("context", (event) => {
+        if (event.model.providerID !== PROVIDER_ID || !ownsModel(event.model.id)) return
+        if (event.system.some((part) => part.text === ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION)) return
+        event.system.push({ type: "text", text: ANTIGRAVITY_BROWSE_SEARCH_INSTRUCTION })
       }))
       registrations.push(await registerAccountManagement(ctx, client, async () => {
         invalidateLoader()

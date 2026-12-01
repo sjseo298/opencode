@@ -1,11 +1,4 @@
 import { exec } from "node:child_process";
-// In OpenCode v2 builtin mode, tools are registered via ctx.tool.transform in v2.ts
-const tool: any = (def: any) => def;
-tool.schema = {
-  string: () => ({ describe: () => ({}) }),
-  array: () => ({ optional: () => ({ describe: () => ({}) }) }),
-  boolean: () => ({ optional: () => ({ default: () => ({ describe: () => ({}) }) }) }),
-};
 import {
   ANTIGRAVITY_DEFAULT_PROJECT_ID,
   ANTIGRAVITY_ENDPOINT,
@@ -56,7 +49,6 @@ import { createProactiveRefreshQueue, type ProactiveRefreshQueue } from "./plugi
 import { initLogger, createLogger } from "./plugin/logger";
 import { initHealthTracker, getHealthTracker, initTokenTracker, getTokenTracker } from "./plugin/rotation";
 import { refreshAntigravityVersion, ANTIGRAVITY_VERSION_REFRESH_INTERVAL_MS } from "./plugin/version";
-import { executeSearch } from "./plugin/search";
 import type {
   GetAuth,
   LoaderResult,
@@ -1318,8 +1310,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
   const config = loadConfig(directory);
   initRuntimeConfig(config);
 
-  // Cached getAuth function for tool access
-  let cachedGetAuth: GetAuth | null = null;
   const refreshQueues = new Set<ProactiveRefreshQueue>();
   const quotaRefreshes = new Set<Promise<void>>();
   const transportManagers = new Set<AccountManager>();
@@ -1441,55 +1431,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
     }
   };
 
-  // Create google_search tool with access to auth context
-  const googleSearchTool = tool({
-    description: "Search the web using Google Search and analyze URLs. Returns real-time information from the internet with source citations. Use this when you need up-to-date information about current events, recent developments, or any topic that may have changed. You can also provide specific URLs to analyze. IMPORTANT: If the user mentions or provides any URLs in their query, you MUST extract those URLs and pass them in the 'urls' parameter for direct analysis.",
-    args: {
-      query: tool.schema.string().describe("The search query or question to answer using web search"),
-      urls: tool.schema.array(tool.schema.string()).optional().describe("List of specific URLs to fetch and analyze. IMPORTANT: Always extract and include any URLs mentioned by the user in their query here."),
-      thinking: tool.schema.boolean().optional().default(true).describe("Enable deep thinking for more thorough analysis (default: true)"),
-    },
-    async execute(args: any, ctx: any) {
-      log.debug("Google Search tool called", { query: args.query, urlCount: args.urls?.length ?? 0 });
-
-      // Get current auth context
-      const auth = cachedGetAuth ? await cachedGetAuth() : null;
-      if (!auth || !isOAuthAuth(auth)) {
-        return "Error: Not authenticated with Antigravity. Please run `opencode auth login` to authenticate.";
-      }
-
-      // Get access token and project ID
-      const parts = parseRefreshParts(auth.refresh);
-      const projectId = parts.managedProjectId || parts.projectId || "unknown";
-
-      // Ensure we have a valid access token
-      let accessToken = auth.access;
-      if (!accessToken || accessTokenExpired(auth)) {
-        try {
-          const refreshed = await refreshAccessToken(auth, client, providerId);
-          accessToken = refreshed?.access;
-        } catch (error) {
-          return `Error: Failed to refresh access token: ${error instanceof Error ? error.message : String(error)}`;
-        }
-      }
-
-      if (!accessToken) {
-        return "Error: No valid access token available. Please run `opencode auth login` to re-authenticate.";
-      }
-
-      return executeSearch(
-        {
-          query: args.query,
-          urls: args.urls,
-          thinking: args.thinking,
-        },
-        accessToken,
-        projectId,
-        ctx.abort,
-      );
-    },
-  });
-
   return {
     async flush() {
       managerGeneration += 1;
@@ -1509,12 +1450,8 @@ export const createAntigravityPlugin = (providerId: string) => async (
       await Promise.allSettled([...quotaRefreshes]);
       await Promise.allSettled([...transportManagers].map((manager) => manager.retire()));
       transportManagers.clear();
-      cachedGetAuth = null;
     },
     event: eventHandler,
-    tool: {
-      google_search: googleSearchTool,
-    },
     auth: {
     provider: providerId,
     loader: async (getAuth: GetAuth, provider: Provider): Promise<LoaderResult | Record<string, unknown>> => {
@@ -1526,8 +1463,6 @@ export const createAntigravityPlugin = (providerId: string) => async (
         await Promise.allSettled([...transportManagers].map((manager) => manager.retire()));
         transportManagers.clear();
       }
-      // Cache getAuth for tool access
-      cachedGetAuth = getAuth;
 
       const auth = await getAuth();
       
