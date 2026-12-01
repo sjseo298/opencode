@@ -11,6 +11,7 @@ import {
   readPendingReplanRequest,
   readSessionRoleModels,
   sameModelRef,
+  type ObjectivesContextMode,
   type ObjectivesHandoffOutput,
   type PendingReplanRequestView,
   type ReplanContextMode,
@@ -208,6 +209,48 @@ const activeMechanicalHandoffs = new Map<string, Promise<ObjectivesHandoffOutput
 
 export const COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS = 30 * 60_000
 const COMPACTION_BARRIER_POLL_INTERVAL_MS = 1_500
+const HANDOFF_SETTLE_WAIT_MS = 5_000
+const HANDOFF_INTERRUPT_WAIT_MS = 3_000
+
+async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(
+        () => true,
+        () => true,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
+ * Waits briefly for a session to settle idle before a mechanical handoff.
+ * Never blocks indefinitely: if the session is still busy after `waitMs`, interrupts it
+ * (when supported) and waits briefly again before proceeding.
+ */
+async function waitForSessionSettle(
+  sessionApi: {
+    wait?: (input: { sessionID: string }) => Promise<unknown>
+    interrupt?: (input: { sessionID: string; resume?: boolean }) => Promise<unknown>
+  },
+  sessionID: string,
+  waitMs = HANDOFF_SETTLE_WAIT_MS,
+  interruptWaitMs = HANDOFF_INTERRUPT_WAIT_MS,
+): Promise<void> {
+  if (typeof sessionApi.wait !== "function") return
+  const settled = await waitWithTimeout(sessionApi.wait({ sessionID }), waitMs)
+  if (settled) return
+  if (typeof sessionApi.interrupt === "function") {
+    await sessionApi.interrupt({ sessionID, resume: false }).catch(() => undefined)
+    await waitWithTimeout(sessionApi.wait({ sessionID }), interruptWaitMs)
+  }
+}
 
 async function readLatestCompactionMessage(
   sessionApi: any,
@@ -454,6 +497,7 @@ export async function executeMechanicalPlanHandoff(input: {
   sessionID: string
   mode: "same_session" | "fresh_session"
   executionModel?: ExecutionModelRef
+  contextMode?: ObjectivesContextMode
 }): Promise<ObjectivesHandoffOutput> {
   const { sessionID, mode } = input
   if (!sessionID || sessionID === "default-session") {
@@ -470,10 +514,8 @@ export async function executeMechanicalPlanHandoff(input: {
 
   const run = (async (): Promise<ObjectivesHandoffOutput> => {
     try {
-    // Step 1: ensure origin session is completely idle
-    if (typeof sessionApi.wait === "function") {
-      await sessionApi.wait({ sessionID }).catch(() => undefined)
-    }
+    // Step 1: ensure origin session settles idle (bounded so a lingering turn never deadlocks handoff)
+    await waitForSessionSettle(sessionApi, sessionID)
 
     const sess = typeof sessionApi.get === "function" ? await sessionApi.get({ sessionID }).catch(() => undefined) : undefined
     const po = sessionObjectives.get(sessionID) ?? (await hydrateSessionObjectives(sessionID))
@@ -488,11 +530,17 @@ export async function executeMechanicalPlanHandoff(input: {
     const targetModel = input.executionModel ?? roles.executionModel ?? po?.executionModel ?? currentModel
     const modelDiffers = Boolean(targetModel && (!currentModel || !sameModelRef(targetModel, currentModel)))
     const dualRolesConfigured = Boolean(roles.planModel && targetModel && !sameModelRef(roles.planModel, targetModel))
-    const shouldCompact = modelDiffers || dualRolesConfigured
+    const roleSwitch = modelDiffers || dualRolesConfigured
+    const shouldCompact =
+      input.contextMode === "compact"
+        ? true
+        : input.contextMode === "keep_full"
+          ? false
+          : roleSwitch
     const executionModelLabel = targetModel ? formatExecutionModelRef(targetModel) : undefined
     const planModelLabel = roles.planModel ? formatExecutionModelRef(roles.planModel) : undefined
 
-    // Step 2: HARD COMPACTION BARRIER whenever execution model differs from current or planning model
+    // Step 2: COMPACTION BARRIER when requested (`contextMode === "compact"`) or by default on role/model switch
     let compactionSummary: string | undefined
     let compacted = false
     if (shouldCompact) {
@@ -551,12 +599,12 @@ export async function executeMechanicalPlanHandoff(input: {
         text: buildExecutionHandoffPrompt({
           mode: "same_session",
           compactionSummary,
-          executionModelLabel: shouldCompact ? executionModelLabel : undefined,
-          planModelLabel: shouldCompact ? planModelLabel : undefined,
+          executionModelLabel: roleSwitch ? executionModelLabel : undefined,
+          planModelLabel: roleSwitch ? planModelLabel : undefined,
         }),
         metadata: {
           planApproval: true,
-          ...(shouldCompact && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
+          ...(roleSwitch && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
         },
       })
 
@@ -688,16 +736,21 @@ export async function executeMechanicalReplanHandoff(input: {
 
   const run = (async (): Promise<ObjectivesHandoffOutput> => {
     try {
-    if (typeof sessionApi.wait === "function") {
-      await sessionApi.wait({ sessionID }).catch(() => undefined)
-    }
-
-    const sess =
+    // Validate pending replan BEFORE waiting on the session so a stale dialog/tab never
+    // blocks indefinitely behind an unrelated busy execution turn.
+    const initialSess =
       typeof sessionApi.get === "function" ? await sessionApi.get({ sessionID }).catch(() => undefined) : undefined
-    const pending = readPendingReplanRequest(sess?.metadata) ?? pendingReplanRequests.get(sessionID)
+    const pending = readPendingReplanRequest(initialSess?.metadata) ?? pendingReplanRequests.get(sessionID)
     if (!pending) {
       return { ok: false, compacted: false, error: "No pending replanning request found for this session." }
     }
+
+    await waitForSessionSettle(sessionApi, sessionID)
+
+    const sess =
+      typeof sessionApi.get === "function"
+        ? (await sessionApi.get({ sessionID }).catch(() => undefined)) ?? initialSess
+        : initialSess
 
     const roles = readSessionRoleModels(sess?.metadata)
     const planModel = roles.planModel
@@ -6769,6 +6822,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           sessionID: string
           mode: "same_session" | "fresh_session"
           executionModel?: ExecutionModelRef
+          contextMode?: ObjectivesContextMode
         }) {
           return executeMechanicalPlanHandoff(input)
         },

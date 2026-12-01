@@ -6,6 +6,8 @@ import { Loader } from "@opencode/ui/loader"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
 import {
   ObjectivesHandoffRpc,
+  readPendingReplanRequest,
+  readSessionRoleModels,
   type PendingReplanRequestView,
   type ReplanContextMode,
 } from "@opencode/schema/objectives"
@@ -18,7 +20,6 @@ import {
   readObjectivesAlibabaAuthRequired,
   readObjectivesCompactionHandoffTimeoutMs,
 } from "@/providers/alibaba/auth-gate"
-import { readSessionRoleModels } from "@opencode/schema/objectives"
 
 type ReplanChoice = ReplanContextMode | "cancel"
 
@@ -101,6 +102,17 @@ export function DialogReplanContext(props: {
 
   let activeRun: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | undefined
 
+  // Auto-close if this pending replan request was already resolved or cancelled (e.g. in another tab).
+  createEffect(() => {
+    if (busyAction()) return
+
+    const live = readPendingReplanRequest(data.session.get(props.sessionID)?.metadata)
+
+    if (live?.id !== props.request.id) {
+      dialog.close()
+    }
+  })
+
   onCleanup(() => {
     if (!activeRun) return
     clearTimeout(activeRun.timer)
@@ -178,7 +190,8 @@ export function DialogReplanContext(props: {
     }
 
     const controller = new AbortController()
-    const timeoutMs = readObjectivesCompactionHandoffTimeoutMs(configDocs) || REPLAN_TIMEOUT_MS
+    const configuredTimeoutMs = readObjectivesCompactionHandoffTimeoutMs(configDocs) || REPLAN_TIMEOUT_MS
+    const timeoutMs = choice === "keep_full" ? Math.min(configuredTimeoutMs, 120_000) : configuredTimeoutMs
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     activeRun = { controller, timer }
 

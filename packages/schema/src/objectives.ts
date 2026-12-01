@@ -253,9 +253,10 @@ export function buildExecutionHandoffPrompt(input: {
   if (input.mode === "same_session") {
     parts.push("Plan aprobado explícitamente por el usuario.")
     if (input.compactionSummary) {
-      parts.push(
-        `Resumen de lo realizado anteriormente (compactación previa al cambio de modelo):\n\n${input.compactionSummary}`,
-      )
+      const summaryHeader = input.executionModelLabel
+        ? "Resumen de lo realizado anteriormente (compactación previa al cambio de modelo):"
+        : "Resumen de lo realizado anteriormente (compactación previa al inicio de la ejecución):"
+      parts.push(`${summaryHeader}\n\n${input.compactionSummary}`)
     }
     parts.push(
       input.executionModelLabel
@@ -289,10 +290,14 @@ export function buildExecutionHandoffPrompt(input: {
  * Builds the canonical user handoff prompt delivered to the planning model when the execution
  * model mechanically escalates a new request that requires a fresh planning cycle (`request_replan`).
  */
+export type ObjectivesContextMode = "compact" | "keep_full"
+export type ReplanContextMode = ObjectivesContextMode
+
 export const ObjectivesHandoffInputSchema = Schema.Struct({
   sessionID: Schema.String,
   mode: Schema.Literals(["same_session", "fresh_session"]),
   executionModel: optional(Model.Ref),
+  contextMode: optional(Schema.Literals(["compact", "keep_full"])),
 }).annotate({ identifier: "ObjectivesView.HandoffInput" })
 
 export const ObjectivesHandoffOutputSchema = Schema.Struct({
@@ -304,8 +309,6 @@ export const ObjectivesHandoffOutputSchema = Schema.Struct({
 }).annotate({ identifier: "ObjectivesView.HandoffOutput" })
 
 export type ObjectivesHandoffOutput = typeof ObjectivesHandoffOutputSchema.Type
-
-export type ReplanContextMode = "compact" | "keep_full"
 
 export const PendingReplanRequestSchema = Schema.Struct({
   id: Schema.String,

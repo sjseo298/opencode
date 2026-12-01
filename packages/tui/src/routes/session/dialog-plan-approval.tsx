@@ -15,6 +15,7 @@ import {
   ObjectivesHandoffRpc,
   prepareObjectivesRefinementMetadata,
   readSessionRoleModels,
+  type ObjectivesContextMode,
 } from "@opencode/schema/objectives"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
@@ -24,7 +25,15 @@ import {
   readObjectivesAlibabaAuthRequired,
 } from "../../component/dialog-alibaba-auth-gate"
 
-export type PlanApprovalAction = "fresh_session" | "same_session" | "refine_plan" | "revoke_approval" | "close"
+export type PlanApprovalAction =
+  | "fresh_session"
+  | "same_session"
+  | "same_session_compact"
+  | "same_session_keep_full"
+  | "back"
+  | "refine_plan"
+  | "revoke_approval"
+  | "close"
 
 type ExecutionModelChoice = { providerID: string; id: string; variant?: string }
 
@@ -43,6 +52,8 @@ export function DialogPlanApproval(props: {
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   const [pending, setPending] = createSignal(false)
+  const [sameSessionStep, setSameSessionStep] = createSignal(false)
+  const [pendingContextMode, setPendingContextMode] = createSignal<ObjectivesContextMode | undefined>(undefined)
   const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
   const [elapsedSec, setElapsedSec] = createSignal(0)
   const [spinnerIdx, setSpinnerIdx] = createSignal(0)
@@ -73,6 +84,11 @@ export function DialogPlanApproval(props: {
   const liveProgressStatus = createMemo(() => {
     const started = busyStartedAt()
     if (!started) return undefined
+    if (pendingContextMode() === "keep_full") {
+      return modelChanged()
+        ? "Cambiando al modelo ejecutor sin compactar y entregando control…"
+        : "Aprobando plan y continuando en esta sesión sin compactar…"
+    }
     const messages = data.session.message.list(props.sessionID)
     const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
     if (latestCompaction && latestCompaction.type === "compaction") {
@@ -195,6 +211,30 @@ export function DialogPlanApproval(props: {
       ]
     }
 
+    if (sameSessionStep()) {
+      return [
+        {
+          action: "same_session_compact",
+          key: "1",
+          title: "🗜️ Compactar contexto y continuar en esta sesión (Por defecto)",
+          description:
+            "Compacta el historial previo antes de iniciar SO-1 para arrancar con contexto limpio en este mismo hilo.",
+        },
+        {
+          action: "same_session_keep_full",
+          key: "2",
+          title: "▶️ Continuar en esta sesión sin compactar",
+          description: "Conserva todo el historial actual sin compactar y arranca SO-1 directamente en este hilo.",
+        },
+        {
+          action: "back",
+          key: "3",
+          title: "↩️ Volver a las opciones del plan",
+          description: "Regresa al menú principal de aprobación del plan.",
+        },
+      ]
+    }
+
     const cm = contextMetrics()
     const isRecommended = Boolean(cm?.recommendFreshSession)
 
@@ -224,6 +264,19 @@ export function DialogPlanApproval(props: {
 
   const handleSelect = async (choice: PlanApprovalAction) => {
     if (pending()) return
+
+    if (choice === "same_session") {
+      setSameSessionStep(true)
+      setStore("activeIndex", 0)
+      return
+    }
+
+    if (choice === "back") {
+      setSameSessionStep(false)
+      setStore("activeIndex", 1)
+      return
+    }
+
     setPending(true)
 
     if (choice === "close") {
@@ -273,7 +326,14 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    if (choice === "same_session" || choice === "fresh_session") {
+    if (choice === "same_session_compact" || choice === "same_session_keep_full" || choice === "fresh_session") {
+      const mode = choice === "fresh_session" ? "fresh_session" : "same_session"
+      const contextMode: ObjectivesContextMode | undefined =
+        choice === "same_session_compact"
+          ? "compact"
+          : choice === "same_session_keep_full"
+            ? "keep_full"
+            : undefined
       const loc = data.session.get(props.sessionID)?.location ?? location.ref
       const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
       const authed = await ensureAlibabaAuthForModel({
@@ -286,8 +346,10 @@ export function DialogPlanApproval(props: {
       })
       if (!authed) {
         setPending(false)
+        setPendingContextMode(undefined)
         return
       }
+      setPendingContextMode(contextMode)
       setPending(true)
       const selected = selectedModelRef()
       const switchingModel = Boolean(selected && modelChanged())
@@ -297,9 +359,11 @@ export function DialogPlanApproval(props: {
           : undefined
       if (switchingModel) {
         const localNotice =
-          isLocalModelProvider(selected?.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
-            ? " (esperando compactación y carga segura del modelo local…)"
-            : " (esperando compactación previa…)"
+          contextMode === "keep_full"
+            ? " (sin compactar…)"
+            : isLocalModelProvider(selected?.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
+              ? " (esperando compactación y carga segura del modelo local…)"
+              : " (esperando compactación previa…)"
         toast.show({
           message: `Aprobando plan y preparando cambio a ${executionModelRef}${localNotice}`,
           variant: "info",
@@ -313,7 +377,8 @@ export function DialogPlanApproval(props: {
         const result = await rpc.approveAndHandoff(
           {
             sessionID: props.sessionID,
-            mode: choice,
+            mode,
+            ...(contextMode ? { contextMode } : {}),
             ...(selected && switchingModel
               ? {
                   executionModel: {
@@ -329,6 +394,7 @@ export function DialogPlanApproval(props: {
 
         if (!result.ok) {
           setPending(false)
+          setPendingContextMode(undefined)
           toast.show({
             message: result.error ?? "No se pudo completar la compactación y traspaso del plan.",
             variant: "error",
@@ -337,7 +403,7 @@ export function DialogPlanApproval(props: {
           return
         }
 
-        if (choice === "fresh_session" && result.targetSessionID) {
+        if (mode === "fresh_session" && result.targetSessionID) {
           const oldSessionID = props.sessionID
           const targetID = result.targetSessionID
           dialog.clear()
@@ -368,13 +434,16 @@ export function DialogPlanApproval(props: {
           message: executionModelRef
             ? result.compacted
               ? `Compactación completada. Ejecutando en esta sesión con ${executionModelRef}.`
-              : `Plan aprobado. Ejecutando en esta sesión con ${executionModelRef}.`
-            : "Plan aprobado. Ejecutando en la sesión actual.",
+              : `Plan aprobado (sin compactar). Ejecutando en esta sesión con ${executionModelRef}.`
+            : result.compacted
+              ? "Compactación completada. Ejecutando en la sesión actual."
+              : "Plan aprobado (sin compactar). Ejecutando en la sesión actual.",
           variant: "success",
           duration: 5000,
         })
       } catch (err) {
         setPending(false)
+        setPendingContextMode(undefined)
         toast.show({ message: errorMessage(err), variant: "error", duration: 7000 })
       }
       return
@@ -465,6 +534,11 @@ export function DialogPlanApproval(props: {
         title: "Cancel / Close",
         group: "Dialog",
         run: () => {
+          if (!pending() && sameSessionStep()) {
+            setSameSessionStep(false)
+            setStore("activeIndex", 1)
+            return
+          }
           dialog.clear()
         },
       },
@@ -595,7 +669,11 @@ export function DialogPlanApproval(props: {
             )}
           </Show>
           <text fg={theme.text.muted}>
-            <b>Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):</b>
+            <b>
+              {sameSessionStep()
+                ? "Continuar en esta sesión — ¿compactar contexto? (↑/↓ o teclas 1/2/3, Enter para confirmar, Esc para volver):"
+                : "Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):"}
+            </b>
           </text>
           <Show when={!isAlreadyApproved() && executorModels().length > 0}>
             <box flexDirection="column" gap={0} paddingLeft={1}>

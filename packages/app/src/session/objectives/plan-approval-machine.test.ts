@@ -20,13 +20,16 @@ describe("plan-approval-machine", () => {
       status: "submitting",
       attempt: 1,
       activeIndex: 0,
+      step: "main",
       action: "refine_plan",
       sessionID: "ses_1",
     })
     expect(selectPlanApprovalView(selected.state)).toEqual({
       busy: true,
       pendingAction: "refine_plan",
+      pendingContextMode: undefined,
       activeIndex: 0,
+      step: "main",
     })
     expect(selected.effects).toEqual([
       { type: "refine.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS },
@@ -64,24 +67,98 @@ describe("plan-approval-machine", () => {
       message: "network error",
     })
 
-    expect(failed.state).toEqual({ status: "idle", attempt: 1, activeIndex: 0 })
+    expect(failed.state).toEqual({ status: "idle", attempt: 1, activeIndex: 0, step: "main" })
     expect(failed.effects).toEqual([{ type: "toast.error", message: "network error" }])
   })
 
-  test("carries the user-selected execution model into same.run and fresh.run effects", () => {
+  test("same_session enters context sub-step defaulting to compact, supports keep_full and back, and preserves execution model", () => {
     const initial = createPlanApprovalState()
     const model = { providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" }
 
-    const same = transitionPlanApproval(initial, {
+    const subStep = transitionPlanApproval(initial, {
       type: "action.selected",
       action: "same_session",
       sessionID: "ses_1",
       model,
     })
 
-    expect(same.effects).toEqual([
-      { type: "same.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model },
+    expect(subStep.state).toEqual({
+      status: "idle",
+      attempt: 0,
+      activeIndex: 0,
+      step: "same_session_context",
+    })
+    expect(subStep.effects).toEqual([])
+
+    const compact = transitionPlanApproval(subStep.state, {
+      type: "action.selected",
+      action: "same_session_compact",
+      sessionID: "ses_1",
+      model,
+    })
+
+    expect(compact.effects).toEqual([
+      {
+        type: "same.run",
+        attempt: 1,
+        sessionID: "ses_1",
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        model,
+        contextMode: "compact",
+      },
     ])
+
+    const compactDone = transitionPlanApproval(compact.state, {
+      type: "same.succeeded",
+      attempt: 1,
+      compacted: true,
+    })
+
+    expect(compactDone.effects).toEqual([
+      { type: "dialog.close" },
+      { type: "toast.show", kind: "same_compacted" },
+    ])
+
+    const keepFull = transitionPlanApproval(subStep.state, {
+      type: "action.selected",
+      action: "same_session_keep_full",
+      sessionID: "ses_1",
+    })
+
+    expect(keepFull.effects).toEqual([
+      {
+        type: "same.run",
+        attempt: 1,
+        sessionID: "ses_1",
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        contextMode: "keep_full",
+      },
+    ])
+
+    const keepFullDone = transitionPlanApproval(keepFull.state, {
+      type: "same.succeeded",
+      attempt: 1,
+      compacted: false,
+    })
+
+    expect(keepFullDone.effects).toEqual([
+      { type: "dialog.close" },
+      { type: "toast.show", kind: "same" },
+    ])
+
+    const back = transitionPlanApproval(subStep.state, {
+      type: "action.selected",
+      action: "back",
+      sessionID: "ses_1",
+    })
+
+    expect(back.state).toEqual({
+      status: "idle",
+      attempt: 0,
+      activeIndex: 1,
+      step: "main",
+    })
+    expect(back.effects).toEqual([])
 
     const fresh = transitionPlanApproval(createPlanApprovalState(), {
       type: "action.selected",
@@ -92,17 +169,6 @@ describe("plan-approval-machine", () => {
 
     expect(fresh.effects).toEqual([
       { type: "fresh.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: { providerID: "openai", id: "gpt-5" } },
-    ])
-
-    // No selection means the current session model is kept: effects carry no model.
-    const plain = transitionPlanApproval(createPlanApprovalState(), {
-      type: "action.selected",
-      action: "same_session",
-      sessionID: "ses_1",
-    })
-
-    expect(plain.effects).toEqual([
-      { type: "same.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS },
     ])
   })
 

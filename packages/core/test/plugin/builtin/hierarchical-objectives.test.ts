@@ -5889,6 +5889,30 @@ describe("hierarchical-objectives plugin", () => {
       expect(sessions[sidFull].metadata.pendingReplan).toBeUndefined()
     })
 
+    test("executeMechanicalReplanHandoff returns immediately when no pendingReplan exists even if session.wait would block", async () => {
+      const sidStale = "replan-stale-busy-session"
+      pendingReplanRequests.delete(sidStale)
+      let waitCalled = false
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async () => ({ id: sidStale, model: execModel, metadata: { planModel, executionModel: execModel } }),
+          wait: async () => {
+            waitCalled = true
+            return await new Promise(() => {})
+          },
+          hook: async () => undefined,
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+      const res = await executeMechanicalReplanHandoff({ sessionID: sidStale, contextMode: "keep_full" })
+      expect(res.ok).toBe(false)
+      expect(res.error).toContain("No pending replanning request")
+      expect(waitCalled).toBe(false)
+    })
+
     test("executeMechanicalPlanHandoff still compacts when dual plan/execution roles are configured", async () => {
       const sid = "handoff-dual-role-compact"
       clearSessionObjectives(sid)
@@ -5944,6 +5968,81 @@ describe("hierarchical-objectives plugin", () => {
       expect(calls[0]).toBe("compact")
       expect(calls).toContain("prompt:role-banner")
       clearSessionObjectives(sid)
+    })
+
+    test("executeMechanicalPlanHandoff honors explicit contextMode compact (same model) and keep_full (model switch)", async () => {
+      const sidCompact = "handoff-same-session-compact"
+      const sidKeepFull = "handoff-same-session-keep-full"
+      clearSessionObjectives(sidCompact)
+      clearSessionObjectives(sidKeepFull)
+      const poCompact = setPrimaryObjective(sidCompact, "Plan con compactación", "DoD")
+      addSecondaryObjective(sidCompact, "SO-1", "Paso 1")
+      const poKeepFull = setPrimaryObjective(sidKeepFull, "Plan sin compactar", "DoD")
+      addSecondaryObjective(sidKeepFull, "SO-1", "Paso 1")
+
+      const calls: string[] = []
+      const prompts: Record<string, string> = {}
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) =>
+            sessionID === sidCompact
+              ? { id: sidCompact, model: planModel, metadata: { objectives: poCompact } }
+              : { id: sidKeepFull, model: planModel, metadata: { planModel, executionModel: execModel, objectives: poKeepFull } },
+          update: async () => undefined,
+          wait: async () => undefined,
+          compact: async ({ sessionID }: { sessionID: string }) => {
+            calls.push(`compact:${sessionID}`)
+            return { id: `cmp-${sessionID}` }
+          },
+          switchModel: async ({ sessionID }: { sessionID: string }) => {
+            calls.push(`switchModel:${sessionID}`)
+          },
+          prompt: async (req: any) => {
+            calls.push(`prompt:${req.sessionID}`)
+            prompts[req.sessionID] = req.text
+          },
+          hook: async () => undefined,
+        },
+        event: {
+          subscribe: async function* () {
+            yield {
+              type: "session.compaction.ended",
+              data: { sessionID: sidCompact, inputID: `cmp-${sidCompact}`, text: "Resumen compactado" },
+            }
+          },
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+
+      // Explicit compact on same model must compact even though model did not change
+      const resCompact = await executeMechanicalPlanHandoff({
+        sessionID: sidCompact,
+        mode: "same_session",
+        contextMode: "compact",
+      })
+      expect(resCompact.ok).toBe(true)
+      expect(resCompact.compacted).toBe(true)
+      expect(calls).toContain(`compact:${sidCompact}`)
+      expect(prompts[sidCompact]).toContain("Resumen compactado")
+
+      // Explicit keep_full on different execution model must skip compaction while still switching model & delivering role prompt
+      const resKeepFull = await executeMechanicalPlanHandoff({
+        sessionID: sidKeepFull,
+        mode: "same_session",
+        executionModel: execModel,
+        contextMode: "keep_full",
+      })
+      expect(resKeepFull.ok).toBe(true)
+      expect(resKeepFull.compacted).toBe(false)
+      expect(calls).not.toContain(`compact:${sidKeepFull}`)
+      expect(calls).toContain(`switchModel:${sidKeepFull}`)
+      expect(prompts[sidKeepFull]).toContain("MODELO EJECUTOR")
+
+      clearSessionObjectives(sidCompact)
+      clearSessionObjectives(sidKeepFull)
     })
 
     test("runCompactionBarrier is idempotent when session is already freshly compacted or returns compaction.unavailable", async () => {

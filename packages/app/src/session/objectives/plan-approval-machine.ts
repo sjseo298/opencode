@@ -1,10 +1,16 @@
 import type { SessionInfo } from "@opencode/client/promise"
+import type { ObjectivesContextMode } from "@opencode/schema/objectives"
 
 export const PLAN_APPROVAL_TIMEOUT_MS = 30 * 60_000
+
+export type PlanApprovalStep = "main" | "same_session_context"
 
 export type PlanApprovalAction =
   | "fresh_session"
   | "same_session"
+  | "same_session_compact"
+  | "same_session_keep_full"
+  | "back"
   | "refine_plan"
   | "revoke_approval"
   | "close"
@@ -22,13 +28,16 @@ export type PlanApprovalState =
       readonly status: "idle"
       readonly attempt: number
       readonly activeIndex: number
+      readonly step: PlanApprovalStep
     }
   | {
       readonly status: "submitting"
       readonly attempt: number
       readonly activeIndex: number
+      readonly step: PlanApprovalStep
       readonly action: PlanApprovalAction
       readonly sessionID: string
+      readonly contextMode?: ObjectivesContextMode
     }
   | {
       readonly status: "closed"
@@ -54,6 +63,7 @@ export type PlanApprovalEvent =
   | {
       readonly type: "same.succeeded"
       readonly attempt: number
+      readonly compacted?: boolean
     }
   | {
       readonly type: "revoke.succeeded"
@@ -89,6 +99,7 @@ export type PlanApprovalEffect =
       readonly sessionID: string
       readonly timeoutMs: number
       readonly model?: PlanApprovalExecutionModel
+      readonly contextMode: ObjectivesContextMode
     }
   | {
       readonly type: "revoke.run"
@@ -110,7 +121,7 @@ export type PlanApprovalEffect =
     }
   | { readonly type: "cancel"; readonly attempt: number }
   | { readonly type: "dialog.close"; readonly refine?: boolean }
-  | { readonly type: "toast.show"; readonly kind: "same" | "fresh" | "revoked" | "refine" }
+  | { readonly type: "toast.show"; readonly kind: "same" | "same_compacted" | "fresh" | "revoked" | "refine" }
   | { readonly type: "toast.error"; readonly message?: string }
 
 export type PlanApprovalTransition = {
@@ -121,14 +132,16 @@ export type PlanApprovalTransition = {
 const NO_EFFECTS: readonly PlanApprovalEffect[] = []
 
 export function createPlanApprovalState(): PlanApprovalState {
-  return { status: "idle", attempt: 0, activeIndex: 0 }
+  return { status: "idle", attempt: 0, activeIndex: 0, step: "main" }
 }
 
 export function selectPlanApprovalView(state: PlanApprovalState) {
   return {
     busy: state.status === "submitting",
     pendingAction: state.status === "submitting" ? state.action : undefined,
+    pendingContextMode: state.status === "submitting" ? state.contextMode : undefined,
     activeIndex: state.activeIndex,
+    step: state.status === "closed" ? ("main" as const) : state.step,
   }
 }
 
@@ -176,6 +189,20 @@ export function transitionPlanApproval(
   if (event.type === "action.selected") {
     if (state.status !== "idle") return { state, effects: NO_EFFECTS }
 
+    if (event.action === "same_session") {
+      return {
+        state: { status: "idle", attempt: state.attempt, activeIndex: 0, step: "same_session_context" },
+        effects: NO_EFFECTS,
+      }
+    }
+
+    if (event.action === "back") {
+      return {
+        state: { status: "idle", attempt: state.attempt, activeIndex: 1, step: "main" },
+        effects: NO_EFFECTS,
+      }
+    }
+
     if (event.action === "close") {
       return {
         state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
@@ -185,41 +212,52 @@ export function transitionPlanApproval(
 
     const attempt = state.attempt + 1
 
-    const next: PlanApprovalState = {
-      status: "submitting",
+    const nextBase = {
+      status: "submitting" as const,
       attempt,
       activeIndex: state.activeIndex,
+      step: state.step,
       action: event.action,
       sessionID: event.sessionID,
     }
 
     if (event.action === "refine_plan") {
       return {
-        state: next,
+        state: nextBase,
         effects: [{ type: "refine.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS }],
       }
     }
 
     if (event.action === "fresh_session") {
       return {
-        state: next,
+        state: nextBase,
         effects: [
           { type: "fresh.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: event.model },
         ],
       }
     }
 
-    if (event.action === "same_session") {
+    if (event.action === "same_session_compact" || event.action === "same_session_keep_full") {
+      const contextMode: ObjectivesContextMode =
+        event.action === "same_session_compact" ? "compact" : "keep_full"
+
       return {
-        state: next,
+        state: { ...nextBase, contextMode },
         effects: [
-          { type: "same.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: event.model },
+          {
+            type: "same.run",
+            attempt,
+            sessionID: event.sessionID,
+            timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+            model: event.model,
+            contextMode,
+          },
         ],
       }
     }
 
     return {
-      state: next,
+      state: nextBase,
       effects: [{ type: "revoke.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS }],
     }
   }
@@ -244,7 +282,7 @@ export function transitionPlanApproval(
       state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
       effects: [
         { type: "dialog.close" },
-        { type: "toast.show", kind: "same" },
+        { type: "toast.show", kind: event.compacted ? "same_compacted" : "same" },
       ],
     }
   }
@@ -270,7 +308,7 @@ export function transitionPlanApproval(
   }
 
   return {
-    state: { status: "idle", attempt: state.attempt, activeIndex: state.activeIndex },
+    state: { status: "idle", attempt: state.attempt, activeIndex: state.activeIndex, step: state.step },
     effects: [{ type: "toast.error", message: event.type === "action.failed" ? event.message : undefined }],
   }
 }

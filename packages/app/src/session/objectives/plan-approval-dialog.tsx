@@ -91,6 +91,12 @@ export function DialogPlanApproval(props: {
 
     if (!started) return undefined
 
+    if (selectPlanApprovalView(machine()).pendingContextMode === "keep_full") {
+      return modelChanged()
+        ? "Cambiando al modelo ejecutor sin compactar y entregando control…"
+        : "Aprobando plan y continuando en esta sesión sin compactar…"
+    }
+
     const messages = data.session.message.list(props.sessionID)
     const latestCompaction = messages.findLast((msg) => msg.type === "compaction")
 
@@ -222,6 +228,29 @@ export function DialogPlanApproval(props: {
       ]
     }
 
+    if (selectPlanApprovalView(machine()).step === "same_session_context") {
+      return [
+        {
+          action: "same_session_compact",
+          key: "1",
+          title: language.t("dialog.planApproval.option.sameSessionCompact.title"),
+          description: language.t("dialog.planApproval.option.sameSessionCompact.description"),
+        },
+        {
+          action: "same_session_keep_full",
+          key: "2",
+          title: language.t("dialog.planApproval.option.sameSessionKeepFull.title"),
+          description: language.t("dialog.planApproval.option.sameSessionKeepFull.description"),
+        },
+        {
+          action: "back",
+          key: "3",
+          title: language.t("dialog.planApproval.option.back.title"),
+          description: language.t("dialog.planApproval.option.back.description"),
+        },
+      ]
+    }
+
     const recommended = Boolean(po()?.contextMetrics?.recommendFreshSession)
 
     return [
@@ -287,6 +316,12 @@ export function DialogPlanApproval(props: {
     if (effect.type === "toast.show") {
       if (effect.kind === "fresh") {
         showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedFresh") })
+
+        return
+      }
+
+      if (effect.kind === "same_compacted") {
+        showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedSameCompacted") })
 
         return
       }
@@ -361,9 +396,11 @@ export function DialogPlanApproval(props: {
     if (effect.type === "same.run") {
       if (effect.model) {
         const localNotice =
-          isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
-            ? "Esperando compactación y carga segura del modelo local…"
-            : "Esperando compactación previa al cambio de modelo…"
+          effect.contextMode === "keep_full"
+            ? "Cambiando al modelo ejecutor sin compactar…"
+            : isLocalModelProvider(effect.model.providerID) || isLocalModelProvider(currentModelRef()?.providerID)
+              ? "Esperando compactación y carga segura del modelo local…"
+              : "Esperando compactación previa al cambio de modelo…"
 
         showToast({
           title: localNotice,
@@ -379,13 +416,14 @@ export function DialogPlanApproval(props: {
         ? {
             sessionID: effect.sessionID,
             mode: "same_session" as const,
+            contextMode: effect.contextMode,
             executionModel: {
               providerID: effect.model.providerID,
               id: effect.model.id,
               variant: effect.model.variant,
             },
           }
-        : { sessionID: effect.sessionID, mode: "same_session" as const }
+        : { sessionID: effect.sessionID, mode: "same_session" as const, contextMode: effect.contextMode }
 
       await rpc
         .approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
@@ -403,7 +441,7 @@ export function DialogPlanApproval(props: {
               return
             }
 
-            dispatch({ type: "same.succeeded", attempt: effect.attempt })
+            dispatch({ type: "same.succeeded", attempt: effect.attempt, compacted: result.compacted })
           },
           (cause: unknown) => {
             settle(effect.attempt)
@@ -557,7 +595,7 @@ export function DialogPlanApproval(props: {
   const view = createMemo(() => selectPlanApprovalView(machine()))
 
   const selectAction = (action: PlanApprovalAction) => {
-    if (action === "same_session" || action === "fresh_session") {
+    if (action === "same_session_compact" || action === "same_session_keep_full" || action === "fresh_session") {
       const directory = sessionInfo()?.location.directory ?? location().directory
       const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
       const requireAuth = readObjectivesAlibabaAuthRequired(data.location.config.list({ directory }))
@@ -621,6 +659,14 @@ export function DialogPlanApproval(props: {
       if (!opt) return
       event.preventDefault()
       selectAction(opt.action)
+
+      return
+    }
+
+    if (event.key === "Escape" && view().step === "same_session_context") {
+      event.preventDefault()
+      event.stopPropagation()
+      dispatch({ type: "action.selected", action: "back", sessionID: props.sessionID })
 
       return
     }
@@ -803,7 +849,9 @@ export function DialogPlanApproval(props: {
                   )}
                 </Show>
                 <div class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
-                  {language.t("dialog.planApproval.chooseAction")}
+                  {view().step === "same_session_context"
+                    ? language.t("dialog.planApproval.chooseSameSessionContext")
+                    : language.t("dialog.planApproval.chooseAction")}
                 </div>
                 <div role="listbox" class="flex flex-col gap-1.5">
                   <For each={options()}>

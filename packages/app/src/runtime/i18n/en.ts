@@ -1694,12 +1694,21 @@ export const dict = {
   "dialog.planApproval.recommendFresh": "Fresh session recommended.",
   "dialog.planApproval.sufficientHeadroom": "Sufficient headroom in current session.",
   "dialog.planApproval.chooseAction": "Choose how to proceed",
+  "dialog.planApproval.chooseSameSessionContext": "Continue in current session — compact context first?",
   "dialog.planApproval.option.freshSession.title": "Approve & Start in Fresh Session",
   "dialog.planApproval.option.freshSession.recommended": "Approve & Start in Fresh Session (Recommended)",
   "dialog.planApproval.option.freshSession.description":
     "Starts a clean standalone session in the same directory ({{model}}) with 100% free context headroom.",
   "dialog.planApproval.option.sameSession.title": "Approve & Continue in Current Session",
   "dialog.planApproval.option.sameSession.description": "Unfreezes execution in this thread and begins SO-1.",
+  "dialog.planApproval.option.sameSessionCompact.title": "Compact Context & Continue in Current Session (Default)",
+  "dialog.planApproval.option.sameSessionCompact.description":
+    "Compacts prior planning history before starting SO-1 so execution starts with clean context in this thread.",
+  "dialog.planApproval.option.sameSessionKeepFull.title": "Continue in Current Session Without Compacting",
+  "dialog.planApproval.option.sameSessionKeepFull.description":
+    "Keeps the full conversation history intact without compacting and starts SO-1 directly in this thread.",
+  "dialog.planApproval.option.back.title": "Back to Plan Options",
+  "dialog.planApproval.option.back.description": "Returns to the main work plan approval options.",
   "dialog.planApproval.option.refinePlan.title": "Request Adjustments / Refine Plan",
   "dialog.planApproval.option.refinePlan.description":
     "Closes this dialog so you can send refinements to the agent in draft mode.",
@@ -1708,7 +1717,8 @@ export const dict = {
     "Freezes the plan and halts execution so you can adjust scope or instructions.",
   "dialog.planApproval.option.close.title": "Close Dialog & Keep Running",
   "dialog.planApproval.option.close.description": "Closes this window and allows execution to continue.",
-  "dialog.planApproval.toast.approvedSame": "Plan approved. Executing in current session.",
+  "dialog.planApproval.toast.approvedSame": "Plan approved (without compacting). Executing in current session.",
+  "dialog.planApproval.toast.approvedSameCompacted": "Compaction completed. Executing in current session.",
   "dialog.planApproval.toast.approvedFresh": "Fresh execution session started.",
   "dialog.planApproval.toast.revoked": "Plan approval revoked. Execution paused.",
   "dialog.planApproval.toast.refining": "Refinement mode enabled. Describe your adjustments to the plan.",

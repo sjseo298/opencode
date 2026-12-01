@@ -4,6 +4,8 @@ import { type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import {
   ObjectivesHandoffRpc,
+  readPendingReplanRequest,
+  readSessionRoleModels,
   type PendingReplanRequestView,
   type ReplanContextMode,
 } from "@opencode/schema/objectives"
@@ -15,7 +17,6 @@ import { useTheme } from "../../context/theme"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 import { useToast } from "../../ui/toast"
 import { errorMessage } from "../../util/error"
-import { readSessionRoleModels } from "@opencode/schema/objectives"
 import {
   ensureAlibabaAuthForModel,
   readObjectivesAlibabaAuthRequired,
@@ -96,6 +97,15 @@ export function DialogReplanContext(props: {
   onCleanup(() => {
     dialog.setSize("medium")
     dialog.setCentered(false)
+  })
+
+  // Auto-close if this pending replan request was already resolved or cancelled in another client.
+  createEffect(() => {
+    if (pending()) return
+    const live = readPendingReplanRequest(data.session.get(props.sessionID)?.metadata)
+    if (live?.id !== props.request.id) {
+      dialog.clear()
+    }
   })
 
   const [store, setStore] = createStore({
