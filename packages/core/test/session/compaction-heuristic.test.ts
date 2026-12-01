@@ -87,4 +87,47 @@ describe("CompactionHeuristic", () => {
     expect(recovered.observation.observedEffectiveWindow).toBe(220_000)
     expect(recovered.warning).toBeUndefined()
   })
+
+  test("steps observed cap back up on clean compactions near the cap and never warns when rejections === 0", () => {
+    CompactionHeuristic.resetCacheForTest()
+    const ref = { providerID: "llamacpp", id: `qwen-recovery-${Date.now()}` }
+
+    // One-off shrink sets observedEffectiveWindow to 189,585 (< 75% of 262,144)
+    const initial = CompactionHeuristic.recordObservation({
+      ref,
+      configuredWindow: 262_144,
+      succeededInputTokens: 185_000,
+      succeededOutputTokens: 2_000,
+      rejections: 1,
+      acceptedTarget: 189_585,
+    })
+    expect(initial.observation.degraded).toBe(true)
+    expect(initial.observation.observedEffectiveWindow).toBe(189_585)
+    expect(initial.warning).toBeDefined()
+
+    // Next compaction succeeds cleanly with 0 rejections near the artificial cap (187,747 <= 189,585)
+    const step1 = CompactionHeuristic.recordObservation({
+      ref,
+      configuredWindow: 262_144,
+      succeededInputTokens: 185_983,
+      succeededOutputTokens: 1_764,
+      rejections: 0,
+    })
+    expect(step1.warning).toBeUndefined()
+    expect(step1.observation.degraded).toBe(false)
+    expect(step1.observation.observedEffectiveWindow).toBe(Math.round(189_585 * 1.25))
+
+    // Another clean compaction near the stepped cap restores full configured window (clears cap)
+    const step2 = CompactionHeuristic.recordObservation({
+      ref,
+      configuredWindow: 262_144,
+      succeededInputTokens: 220_000,
+      succeededOutputTokens: 2_000,
+      rejections: 0,
+    })
+    expect(step2.warning).toBeUndefined()
+    expect(step2.observation.degraded).toBe(false)
+    expect(step2.observation.observedEffectiveWindow).toBeUndefined()
+    expect(CompactionHeuristic.resolveEffectiveCompactorWindow(262_144, step2.observation)).toBe(262_144)
+  })
 })

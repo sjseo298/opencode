@@ -12,6 +12,8 @@ export type ModelRefLike = { readonly providerID: string; readonly id: string }
 const RESERVE_MIN = 16_384
 const RESERVE_SHARE = 0.15
 const DEGRADATION_RATIO = 0.75
+const RECOVERY_PROBE_THRESHOLD = 0.8
+const RECOVERY_STEP_MULTIPLIER = 1.25
 
 const ObservationSchema = Schema.Struct({
   modelKey: Schema.String,
@@ -146,16 +148,26 @@ export function recordObservation(input: {
   const prev = store[key]
   const totalSucceeded = Math.max(0, Math.round(input.succeededInputTokens + input.succeededOutputTokens))
 
-  let observedEffectiveWindow = prev?.observedEffectiveWindow
+  // Reset stale observations whenever the configured window changes.
+  let observedEffectiveWindow = prev && prev.configuredWindow === configured ? prev.observedEffectiveWindow : undefined
   if (input.rejections > 0) {
     const inferred = Math.max(totalSucceeded, Math.round(input.acceptedTarget ?? 0))
     if (inferred > 0) {
       observedEffectiveWindow =
         observedEffectiveWindow !== undefined ? Math.min(observedEffectiveWindow, inferred) : inferred
     }
-  } else if (observedEffectiveWindow !== undefined && totalSucceeded > observedEffectiveWindow) {
-    // The model successfully handled a larger context than previously capped; raise the heuristic ceiling.
-    observedEffectiveWindow = totalSucceeded
+  } else if (observedEffectiveWindow !== undefined) {
+    if (totalSucceeded > observedEffectiveWindow) {
+      // The model successfully handled a larger context than previously capped; raise the heuristic ceiling.
+      observedEffectiveWindow = totalSucceeded >= configured ? undefined : totalSucceeded
+    } else if (totalSucceeded >= Math.floor(observedEffectiveWindow * RECOVERY_PROBE_THRESHOLD)) {
+      // Because `resolveEffectiveCompactorWindow` caps future compactions to `observedEffectiveWindow`,
+      // `totalSucceeded` cannot exceed the cap on its own. When a compaction succeeds cleanly with 0
+      // rejections near the cap, step the ceiling back up toward `configured` so a one-off shrink
+      // never traps the model below its real context window permanently.
+      const stepped = Math.round(observedEffectiveWindow * RECOVERY_STEP_MULTIPLIER)
+      observedEffectiveWindow = stepped >= configured ? undefined : stepped
+    }
   }
 
   const degraded =
@@ -177,9 +189,11 @@ export function recordObservation(input: {
   store[key] = observation
   saveStore(store)
 
-  const warning = degraded
-    ? `⚠️ Compaction model warning (${key}): observed effective context (~${Math.round(observedEffectiveWindow! / 1000)}k tokens) is significantly below the configured ${Math.round(configured / 1000)}k context window. Consider lowering compaction.context_window or switching the compaction model.`
-    : undefined
+  // Only emit the warning when this compaction actually suffered rejections; never spam it on clean runs.
+  const warning =
+    input.rejections > 0 && degraded
+      ? `⚠️ Compaction model warning (${key}): observed effective context (~${Math.round(observedEffectiveWindow! / 1000)}k tokens) is significantly below the configured ${Math.round(configured / 1000)}k context window. Consider lowering compaction.context_window or switching the compaction model.`
+      : undefined
 
   return { observation, warning }
 }
