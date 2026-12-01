@@ -3,6 +3,7 @@ import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
+import { MenuScroll } from "@opencode/ui/menu-scroll"
 import {
   ObjectivesHandoffRpc,
   type PendingReplanRequestView,
@@ -290,14 +291,18 @@ export function DialogReplanContext(props: {
             . ¿Deseas compactar el contexto actual para empezar sin ruido o compartirlo completo?
           </div>
 
-          <div class="flex flex-col gap-1 rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01 p-3 text-[12px] text-v2-text-text-muted">
-            <div>
+          <MenuScroll
+            data-slot="replan-context-scroll"
+            class="max-h-[220px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01"
+            viewportClass="p-3 flex flex-col gap-1.5 text-[12px] text-v2-text-text-muted"
+          >
+            <div class="whitespace-pre-wrap break-words" dir="auto">
               <strong class="text-v2-text-text-base">Motivo:</strong> {props.request.reason}
             </div>
-            <div>
+            <div class="whitespace-pre-wrap break-words" dir="auto">
               <strong class="text-v2-text-text-base">Solicitud:</strong> {props.request.userRequest}
             </div>
-          </div>
+          </MenuScroll>
 
           <Show when={liveProgressStatus()}>
             {(status) => (

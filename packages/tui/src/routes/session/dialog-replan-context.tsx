@@ -1,5 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { type ScrollBoxRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import {
   ObjectivesHandoffRpc,
   type PendingReplanRequestView,
@@ -31,6 +33,13 @@ export function DialogReplanContext(props: {
   const client = useClient()
   const toast = useToast()
   const theme = useTheme().surface("dialog")
+  const dimensions = useTerminalDimensions()
+  let detailsScroll: ScrollBoxRenderable | undefined
+
+  const detailsHeight = createMemo(() => {
+    const totalHeight = dimensions()?.height ?? 35
+    return Math.max(4, Math.min(12, totalHeight - 20))
+  })
   const [pending, setPending] = createSignal(false)
   const [pendingLabel, setPendingLabel] = createSignal("")
   const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
@@ -210,6 +219,18 @@ export function DialogReplanContext(props: {
         run: () => setStore("activeIndex", Math.min(options.length - 1, store.activeIndex + 1)),
       },
       {
+        bind: "pageup",
+        title: "Scroll details up",
+        group: "Dialog",
+        run: () => detailsScroll?.scrollBy(-Math.max(2, Math.floor(detailsHeight() / 2))),
+      },
+      {
+        bind: "pagedown",
+        title: "Scroll details down",
+        group: "Dialog",
+        run: () => detailsScroll?.scrollBy(Math.max(2, Math.floor(detailsHeight() / 2))),
+      },
+      {
         bind: "1",
         title: "Compact context",
         group: "Dialog",
@@ -266,13 +287,29 @@ export function DialogReplanContext(props: {
           . ¿Cómo deseas entregar el contexto actual?
         </text>
 
-        <box flexDirection="column" gap={0} paddingLeft={1}>
-          <text fg={theme.text.muted} wrapMode="word">
-            <b>Motivo:</b> {props.request.reason}
-          </text>
-          <text fg={theme.text.muted} wrapMode="word">
-            <b>Solicitud:</b> {props.request.userRequest}
-          </text>
+        {/* Scrollable details box so long reasons/requests never push options off-screen */}
+        <box
+          borderStyle="single"
+          borderColor={theme.border.base}
+          paddingLeft={1}
+          paddingRight={1}
+          height={detailsHeight()}
+        >
+          <scrollbox
+            flexGrow={1}
+            ref={(el: ScrollBoxRenderable) => {
+              detailsScroll = el
+            }}
+          >
+            <box flexDirection="column" gap={1}>
+              <text fg={theme.text.muted} wrapMode="word">
+                <b>Motivo:</b> {props.request.reason}
+              </text>
+              <text fg={theme.text.muted} wrapMode="word">
+                <b>Solicitud:</b> {props.request.userRequest}
+              </text>
+            </box>
+          </scrollbox>
         </box>
 
         <Show when={pending()}>
@@ -286,7 +323,7 @@ export function DialogReplanContext(props: {
         <Show when={!pending()}>
           <box flexDirection="column" gap={0}>
             <text fg={theme.text.muted}>
-              <b>Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):</b>
+              <b>Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar · PgUp/PgDn scroll):</b>
             </text>
             <For each={options}>
               {(opt, index) => {
