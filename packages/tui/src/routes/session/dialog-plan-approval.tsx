@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import type { ModelInfo } from "@opencode/client"
 import { useData } from "../../context/data"
@@ -162,10 +163,12 @@ export function DialogPlanApproval(props: {
     setModelIndex(((modelIndex() + 1 + delta + size) % size) - 1)
   }
 
+  let planScroll: ScrollBoxRenderable | undefined
+
   const planHeight = createMemo(() => {
     const totalHeight = dimensions()?.height ?? 35
-    // Expand height significantly for comfortable reading on larger screens
-    return Math.max(14, Math.min(36, totalHeight - 13))
+    // Reserve ~21 rows for dialog header, borders, model selector, and the 3 action options
+    return Math.max(6, Math.min(24, totalHeight - 21))
   })
 
   const options = createMemo<{ action: PlanApprovalAction; key: string; title: string; description: string }[]>(() => {
@@ -419,6 +422,18 @@ export function DialogPlanApproval(props: {
         run: () => cycleModel(1),
       },
       {
+        bind: "pageup",
+        title: "Scroll plan up",
+        group: "Dialog",
+        run: () => planScroll?.scrollBy(-Math.max(3, Math.floor(planHeight() / 2))),
+      },
+      {
+        bind: "pagedown",
+        title: "Scroll plan down",
+        group: "Dialog",
+        run: () => planScroll?.scrollBy(Math.max(3, Math.floor(planHeight() / 2))),
+      },
+      {
         bind: "1",
         title: "Select option 1",
         group: "Dialog",
@@ -479,7 +494,12 @@ export function DialogPlanApproval(props: {
           paddingRight={1}
           height={planHeight()}
         >
-          <scrollbox flexGrow={1}>
+          <scrollbox
+            flexGrow={1}
+            ref={(el: ScrollBoxRenderable) => {
+              planScroll = el
+            }}
+          >
             <box flexDirection="column" gap={1}>
               <box flexDirection="column" gap={0}>
                 <text fg={theme.text.feedback.warning.base}>

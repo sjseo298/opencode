@@ -280,9 +280,9 @@ export function DialogReplanContext(props: {
       <DialogHeader>
         <DialogTitle>Nuevo ciclo de planificación — Contexto de sesión</DialogTitle>
       </DialogHeader>
-      <DialogBody class="p-4">
-        <div class="flex flex-col gap-4">
-          <div class="text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base">
+      <DialogBody class="p-4 min-h-0">
+        <div class="flex flex-col gap-3 min-h-0 flex-1 overflow-hidden">
+          <div class="shrink-0 text-[13px] leading-[var(--line-height-base)] text-v2-text-text-base">
             Esta sesión ya tiene contexto activo y volverá al modelo de planificación
             <Show when={props.request.planModelLabel}>
               {" "}
@@ -293,7 +293,7 @@ export function DialogReplanContext(props: {
 
           <MenuScroll
             data-slot="replan-context-scroll"
-            class="max-h-[220px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01"
+            class="flex-1 min-h-[80px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01"
             viewportClass="p-3 flex flex-col gap-1.5 text-[12px] text-v2-text-text-muted"
           >
             <div class="whitespace-pre-wrap break-words" dir="auto">
@@ -310,7 +310,7 @@ export function DialogReplanContext(props: {
                 data-slot="replan-context-progress"
                 role="status"
                 aria-live="polite"
-                class="flex items-center justify-between gap-3 rounded-lg border border-v2-border-border-strong bg-v2-background-bg-layer-02 px-3 py-2.5 text-[12px]"
+                class="shrink-0 flex items-center justify-between gap-3 rounded-lg border border-v2-border-border-strong bg-v2-background-bg-layer-02 px-3 py-2.5 text-[12px]"
               >
                 <div class="flex items-center gap-2 min-w-0">
                   <Loader class="size-4 shrink-0" />
@@ -323,13 +323,13 @@ export function DialogReplanContext(props: {
 
           <Show when={errorText()}>
             {(msg) => (
-              <div class="rounded-md border border-v2-border-border-danger bg-v2-background-bg-danger-subtle px-3 py-2 text-[12px] text-v2-text-text-danger">
+              <div class="shrink-0 rounded-md border border-v2-border-border-danger bg-v2-background-bg-danger-subtle px-3 py-2 text-[12px] text-v2-text-text-danger">
                 {msg()}
               </div>
             )}
           </Show>
 
-          <div role="listbox" class="flex flex-col gap-1.5">
+          <div role="listbox" class="flex flex-col gap-1.5 shrink-0">
             <For each={options}>
               {(opt, index) => {
                 const selected = () => activeIndex() === index()

@@ -645,15 +645,19 @@ export function DialogPlanApproval(props: {
             : language.t("dialog.planApproval.title.pending")}
         </DialogTitle>
       </DialogHeader>
-      <DialogBody class="p-0">
-        <div class="flex flex-col gap-4 px-5 pb-5 pt-2 outline-none" tabIndex={-1} onKeyDown={onKeyDown}>
+      <DialogBody class="p-0 min-h-0">
+        <div
+          class="flex flex-col gap-3 px-5 pb-4 pt-2 min-h-0 flex-1 overflow-hidden outline-none"
+          tabIndex={-1}
+          onKeyDown={onKeyDown}
+        >
         <Show when={po()}>
           {(currentPo) => (
             <>
               <MenuScroll
                 data-slot="plan-approval-scroll"
-                class="max-h-[340px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01"
-                viewportClass="p-4 flex flex-col gap-4"
+                class="flex-1 min-h-[100px] rounded-lg border border-v2-border-border-base bg-v2-background-bg-layer-01"
+                viewportClass="p-3.5 flex flex-col gap-3.5"
               >
                 {/* Primary Objective & DoD */}
                 <div class="flex flex-col gap-1.5">
@@ -780,8 +784,8 @@ export function DialogPlanApproval(props: {
                 </Show>
               </MenuScroll>
 
-              {/* Options Selection Area */}
-              <div class="flex flex-col gap-2">
+              {/* Options Selection Area — always visible at the bottom */}
+              <div class="flex flex-col gap-2 shrink-0">
                 <Show when={view().busy && liveProgressStatus()}>
                   {(status) => (
                     <div

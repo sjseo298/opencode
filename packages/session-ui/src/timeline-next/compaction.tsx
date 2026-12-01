@@ -181,25 +181,35 @@ function QuietCompaction(props: { id: string; created: number; running: boolean;
         aria-busy={props.running}
         aria-expanded={expandable() ? open() : undefined}
         aria-controls={expandable() && open() ? `${props.id}-summary` : undefined}
-        aria-label={props.running ? label().running : label().done}
+        aria-label={props.running ? label().running : [label().done, props.usage].filter(Boolean).join(" · ")}
         onClick={() => setOpen((value) => !value)}
       >
         <span data-slot="session-compaction-line" data-side="start" class="h-px min-w-0 flex-1">
           <span data-slot="session-compaction-light" />
         </span>
-        <span
-          data-slot="session-compaction-label"
-          class="relative flex shrink-0 whitespace-pre text-[13px] font-[440] leading-text-compact tracking-[-0.04px]"
-        >
-          <span>{label().stem}</span>
-          <span data-slot="session-compaction-ending" class="grid justify-items-start">
-            <span data-slot="session-compaction-running">{label().ending.running}</span>
-            <span data-slot="session-compaction-done">{label().ending.done}</span>
+        <span class="flex shrink-0 items-center gap-1.5">
+          <span
+            data-slot="session-compaction-label"
+            class="relative flex shrink-0 whitespace-pre text-[13px] font-[440] leading-text-compact tracking-[-0.04px]"
+          >
+            <span>{label().stem}</span>
+            <span data-slot="session-compaction-ending" class="grid justify-items-start">
+              <span data-slot="session-compaction-running">{label().ending.running}</span>
+              <span data-slot="session-compaction-done">{label().ending.done}</span>
+            </span>
+            <span data-slot="session-compaction-glint" aria-hidden="true">
+              <span data-slot="session-compaction-glint-stem">{label().stem}</span>
+              <span data-slot="session-compaction-glint-ending">{label().ending.running}</span>
+            </span>
           </span>
-          <span data-slot="session-compaction-glint" aria-hidden="true">
-            <span data-slot="session-compaction-glint-stem">{label().stem}</span>
-            <span data-slot="session-compaction-glint-ending">{label().ending.running}</span>
-          </span>
+          <Show when={!props.running && props.usage}>
+            <span
+              data-slot="session-compaction-usage"
+              class="shrink-0 whitespace-pre text-[13px] font-[440] leading-text-compact tracking-[-0.04px] tabular-nums"
+            >
+              {`· ${props.usage}`}
+            </span>
+          </Show>
         </span>
         <span data-slot="session-compaction-line" data-side="end" class="h-px min-w-0 flex-1">
           <span data-slot="session-compaction-light" />
