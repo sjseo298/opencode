@@ -293,7 +293,7 @@ export const layer = Layer.effect(
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
-      initial: () => ({ auto: true, keep: 15_000, background: true, unified_kv: true }),
+      initial: () => ({ auto: true, keep: 15_000, background: true }),
       editor: (settings) => ({
         configure: (update) => {
           Object.assign(settings, update)
@@ -482,9 +482,12 @@ export const layer = Layer.effect(
       // When compaction uses a dedicated model different from the active executor, there is no shared
       // prompt cache to exploit — wait until the threshold is reached and compact automatically.
       if (CompactionHeuristic.isDedicatedCompactionModel(target.model, context.model.ref)) return
+      const unifiedKv = isUnifiedKv(settings, context.model.ref)
+      // Non-local (cloud) subagents skip automatic compaction, so never precompute summaries for them either.
+      if (context.session.parentID !== undefined && !unifiedKv) return
       // FORK: Unified KV context integration - skip precompute on local providers or unified KV
       if (UnifiedKV.shouldSkipPrecompute(settings, context)) return
-      const otherTokens = isUnifiedKv(settings, context.model.ref)
+      const otherTokens = unifiedKv
         ? yield* resolveTreeOtherTokens(db, context.session, settings)
         : 0
       // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the

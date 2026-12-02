@@ -1974,6 +1974,38 @@ it.effect("compact triggers on subagent when combined parent and sibling context
   }),
 )
 
+it.effect("compact and precompute skip non-local (cloud) subagents under default settings even with a heavy parent", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const parentID = Session.ID.make("ses_cloud_sub_parent")
+    const subID = Session.ID.make("ses_cloud_sub_child")
+
+    yield* insertSession(parentID)
+    const subSession = yield* insertSession(subID, { parent_id: parentID })
+
+    // Parent fills almost the entire window (160,000 of 200,000)
+    yield* storeMessages(parentID, [measured("Heavy parent work", 160_000)])
+    // Cloud subagent has 60,000 tokens (well below its own 200,000 limit, but would overflow if parent tokens counted)
+    const subMessages = [measured("Cloud subagent work", 60_000)]
+    const cloudRef = Model.Ref.make({
+      providerID: Provider.ID.make("alibaba-token-plan"),
+      id: Model.ID.make("qwen3.8-flash"),
+    })
+    const baseContext = loaded({ ...subSession, model: cloudRef }, subMessages)
+    const cloudContext = {
+      ...baseContext,
+      model: { ...baseContext.model, ref: cloudRef },
+    }
+
+    // Default SessionCompaction state must NOT force unified_kv: true on cloud providers
+    yield* compaction.precompute(Effect.succeed(cloudContext))
+    const outcome = yield* compaction.compact({ reason: "auto", context: cloudContext })
+    expect(outcome).toEqual({ status: "skipped" })
+    expect(requests).toHaveLength(0)
+  }),
+)
+
 it.effect("a background summary keeps a tail longer than twice keep while it stays under 40% of the budget", () =>
   Effect.gen(function* () {
     requests = []
