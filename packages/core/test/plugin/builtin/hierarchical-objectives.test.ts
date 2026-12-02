@@ -5920,6 +5920,98 @@ describe("hierarchical-objectives plugin", () => {
       expect(waitCalled).toBe(false)
     })
 
+    test("executeMechanicalReplanHandoff completes via session.context when event stream misses compaction.ended and another Location overwrote activePluginContext", async () => {
+      const sid = "replan-v2-session-context-fallback"
+      clearSessionObjectives(sid)
+      pendingReplanRequests.delete(sid)
+      pendingReplanHandoffSessions.delete(sid)
+
+      const switched: any[] = []
+      const prompted: any[] = []
+      let compacted = false
+      const sessionState: any = {
+        id: sid,
+        model: execModel,
+        metadata: {
+          planModel,
+          executionModel: execModel,
+          pendingReplan: {
+            id: "replan_ctx_fallback",
+            reason: "Nuevo tema en producción",
+            userRequest: "Revisar Apdex PDN",
+            planModelLabel: "github-copilot/gemini-4-neon#medium",
+            executionModelLabel: "alibaba-token-plan/qwen3.8-flash#low",
+            requestedAt: Date.now(),
+          },
+        },
+      }
+
+      const workspaceCtx = {
+        options: {},
+        session: {
+          get: async () => sessionState,
+          update: async ({ metadata }: any) => {
+            sessionState.metadata = metadata
+          },
+          wait: async () => undefined,
+          compact: async () => {
+            compacted = true
+            return { id: "cmp_v2_context_1" }
+          },
+          // Real V2 Promise Plugin API: exposes `context`, NOT `messages`!
+          context: async () => ({
+            data: compacted
+              ? [
+                  { id: "cmp_v2_context_1", type: "compaction", status: "completed", summary: "Resumen vía session.context" },
+                  { id: "idle_1", type: "idle" },
+                ]
+              : [{ id: "u1", type: "user" }],
+          }),
+          switchModel: async ({ model }: any) => {
+            switched.push(model)
+            sessionState.model = model
+          },
+          prompt: async (input: any) => {
+            prompted.push(input)
+          },
+          hook: async () => undefined,
+        },
+        event: {
+          // Simulate a silent/missed event stream that never emits session.compaction.ended
+          subscribe: ({ signal }: any) => ({
+            async *[Symbol.asyncIterator]() {
+              await new Promise<void>((resolve) => {
+                signal?.addEventListener("abort", () => resolve(), { once: true })
+              })
+            },
+          }),
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      // Simulate a second Location (/home/vscode) overwriting the module-level activePluginContext
+      const otherLocationCtx = {
+        options: {},
+        session: {
+          get: async () => {
+            throw new Error("wrong location context")
+          },
+          hook: async () => undefined,
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+      await HierarchicalObjectivesPlugin.setup(otherLocationCtx as any)
+
+      const res = await executeMechanicalReplanHandoff({ sessionID: sid, contextMode: "compact" }, workspaceCtx)
+      expect(res.ok).toBe(true)
+      expect(res.compacted).toBe(true)
+      expect(res.compactionSummary).toBe("Resumen vía session.context")
+      expect(switched).toEqual([planModel])
+      expect(sessionState.metadata.pendingReplan).toBeUndefined()
+      expect(prompted).toHaveLength(1)
+      expect(prompted[0].text).toContain("Resumen vía session.context")
+    })
+
     test("treats variant 'default' and omitted variant as identical in planning role guard and prevents redundant request_replan loop", async () => {
       const sid = "replan-default-variant-parity"
       clearSessionObjectives(sid)

@@ -193,8 +193,12 @@ export function formatExecutionModelRef(model: ExecutionModelRef): string {
 
 // Applies the chosen execution model to a session via the plugin session API
 // (idempotent: core treats an unchanged model as a no-op). Returns an error note on failure.
-export async function applyExecutionModel(sessionID: string, model: ExecutionModelRef): Promise<string | undefined> {
-  const session = activePluginContext?.session
+export async function applyExecutionModel(
+  sessionID: string,
+  model: ExecutionModelRef,
+  pluginCtx: any = activePluginContext,
+): Promise<string | undefined> {
+  const session = pluginCtx?.session
   if (!sessionID || sessionID === "default-session" || typeof session?.switchModel !== "function") return undefined
   try {
     await session.switchModel({
@@ -254,13 +258,28 @@ async function waitForSessionSettle(
   }
 }
 
+async function readSessionMessagesList(sessionApi: any, sessionID: string): Promise<any[]> {
+  // V2 Promise Plugin API exposes `session.context({ sessionID }) -> { data: PublicSessionMessage[] }`
+  // (active messages starting from the latest compaction). Fall back to `session.messages` for test mocks.
+  if (typeof sessionApi?.context === "function") {
+    const raw = await sessionApi.context({ sessionID }).catch(() => undefined)
+    if (Array.isArray(raw?.data)) return raw.data
+    if (Array.isArray(raw)) return raw
+  }
+  if (typeof sessionApi?.messages === "function") {
+    const raw = await sessionApi.messages({ sessionID }).catch(() => undefined)
+    if (Array.isArray(raw)) return raw
+    if (Array.isArray(raw?.messages)) return raw.messages
+    if (Array.isArray(raw?.data)) return raw.data
+  }
+  return []
+}
+
 async function readLatestCompactionMessage(
   sessionApi: any,
   sessionID: string,
 ): Promise<{ id?: string; status?: string; summary: string; error?: string } | undefined> {
-  if (typeof sessionApi?.messages !== "function") return undefined
-  const raw = await sessionApi.messages({ sessionID }).catch(() => undefined)
-  const list: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.messages) ? raw.messages : []
+  const list = await readSessionMessagesList(sessionApi, sessionID)
   for (let i = list.length - 1; i >= 0; i--) {
     const msg = list[i]
     if (msg?.type !== "compaction") continue
@@ -288,9 +307,7 @@ async function readAlreadyCompactedSummary(
   sessionApi: any,
   sessionID: string,
 ): Promise<{ alreadyCompacted: true; summary: string } | { alreadyCompacted: false }> {
-  if (typeof sessionApi?.messages !== "function") return { alreadyCompacted: false }
-  const raw = await sessionApi.messages({ sessionID }).catch(() => undefined)
-  const list: any[] = Array.isArray(raw) ? raw : Array.isArray(raw?.messages) ? raw.messages : []
+  const list = await readSessionMessagesList(sessionApi, sessionID)
   for (let i = list.length - 1; i >= 0; i--) {
     const msg = list[i]
     if (!msg) continue
@@ -322,8 +339,9 @@ async function readAlreadyCompactedSummary(
 export async function runCompactionBarrier(
   sessionID: string,
   timeoutMs?: number,
+  pluginCtx: any = activePluginContext,
 ): Promise<{ ok: true; summary: string } | { ok: false; error: string }> {
-  const ctx = activePluginContext
+  const ctx = pluginCtx
   const sessionApi = ctx?.session
   const eventApi = ctx?.event
   if (!sessionID || sessionID === "default-session" || typeof sessionApi?.compact !== "function") {
@@ -495,13 +513,16 @@ export async function runCompactionBarrier(
  * Guarantees that when the execution model differs from the planning model, compaction MUST
  * complete before switching models or delivering the execution prompt.
  */
-export async function executeMechanicalPlanHandoff(input: {
-  sessionID: string
-  mode: "same_session" | "fresh_session"
-  executionModel?: ExecutionModelRef
-  compactionModel?: ExecutionModelRef | "auto"
-  contextMode?: ObjectivesContextMode
-}): Promise<ObjectivesHandoffOutput> {
+export async function executeMechanicalPlanHandoff(
+  input: {
+    sessionID: string
+    mode: "same_session" | "fresh_session"
+    executionModel?: ExecutionModelRef
+    compactionModel?: ExecutionModelRef | "auto"
+    contextMode?: ObjectivesContextMode
+  },
+  pluginCtx: any = activePluginContext,
+): Promise<ObjectivesHandoffOutput> {
   const { sessionID, mode } = input
   if (!sessionID || sessionID === "default-session") {
     return { ok: false, compacted: false, error: "Invalid sessionID." }
@@ -510,7 +531,7 @@ export async function executeMechanicalPlanHandoff(input: {
   if (existingHandoff) {
     return await existingHandoff
   }
-  const sessionApi = activePluginContext?.session
+  const sessionApi = pluginCtx?.session
   if (!sessionApi) {
     return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
   }
@@ -554,17 +575,21 @@ export async function executeMechanicalPlanHandoff(input: {
               id: input.compactionModel.id,
               ...(input.compactionModel.variant ? { variant: input.compactionModel.variant } : {}),
             }
-      await updateSessionMetadataLocked(sessionID, (current) => ({
-        ...current,
-        compactionModel: nextCompaction,
-      }))
+      await updateSessionMetadataLocked(
+        sessionID,
+        (current) => ({
+          ...current,
+          compactionModel: nextCompaction,
+        }),
+        pluginCtx,
+      )
     }
 
     // Step 2: COMPACTION BARRIER when requested (`contextMode === "compact"`) or by default on role/model switch
     let compactionSummary: string | undefined
     let compacted = false
     if (shouldCompact) {
-      const barrier = await runCompactionBarrier(sessionID)
+      const barrier = await runCompactionBarrier(sessionID, undefined, pluginCtx)
       if (!barrier.ok) {
         return {
           ok: false,
@@ -579,18 +604,22 @@ export async function executeMechanicalPlanHandoff(input: {
     // Step 3A: same_session handoff (compaction already completed on this session)
     if (mode === "same_session") {
       if (targetModel && modelDiffers) {
-        const switchErr = await applyExecutionModel(sessionID, targetModel)
+        const switchErr = await applyExecutionModel(sessionID, targetModel, pluginCtx)
         if (switchErr) {
           return { ok: false, compacted, error: switchErr }
         }
-        await updateSessionMetadataLocked(sessionID, (current) => ({
-          ...current,
-          executionModel: {
-            providerID: targetModel.providerID,
-            id: targetModel.id,
-            ...(targetModel.variant ? { variant: targetModel.variant } : {}),
-          },
-        }))
+        await updateSessionMetadataLocked(
+          sessionID,
+          (current) => ({
+            ...current,
+            executionModel: {
+              providerID: targetModel.providerID,
+              id: targetModel.id,
+              ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+            },
+          }),
+          pluginCtx,
+        )
       }
 
       if (po) {
@@ -604,7 +633,7 @@ export async function executeMechanicalPlanHandoff(input: {
           po.phase.reason = "Aprobado por el usuario"
         }
         persistSessionObjectives(sessionID)
-        await syncSessionObjectivesMetadata(sessionID, po)
+        await syncSessionObjectivesMetadata(sessionID, po, pluginCtx)
       }
 
       await sessionApi.prompt({
@@ -727,16 +756,23 @@ export async function executeMechanicalPlanHandoff(input: {
 
 export const pendingReplanRequests = new Map<string, PendingReplanRequestView>()
 
-async function clearPendingReplanMetadata(sessionID: string): Promise<void> {
+async function clearPendingReplanMetadata(
+  sessionID: string,
+  pluginCtx: any = activePluginContext,
+): Promise<void> {
   pendingReplanRequests.delete(sessionID)
   pendingReplanHandoffSessions.delete(sessionID)
   pendingForcedReplanSessions.delete(sessionID)
-  await updateSessionMetadataLocked(sessionID, (current) => {
-    if (!("pendingReplan" in current)) return undefined
-    const nextMetadata: Record<string, unknown> = { ...current }
-    delete nextMetadata.pendingReplan
-    return nextMetadata
-  })
+  await updateSessionMetadataLocked(
+    sessionID,
+    (current) => {
+      if (!("pendingReplan" in current)) return undefined
+      const nextMetadata: Record<string, unknown> = { ...current }
+      delete nextMetadata.pendingReplan
+      return nextMetadata
+    },
+    pluginCtx,
+  )
 }
 
 /**
@@ -744,10 +780,13 @@ async function clearPendingReplanMetadata(sessionID: string): Promise<void> {
  * dialog whether to compact the previous context (`compact`) or share the full context (`keep_full`)
  * with the planning model.
  */
-export async function executeMechanicalReplanHandoff(input: {
-  sessionID: string
-  contextMode: ReplanContextMode
-}): Promise<ObjectivesHandoffOutput> {
+export async function executeMechanicalReplanHandoff(
+  input: {
+    sessionID: string
+    contextMode: ReplanContextMode
+  },
+  pluginCtx: any = activePluginContext,
+): Promise<ObjectivesHandoffOutput> {
   const { sessionID, contextMode } = input
   if (!sessionID || sessionID === "default-session") {
     return { ok: false, compacted: false, error: "Invalid sessionID." }
@@ -756,7 +795,7 @@ export async function executeMechanicalReplanHandoff(input: {
   if (existingHandoff) {
     return await existingHandoff
   }
-  const sessionApi = activePluginContext?.session
+  const sessionApi = pluginCtx?.session
   if (!sessionApi) {
     return { ok: false, compacted: false, error: "Plugin session API is unavailable." }
   }
@@ -786,7 +825,7 @@ export async function executeMechanicalReplanHandoff(input: {
     let compacted = false
     let compactionSummary: string | undefined
     if (contextMode === "compact") {
-      const barrier = await runCompactionBarrier(sessionID)
+      const barrier = await runCompactionBarrier(sessionID, undefined, pluginCtx)
       if (!barrier.ok) {
         return {
           ok: false,
@@ -798,7 +837,7 @@ export async function executeMechanicalReplanHandoff(input: {
       compactionSummary = barrier.summary || undefined
     }
 
-    await clearPendingReplanMetadata(sessionID)
+    await clearPendingReplanMetadata(sessionID, pluginCtx)
 
     // Only transition the objective tree back to planning (`investigating` / unapproved) once the
     // user actually confirms the replan; cancelling the dialog leaves the approved execution plan intact.
@@ -811,11 +850,11 @@ export async function executeMechanicalReplanHandoff(input: {
       pendingPlanApprovalSessions.delete(sessionID)
       po.phase = { paused: false, since: Date.now(), reason: `Re-planificación confirmada: ${pending.reason}` }
       persistSessionObjectives(sessionID)
-      await syncSessionObjectivesMetadata(sessionID, po)
+      await syncSessionObjectivesMetadata(sessionID, po, pluginCtx)
     }
 
     if (planModel) {
-      const switchErr = await applyExecutionModel(sessionID, planModel)
+      const switchErr = await applyExecutionModel(sessionID, planModel, pluginCtx)
       if (switchErr) {
         return { ok: false, compacted, error: switchErr }
       }
@@ -856,8 +895,11 @@ export async function executeMechanicalReplanHandoff(input: {
   return await run
 }
 
-export async function cancelMechanicalReplan(sessionID: string): Promise<{ ok: boolean }> {
-  await clearPendingReplanMetadata(sessionID)
+export async function cancelMechanicalReplan(
+  sessionID: string,
+  pluginCtx: any = activePluginContext,
+): Promise<{ ok: boolean }> {
+  await clearPendingReplanMetadata(sessionID, pluginCtx)
   return { ok: true }
 }
 
@@ -1162,8 +1204,9 @@ const sessionMetadataQueues = new Map<string, Promise<void>>()
 async function updateSessionMetadataLocked(
   sessionID: string,
   updater: (current: Record<string, unknown>) => Record<string, unknown> | undefined,
+  pluginCtx: any = activePluginContext,
 ): Promise<void> {
-  const sessionApi = activePluginContext?.session
+  const sessionApi = pluginCtx?.session
   if (
     !sessionID ||
     sessionID === "default-session" ||
@@ -1195,13 +1238,21 @@ async function updateSessionMetadataLocked(
   }
 }
 
-export async function syncSessionObjectivesMetadata(sessionID: string, po: PrimaryObjective): Promise<void> {
-  await updateSessionMetadataLocked(sessionID, (current) => ({
-    ...current,
-    objectives: po,
-    objectivesUpdatedAt: Date.now(),
-    planRefinementRequested: false,
-  }))
+export async function syncSessionObjectivesMetadata(
+  sessionID: string,
+  po: PrimaryObjective,
+  pluginCtx: any = activePluginContext,
+): Promise<void> {
+  await updateSessionMetadataLocked(
+    sessionID,
+    (current) => ({
+      ...current,
+      objectives: po,
+      objectivesUpdatedAt: Date.now(),
+      planRefinementRequested: false,
+    }),
+    pluginCtx,
+  )
 }
 
 async function reconcilePendingRefinementFromMetadata(
@@ -6954,13 +7005,13 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           compactionModel?: ExecutionModelRef | "auto"
           contextMode?: ObjectivesContextMode
         }) {
-          return executeMechanicalPlanHandoff(input)
+          return executeMechanicalPlanHandoff(input, ctx)
         },
         async confirmReplan(input: { sessionID: string; contextMode: ReplanContextMode }) {
-          return executeMechanicalReplanHandoff(input)
+          return executeMechanicalReplanHandoff(input, ctx)
         },
         async cancelReplan(input: { sessionID: string }) {
-          return cancelMechanicalReplan(input.sessionID)
+          return cancelMechanicalReplan(input.sessionID, ctx)
         },
       },
     )
