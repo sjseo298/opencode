@@ -601,6 +601,10 @@ export function createCompactionModelSelection(input: {
 
       return ref ? { providerID: ref.providerID, modelID: ref.modelID } : undefined
     },
+    variant: {
+      ...input.base.variant,
+      current: () => activeRef()?.variant,
+    },
     isAuto: () => activeRef() === undefined,
     isSessionOverride,
     raw: () => {

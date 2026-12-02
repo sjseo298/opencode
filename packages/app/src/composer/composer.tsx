@@ -183,7 +183,7 @@ export function Composer(props: {
   const activeVariant = () => {
     const role = activeRole()
 
-    if (role === "compaction") return undefined
+    if (role === "compaction") return compactionSelection.variant.current()
 
     if (role === "exec") return executionSelection.variant.current()
 

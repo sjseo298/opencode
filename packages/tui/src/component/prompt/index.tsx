@@ -1726,7 +1726,7 @@ export function Prompt(props: PromptProps) {
           compactionModelRef.providerID
         : undefined
       const activeVariant = isCompacting
-        ? undefined
+        ? compactionModelRef?.variant
         : inExecution
           ? (local.model.execution.variant.current() ?? local.model.variant.current())
           : (local.model.plan.variant.current() ?? local.model.variant.current())
