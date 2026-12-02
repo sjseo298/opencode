@@ -26,6 +26,7 @@ import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+export const DEFAULT_BACKGROUND_TIMEOUT_MS = 30 * 60 * 1_000
 const CODE_MODE_TIMEOUT_MS = 10 * 60 * 1_000
 // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
 const INTERRUPT_WAIT = "500 millis"
@@ -56,7 +57,7 @@ const description = (shell?: string, codeMode = false) =>
 
 const timeoutInput = (foreground: number) =>
   Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
+    description: `Optional timeout in milliseconds (default ${foreground}; background commands default to ${DEFAULT_BACKGROUND_TIMEOUT_MS}). When it expires, a foreground command moves to the background and a background command is stopped.`,
   })
 
 export const Input = Schema.Struct({
@@ -431,7 +432,8 @@ export const Plugin = {
             const background = "background" in input && input.background === true
             // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.
             const foreground = input.timeout || (context.codemode ? CODE_MODE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
-            const timeout = background ? (input.timeout ?? 0) : foreground
+            // Unattended background commands default to 30 minutes so hung scripts cannot run indefinitely.
+            const timeout = background ? (input.timeout ?? DEFAULT_BACKGROUND_TIMEOUT_MS) : foreground
             let finalTimeout = timeout
             // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
             return Effect.uninterruptibleMask((restore) =>
@@ -561,9 +563,10 @@ export const Plugin = {
                   if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
                   const result = outcome.result
                   if (result?.type === "backgrounded") {
-                    yield* shell.timeout(info.id, 0)
+                    const backgroundTimeout = DEFAULT_BACKGROUND_TIMEOUT_MS
+                    yield* shell.timeout(info.id, backgroundTimeout)
                     const elapsed = "timedOut" in result ? finalTimeout : undefined
-                    finalTimeout = 0
+                    finalTimeout = backgroundTimeout
                     yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
                     return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
                   }

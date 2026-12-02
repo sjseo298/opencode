@@ -1622,6 +1622,62 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("defaults unattended background commands to the 30-minute timeout", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const timeouts: number[] = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => {
+              timeouts.push(event.timeout)
+            }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: helloCommand, background: true }, "call-bg-default-timeout"),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const shell = yield* Shell.Service
+          expect(timeouts).toEqual([ShellTool.DEFAULT_BACKGROUND_TIMEOUT_MS])
+          expect(ShellTool.DEFAULT_BACKGROUND_TIMEOUT_MS).toBe(30 * 60 * 1_000)
+          expect(yield* shell.wait(id)).toMatchObject({ status: "exited", exit: 0 })
+        }),
+      )
+    }),
+  )
+
+  it.effect("stops a timeout-promoted background shell after the 30-minute default", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const running = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), timeout: 10 }, "call-bg-promoted-timeout"),
+          ).pipe(Effect.forkScoped({ startImmediately: true }))
+          const result = yield* Fiber.join(running).pipe(
+            Effect.raceFirst(
+              Effect.forever(Effect.promise(() => Bun.sleep(20)).pipe(Effect.andThen(TestClock.adjust("1 second")))),
+            ),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const shell = yield* Shell.Service
+          expect((yield* shell.get(id)).status).toBe("running")
+
+          const waiting = yield* shell.wait(id).pipe(Effect.forkScoped({ startImmediately: true }))
+          const finished = yield* Fiber.join(waiting).pipe(
+            Effect.raceFirst(
+              Effect.forever(Effect.promise(() => Bun.sleep(20)).pipe(Effect.andThen(TestClock.adjust("31 minutes")))),
+            ),
+          )
+          expect(finished.status).toBe("timeout")
+        }),
+      )
+    }),
+  )
+
   it.live("still cancels a timeout-promoted shell through its existing job handle", () =>
     withTempDir((tmp) => {
       reset()
