@@ -2,6 +2,7 @@ import { Plugin as OpenCodePlugin } from "@opencode/plugin"
 import { readSessionRoleModels } from "@opencode/schema/objectives"
 import { getObjectivesConfig } from "./objectives-model.js"
 import { CompactionHeuristic } from "../../session/compaction-heuristic.js"
+import { UnifiedKV } from "../../session/unified-kv.js"
 
 type Options = {
   orchestratorGuide?: string
@@ -426,7 +427,8 @@ export const Plugin = OpenCodePlugin.define({
 
       if (event.messages && Array.isArray(event.messages) && event.messages.length > 0) {
         const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
-        if (!hasDedicatedCompactionModel(session)) {
+        // Only local unified-KV subagents need pre-compaction advisories; non-local subagents have independent KV.
+        if (UnifiedKV.isUnifiedKv(undefined, session?.model) && !hasDedicatedCompactionModel(session)) {
           const limit = getEffectiveContextLimit(session?.model)
           const safetyBuffer = Math.min(15_000, Math.floor(limit * 0.15))
           const ceiling = Math.max(10_000, limit - safetyBuffer)

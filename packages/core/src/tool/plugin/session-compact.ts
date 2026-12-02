@@ -116,11 +116,27 @@ export const Plugin = {
               ceilingUsedPercent = Math.round((currentSessionTokens / Math.max(1, ceiling)) * 100)
 
               const isSubagent = typeof session.parentID === "string" && session.parentID.length > 0
+              if (isSubagent && !isUnified && !input.force) {
+                const skipped: Output = {
+                  status: "compaction_skipped_sufficient_headroom",
+                  message:
+                    "SUBAGENT COMPACTION SKIPPED: This subagent is running on a non-local model with an independent KV cache (not shared with the primary thread). Subagent compaction is only needed on local unified-KV models when shared KV reaches its ceiling. Continue executing and return your report directly.",
+                  notesPreserved: notes.length > 0 ? notes : "(none)",
+                  contextUsedPercent,
+                  ceilingUsedPercent,
+                  availableHeadroom,
+                }
+                return {
+                  output: skipped,
+                  content: JSON.stringify(skipped, null, 2),
+                }
+              }
+
               const advisoryThreshold = isSubagent
                 ? cfg.subagentPreCompactionThreshold
                 : cfg.primaryPreCompactionThreshold
               const minCeilingThreshold = Math.max(50, advisoryThreshold - 10)
-              const isDelegationBlocked = availableHeadroom < cfg.minSubagentBudget
+              const isDelegationBlocked = isUnified && availableHeadroom < cfg.minSubagentBudget
 
               if (
                 !input.force &&

@@ -1659,6 +1659,24 @@ test("isUnifiedKv defaults to true and detects config overrides and env flags", 
   delete process.env.OPENCODE_UNIFIED_KV
 })
 
+test("isUnifiedKv returns false for non-local (cloud) providers even when llamacpp dynamic store reports unified KV", () => {
+  const g = globalThis as any
+  g.__OPENCODE_DYNAMIC_CONTEXT__ = {
+    getKvUnified: () => true,
+  }
+  try {
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "alibaba-token-plan", id: "qwen3.8-flash" })).toBe(false)
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "github-copilot", id: "gemini-4-neon" })).toBe(false)
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "anthropic", id: "claude-sonnet-4" })).toBe(false)
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "openai", id: "gpt-5" })).toBe(false)
+    // Local providers still use unified KV
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "llamacpp", id: "qwen3.6" })).toBe(true)
+    expect(SessionCompaction.isUnifiedKv({}, { providerID: "mlx", id: "qwen3.6" })).toBe(true)
+  } finally {
+    delete g.__OPENCODE_DYNAMIC_CONTEXT__
+  }
+})
+
 test("shouldSkipPrecompute blocks local backends and unified KV environments", () => {
   const localProviders = ["llamacpp", "llama.cpp", "mlx", "esca", "lmstudio", "ollama", "splash", "local", "vllm"]
   for (const provider of localProviders) {
@@ -1667,9 +1685,14 @@ test("shouldSkipPrecompute blocks local backends and unified KV environments", (
     ).toBe(true)
   }
 
-  // Remote provider with unified_kv defaults to true
+  // Remote providers do not share unified KV by default, so background precompute is allowed
   expect(
     SessionCompaction.shouldSkipPrecompute({}, { model: { ref: { providerID: "openai" } } }),
+  ).toBe(false)
+
+  // Remote provider with explicit unified_kv enabled still skips precompute
+  expect(
+    SessionCompaction.shouldSkipPrecompute({ unified_kv: true }, { model: { ref: { providerID: "openai" } } }),
   ).toBe(true)
 
   // Remote provider with explicit unified_kv disabled

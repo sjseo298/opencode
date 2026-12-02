@@ -67,6 +67,13 @@ export const isUnifiedKv = (
     if (opt === "true" || opt === "1") return true
   }
 
+  // Non-local (cloud/remote) providers NEVER share a unified KV cache between primary and subagent sessions.
+  // Only local inference backends (llamacpp, mlx, lmstudio, ollama, etc.) share unified KV slots.
+  if (model?.providerID) {
+    const provider = model.providerID.trim().toLowerCase()
+    if (provider && !LOCAL_PROVIDERS.has(provider)) return false
+  }
+
   // Check dynamic context store discovered from llamacpp
   const g = globalThis as any
   const dynamicStore = g.__OPENCODE_DYNAMIC_CONTEXT__

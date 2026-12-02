@@ -124,9 +124,12 @@ export const Plugin = {
                   })
                 : undefined
               const parentKvWillOffload = Boolean(offloadDecision?.shouldOffload)
-              const availableHeadroom = parentKvWillOffload
-                ? Math.max(0, ceiling)
-                : Math.max(0, ceiling - currentSessionTokens)
+              // Non-local models (!isUnified) do not share KV with the primary session:
+              // each subagent starts with its own full independent context window.
+              const availableHeadroom =
+                !isUnified || parentKvWillOffload
+                  ? Math.max(0, ceiling)
+                  : Math.max(0, ceiling - currentSessionTokens)
 
               // Slot capacity & concurrency
               const { totalSlots, maxSubagents } = getDetectedSubagentCapacity()
@@ -142,10 +145,12 @@ export const Plugin = {
                 Math.floor(availableHeadroom / Math.max(1, maxSubagents)),
               )
 
-              const isTight = availableHeadroom < minBudget
-              const recommendation = isTight
-                ? `DELEGATION_BLOCKED: Context headroom (${availableHeadroom} tokens) is below the minimum viable subagent budget (${minBudget} tokens). Do NOT delegate to a subagent (canDelegate: false). Execute this task directly in the main thread (mode: 'main'), or if the primary session has extensive accumulated history that can be pruned, voluntarily trigger compaction first.`
-                : `Verified: ${availableHeadroom} tokens available in unified tree. Delegation allowed (canDelegate: true). With ${maxSubagents} subagent slot(s) and a safety reserve of ${safetyReserveTokens} tokens, the max recommended budget per subagent task is ${maxRecommendedSubagentBudget} tokens. If your intended task exceeds this, decompose it into smaller Level-3 subtasks (SO-N-T1...SO-N-TN; create as many as needed, not limited to 3) before delegating.`
+              const isTight = isUnified && availableHeadroom < minBudget
+              const recommendation = !isUnified
+                ? `Verified: Non-local provider (${providerID ?? "remote"}) uses independent per-subagent context windows (${availableHeadroom} tokens available per subagent; no shared KV with parent). Delegation allowed (canDelegate: true) without compacting the parent or subagent.`
+                : isTight
+                  ? `DELEGATION_BLOCKED: Context headroom (${availableHeadroom} tokens) is below the minimum viable subagent budget (${minBudget} tokens). Do NOT delegate to a subagent (canDelegate: false). Execute this task directly in the main thread (mode: 'main'), or if the primary session has extensive accumulated history that can be pruned, voluntarily trigger compaction first.`
+                  : `Verified: ${availableHeadroom} tokens available in unified tree. Delegation allowed (canDelegate: true). With ${maxSubagents} subagent slot(s) and a safety reserve of ${safetyReserveTokens} tokens, the max recommended budget per subagent task is ${maxRecommendedSubagentBudget} tokens. If your intended task exceeds this, decompose it into smaller Level-3 subtasks (SO-N-T1...SO-N-TN; create as many as needed, not limited to 3) before delegating.`
 
               const result = {
                 contextLimit,

@@ -389,7 +389,13 @@ export const layer = Layer.effect(
 
       // Only the user compacts when automatic compaction is off, overflow included.
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
-      const otherTokens = isUnifiedKv(settings, context.model.ref)
+      const unifiedKv = isUnifiedKv(settings, context.model.ref)
+      // Non-local (cloud) subagents have independent context windows and do not share unified KV
+      // with the primary session; skip automatic subagent compaction unless it is a local unified-KV model.
+      if (trigger.reason === "auto" && context.session.parentID !== undefined && !unifiedKv) {
+        return { status: "skipped" }
+      }
+      const otherTokens = unifiedKv
         ? yield* resolveTreeOtherTokens(db, context.session, settings)
         : 0
       const target = resolveCompactionTarget(context.session, settings)
