@@ -32,6 +32,19 @@ export function DialogModelRoles() {
     return isObjectivesExecutionPhase(data.session.get(sid)?.metadata)
   })
 
+  const isCompacting = createMemo(() => {
+    const sid = sessionID()
+    if (!sid) return false
+    const latest = data.session.message.list(sid).findLast((msg) => msg.type === "compaction")
+    return Boolean(latest && latest.type === "compaction" && latest.status === "running")
+  })
+
+  const activeRole = createMemo<RoleChoice>(() => {
+    if (isCompacting()) return "compaction"
+    if (inExecution()) return "execution"
+    return "plan"
+  })
+
   const formatRef = (providerID: string, modelID: string, variant?: string) => {
     const model = (data.location.model.list(location.ref) ?? []).find(
       (item) => item.providerID === providerID && item.id === modelID,
@@ -100,23 +113,23 @@ export function DialogModelRoles() {
     return [
       {
         value: "plan" as RoleChoice,
-        title: "Plan",
+        title: activeRole() === "plan" ? "● Plan" : "Plan",
         description: planDesc,
-        footer: !inExecution() ? "Active now" : "Planning phase",
+        footer: activeRole() === "plan" ? "Active now" : "Planning phase",
         onSelect: () => dialog.replace(() => <DialogModel mode="plan" />),
       },
       {
         value: "execution" as RoleChoice,
-        title: "Execution",
+        title: activeRole() === "execution" ? "● Execution" : "Execution",
         description: execDesc,
-        footer: inExecution() ? "Active now" : "Execution phase",
+        footer: activeRole() === "execution" ? "Active now" : "Execution phase",
         onSelect: () => dialog.replace(() => <DialogModel mode="execution" />),
       },
       {
         value: "compaction" as RoleChoice,
-        title: "Compaction",
+        title: activeRole() === "compaction" ? "● Compaction" : "Compaction",
         description: compactionLabel(),
-        footer: compactionContextLabel(),
+        footer: activeRole() === "compaction" ? "Active now" : compactionContextLabel(),
         onSelect: () => dialog.replace(() => <DialogCompactionModel sessionID={sessionID()} />),
       },
     ]
@@ -126,7 +139,7 @@ export function DialogModelRoles() {
     <DialogSelect<RoleChoice>
       title="Models by role"
       options={options()}
-      current={inExecution() ? "execution" : "plan"}
+      current={activeRole()}
       renderFilter={false}
       flat={true}
     />

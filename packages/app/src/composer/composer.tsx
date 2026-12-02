@@ -87,6 +87,24 @@ export function Composer(props: {
     return isObjectivesExecutionPhase(data.session.get(sid)?.metadata)
   })
 
+  const isCompacting = createMemo(() => {
+    const sid = params.id
+
+    if (!sid) return false
+
+    const latest = data.session.message.list(sid).findLast((msg) => msg.type === "compaction")
+
+    return Boolean(latest && latest.type === "compaction" && latest.status === "running")
+  })
+
+  const activeRole = createMemo<"plan" | "exec" | "compaction">(() => {
+    if (isCompacting()) return "compaction"
+
+    if (inExecutionPhase()) return "exec"
+
+    return "plan"
+  })
+
   const modelName = () => {
     const preview = props.model.model.preview
 
@@ -142,13 +160,35 @@ export function Composer(props: {
     return { provider: "", model: raw || language.t("composer.model.compactionAuto") }
   }
 
-  const activeRolePrefix = () =>
-    inExecutionPhase() ? language.t("composer.model.execPrefix") : language.t("composer.model.planPrefix")
+  const activeRolePrefix = () => {
+    const role = activeRole()
 
-  const activeModelLabel = () => (inExecutionPhase() ? execModelLabel() : planModelLabel())
+    if (role === "compaction") return language.t("composer.model.compactionPrefix")
 
-  const activeVariant = () =>
-    inExecutionPhase() ? executionSelection.variant.current() : planSelection.variant.current()
+    if (role === "exec") return language.t("composer.model.execPrefix")
+
+    return language.t("composer.model.planPrefix")
+  }
+
+  const activeModelLabel = () => {
+    const role = activeRole()
+
+    if (role === "compaction") return compactionModelLabel()
+
+    if (role === "exec") return execModelLabel()
+
+    return planModelLabel()
+  }
+
+  const activeVariant = () => {
+    const role = activeRole()
+
+    if (role === "compaction") return undefined
+
+    if (role === "exec") return executionSelection.variant.current()
+
+    return planSelection.variant.current()
+  }
 
   return (
     <div class="flex flex-col gap-3">
@@ -171,7 +211,7 @@ export function Composer(props: {
             loading={props.model.model.loading}
             preview={!!props.model.model.preview}
             paid={props.model.model.paid}
-            inExecution={inExecutionPhase()}
+            activeRole={activeRole()}
             activePrefix={activeRolePrefix()}
             activeLabel={activeModelLabel()}
             activeVariant={activeVariant()}
@@ -197,7 +237,7 @@ function ComposerRoleModelsControl(props: {
   loading: boolean
   preview: boolean
   paid: boolean
-  inExecution: boolean
+  activeRole: "plan" | "exec" | "compaction"
   activePrefix: string
   activeLabel: ComposerModelLabel
   activeVariant?: string
@@ -323,7 +363,27 @@ function ComposerRoleModelsControl(props: {
             }}
           >
             <span class="flex min-w-0 items-center whitespace-nowrap leading-4">
-              <span class="mr-1.5 shrink-0 rounded bg-v2-background-bg-layer-02 px-1 py-0.5 text-[11px] font-medium leading-none text-v2-text-text-faint">
+              <span
+                data-slot="composer-active-role"
+                data-role={props.activeRole}
+                class="mr-1.5 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none"
+                classList={{
+                  "border-v2-border-border-strong bg-v2-background-bg-layer-02 text-v2-text-text-strong":
+                    props.activeRole === "plan",
+                  "border-v2-state-border-success bg-v2-state-bg-success text-v2-state-fg-success":
+                    props.activeRole === "exec",
+                  "border-v2-state-border-warning bg-v2-state-bg-warning text-v2-state-fg-warning":
+                    props.activeRole === "compaction",
+                }}
+              >
+                <span
+                  class="size-1.5 shrink-0 rounded-full"
+                  classList={{
+                    "bg-v2-text-text-strong": props.activeRole === "plan",
+                    "bg-v2-state-fg-success": props.activeRole === "exec",
+                    "bg-v2-state-fg-warning animate-pulse": props.activeRole === "compaction",
+                  }}
+                />
                 {props.activePrefix}
               </span>
               <Show when={props.activeLabel.provider}>
@@ -359,9 +419,10 @@ function ComposerRoleModelsControl(props: {
             </div>
             <div class="flex flex-col divide-y divide-v2-border-border-muted">
               <RoleModelRow
+                role="plan"
                 roleLabel={language.t("composer.model.planPrefix")}
-                badge={!props.inExecution ? language.t("composer.model.roleActive") : undefined}
-                active={!props.inExecution}
+                badge={props.activeRole === "plan" ? language.t("composer.model.roleActive") : undefined}
+                active={props.activeRole === "plan"}
                 label={props.planLabel}
                 variants={props.planSelection.variant.list()}
                 currentVariant={props.planSelection.variant.current()}
@@ -369,9 +430,10 @@ function ComposerRoleModelsControl(props: {
                 onChange={() => openRoleDialog(props.planSelection, language.t("command.model.plan"))}
               />
               <RoleModelRow
+                role="exec"
                 roleLabel={language.t("composer.model.execPrefix")}
-                badge={props.inExecution ? language.t("composer.model.roleActive") : undefined}
-                active={props.inExecution}
+                badge={props.activeRole === "exec" ? language.t("composer.model.roleActive") : undefined}
+                active={props.activeRole === "exec"}
                 label={props.executionLabel}
                 variants={props.executionSelection.variant.list()}
                 currentVariant={props.executionSelection.variant.current()}
@@ -379,8 +441,11 @@ function ComposerRoleModelsControl(props: {
                 onChange={() => openRoleDialog(props.executionSelection, language.t("command.model.choose"))}
               />
               <RoleModelRow
+                role="compaction"
                 roleLabel={language.t("composer.model.compactionPrefix")}
                 badge={(() => {
+                  if (props.activeRole === "compaction") return language.t("composer.model.roleActive")
+
                   const scope = props.compactionSelection.isSessionOverride()
                     ? language.t("composer.model.roleSession")
                     : language.t("composer.model.roleGlobal")
@@ -389,7 +454,7 @@ function ComposerRoleModelsControl(props: {
                     ? scope
                     : `${formatContextWindowShort(props.compactionSelection.contextWindow())} ctx · ${scope}`
                 })()}
-                active={false}
+                active={props.activeRole === "compaction"}
                 label={props.compactionLabel}
                 variants={[]}
                 extraActions={[
@@ -424,6 +489,7 @@ function ComposerRoleModelsControl(props: {
 }
 
 function RoleModelRow(props: {
+  role: "plan" | "exec" | "compaction"
   roleLabel: string
   badge?: string
   active: boolean
@@ -437,17 +503,39 @@ function RoleModelRow(props: {
   const language = useLanguage()
 
   return (
-    <div class="flex flex-col gap-1.5 px-3 py-2.5">
+    <div
+      data-slot="composer-role-row"
+      data-role={props.role}
+      data-active={props.active ? "true" : undefined}
+      class="flex flex-col gap-1.5 border-l-2 px-3 py-2.5 transition-colors"
+      classList={{
+        "border-l-transparent": !props.active,
+        "border-l-v2-text-text-strong bg-v2-background-bg-layer-02": props.active && props.role === "plan",
+        "border-l-v2-state-fg-success bg-v2-state-bg-success": props.active && props.role === "exec",
+        "border-l-v2-state-fg-warning bg-v2-state-bg-warning": props.active && props.role === "compaction",
+      }}
+    >
       <div class="flex items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-1.5">
           <span
-            class="size-1.5 shrink-0 rounded-full"
+            class="size-2 shrink-0 rounded-full"
             classList={{
-              "bg-v2-text-text-strong": props.active,
               "bg-v2-border-border-strong": !props.active,
+              "bg-v2-text-text-strong": props.active && props.role === "plan",
+              "bg-v2-state-fg-success": props.active && props.role === "exec",
+              "bg-v2-state-fg-warning animate-pulse": props.active && props.role === "compaction",
             }}
           />
-          <span class="text-12-medium text-v2-text-text-strong">{props.roleLabel}</span>
+          <span
+            class="text-12-medium"
+            classList={{
+              "text-v2-text-text-strong": !props.active || props.role === "plan",
+              "text-v2-state-fg-success": props.active && props.role === "exec",
+              "text-v2-state-fg-warning": props.active && props.role === "compaction",
+            }}
+          >
+            {props.roleLabel}
+          </span>
           <Show when={props.badge}>
             {(badge) => (
               <Badge class="shrink-0 text-[10px]" variant={props.active ? "accent" : "subtle"}>

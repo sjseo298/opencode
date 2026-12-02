@@ -9,7 +9,7 @@ export function PromptMetadataRow(props: {
   mode: "normal" | "shell"
   agent?: string
   auto: boolean
-  role?: "Plan" | "Exec"
+  role?: "Plan" | "Exec" | "Compact"
   model: string
   provider: string
   variant?: string
@@ -27,15 +27,21 @@ export function PromptMetadataRow(props: {
   const dimensions = useTerminalDimensions()
   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
   const [measured, setMeasured] = createSignal<number>()
-  const formattedModel = createMemo(() => (props.role ? `[${props.role}] ${props.model}` : props.model))
+  const roleColor = createMemo(() => {
+    if (props.role === "Exec") return theme.text.feedback.success.base
+    if (props.role === "Compact") return theme.text.feedback.warning.base
+    return theme.text.feedback.info.base
+  })
+  const roleBadgeText = createMemo(() => (props.role ? `● ${props.role}` : ""))
   const layout = createMemo(() => {
     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
+    const roleReserve = roleBadgeText() ? stringWidth(roleBadgeText()) + 1 : 0
     return promptMetadataLayout({
-      width: measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
+      width: Math.max(0, (measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13))) - roleReserve),
       terminalWidth: dimensions().width,
       agent: props.agent ?? "",
       auto: props.auto,
-      model: formattedModel(),
+      model: props.model,
       provider: props.provider,
       variant: props.variant,
       speed: props.speed,
@@ -70,6 +76,17 @@ export function PromptMetadataRow(props: {
           <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
             <Show when={layout().agent}>
               <text fg={fade(theme.text.muted, props.modelAlpha)}>·</text>
+            </Show>
+            <Show when={roleBadgeText()}>
+              {(badge) => (
+                <text
+                  flexShrink={0}
+                  fg={fade(roleColor(), props.modelAlpha)}
+                  attributes={TextAttributes.BOLD}
+                >
+                  {badge()}
+                </text>
+              )}
             </Show>
             <text
               flexShrink={1}

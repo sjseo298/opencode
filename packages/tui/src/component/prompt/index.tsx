@@ -1687,7 +1687,7 @@ export function Prompt(props: PromptProps) {
   const promptDisplay = createMemo<{
     agentLabel: string | undefined
     agentColor: RGBA | undefined
-    roleLabel: "Plan" | "Exec"
+    roleLabel: "Plan" | "Exec" | "Compact"
     modelLabel: string
     providerLabel: string
     variant: string | undefined
@@ -1705,17 +1705,37 @@ export function Prompt(props: PromptProps) {
       if (loading && !failed) return previous
 
       const agent = local.agent.current()
+      const latestCompaction = props.sessionID
+        ? data.session.message.list(props.sessionID).findLast((msg) => msg.type === "compaction")
+        : undefined
+      const isCompacting = Boolean(
+        latestCompaction && latestCompaction.type === "compaction" && latestCompaction.status === "running",
+      )
       const inExecution = isObjectivesExecutionPhase(currentSession?.metadata)
       const activeModel = inExecution ? local.model.execution.parsed() : local.model.plan.parsed()
-      const activeVariant = inExecution
-        ? (local.model.execution.variant.current() ?? local.model.variant.current())
-        : (local.model.plan.variant.current() ?? local.model.variant.current())
+      const roles = readSessionRoleModels(currentSession?.metadata)
+      const compactionModelRef =
+        isCompacting && roles.compactionModel && roles.compactionModel !== "auto" ? roles.compactionModel : undefined
+      const compactionModelInfo = compactionModelRef
+        ? (data.location.model.list(location) ?? []).find(
+            (item) => item.providerID === compactionModelRef.providerID && item.id === compactionModelRef.id,
+          )
+        : undefined
+      const compactionProviderName = compactionModelRef
+        ? (data.location.provider.list(location) ?? []).find((item) => item.id === compactionModelRef.providerID)?.name ??
+          compactionModelRef.providerID
+        : undefined
+      const activeVariant = isCompacting
+        ? undefined
+        : inExecution
+          ? (local.model.execution.variant.current() ?? local.model.variant.current())
+          : (local.model.plan.variant.current() ?? local.model.variant.current())
       return {
         agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
-        roleLabel: inExecution ? "Exec" : "Plan",
-        modelLabel: activeModel.model,
-        providerLabel: activeModel.provider,
+        roleLabel: isCompacting ? "Compact" : inExecution ? "Exec" : "Plan",
+        modelLabel: compactionModelRef ? (compactionModelInfo?.name || compactionModelRef.id) : activeModel.model,
+        providerLabel: compactionModelRef ? (compactionProviderName ?? "") : activeModel.provider,
         variant: activeVariant,
         speed: local.model.speed.current(),
       }
