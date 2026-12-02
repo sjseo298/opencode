@@ -212,6 +212,93 @@ export async function applyExecutionModel(
 }
 
 const activeMechanicalHandoffs = new Map<string, Promise<ObjectivesHandoffOutput>>()
+const autoRecoveryInFlight = new Set<string>()
+
+interface PendingPlanHandoffRecord {
+  mode: "same_session" | "fresh_session"
+  executionModel?: ExecutionModelRef
+  requestedAt: number
+}
+
+function readPendingPlanHandoff(metadata: Record<string, unknown> | undefined): PendingPlanHandoffRecord | undefined {
+  const raw = metadata?.pendingPlanHandoff
+  if (!raw || typeof raw !== "object") return undefined
+  const record = raw as Record<string, unknown>
+  if (record.mode !== "same_session" && record.mode !== "fresh_session") return undefined
+  const exec = parseExecutionModelRef(record.executionModel)
+  const requestedAt = typeof record.requestedAt === "number" ? record.requestedAt : 0
+  return {
+    mode: record.mode,
+    ...(exec ? { executionModel: exec } : {}),
+    requestedAt,
+  }
+}
+
+async function clearPendingPlanHandoffMetadata(
+  sessionID: string,
+  pluginCtx: any = activePluginContext,
+): Promise<void> {
+  await updateSessionMetadataLocked(
+    sessionID,
+    (current) => {
+      if (!("pendingPlanHandoff" in current)) return undefined
+      const nextMetadata: Record<string, unknown> = { ...current }
+      delete nextMetadata.pendingPlanHandoff
+      return nextMetadata
+    },
+    pluginCtx,
+  )
+}
+
+/**
+ * Self-healing recovery for interrupted plan-approval or replanning handoffs.
+ * If a session still has `pendingReplan` or `pendingPlanHandoff` persisted in `session.metadata`
+ * AND its latest substantive message is already a completed compaction (e.g. after a client
+ * disconnect / HTTP 499 or server restart mid-compaction), automatically finishes the model switch
+ * and delivers the handoff prompt without requiring manual user intervention.
+ */
+export async function recoverInterruptedHandoff(
+  sessionID: string,
+  pluginCtx: any = activePluginContext,
+): Promise<boolean> {
+  if (!sessionID || sessionID === "default-session") return false
+  if (activeMechanicalHandoffs.has(sessionID) || autoRecoveryInFlight.has(sessionID)) return false
+  const sessionApi = pluginCtx?.session
+  if (typeof sessionApi?.get !== "function") return false
+
+  const sess = await sessionApi.get({ sessionID }).catch(() => undefined)
+  if (!sess?.metadata || typeof sess.metadata !== "object") return false
+
+  const pendingReplan = readPendingReplanRequest(sess.metadata)
+  const pendingPlanHandoff = readPendingPlanHandoff(sess.metadata as Record<string, unknown>)
+  if (!pendingReplan && !pendingPlanHandoff) return false
+
+  const compacted = await readAlreadyCompactedSummary(sessionApi, sessionID)
+  if (!compacted.alreadyCompacted) return false
+
+  autoRecoveryInFlight.add(sessionID)
+  try {
+    if (pendingReplan) {
+      const res = await executeMechanicalReplanHandoff({ sessionID, contextMode: "compact" }, pluginCtx)
+      return res.ok
+    }
+    if (pendingPlanHandoff) {
+      const res = await executeMechanicalPlanHandoff(
+        {
+          sessionID,
+          mode: pendingPlanHandoff.mode,
+          ...(pendingPlanHandoff.executionModel ? { executionModel: pendingPlanHandoff.executionModel } : {}),
+          contextMode: "compact",
+        },
+        pluginCtx,
+      )
+      return res.ok
+    }
+    return false
+  } finally {
+    autoRecoveryInFlight.delete(sessionID)
+  }
+}
 
 export const COMPACTION_BARRIER_DEFAULT_TIMEOUT_MS = 30 * 60_000
 const COMPACTION_BARRIER_POLL_INTERVAL_MS = 1_500
@@ -589,8 +676,30 @@ export async function executeMechanicalPlanHandoff(
     let compactionSummary: string | undefined
     let compacted = false
     if (shouldCompact) {
+      // Persist recovery marker before compaction so a server restart or client drop can self-heal.
+      await updateSessionMetadataLocked(
+        sessionID,
+        (current) => ({
+          ...current,
+          pendingPlanHandoff: {
+            mode,
+            ...(targetModel
+              ? {
+                  executionModel: {
+                    providerID: targetModel.providerID,
+                    id: targetModel.id,
+                    ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+                  },
+                }
+              : {}),
+            requestedAt: Date.now(),
+          },
+        }),
+        pluginCtx,
+      )
       const barrier = await runCompactionBarrier(sessionID, undefined, pluginCtx)
       if (!barrier.ok) {
+        await clearPendingPlanHandoffMetadata(sessionID, pluginCtx)
         return {
           ok: false,
           compacted: false,
@@ -600,6 +709,8 @@ export async function executeMechanicalPlanHandoff(
       compacted = true
       compactionSummary = barrier.summary || undefined
     }
+
+    await clearPendingPlanHandoffMetadata(sessionID, pluginCtx)
 
     // Step 3A: same_session handoff (compaction already completed on this session)
     if (mode === "same_session") {
@@ -6453,12 +6564,20 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         if (isExplicitRevocationMetadata || isRevocationText) {
           revokePlanApproval(sessionID, promptText || "Aprobación invalidada por el usuario")
           const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
-          if (sessionPlanModel) await applyExecutionModel(sessionID, sessionPlanModel)
+          if (sessionPlanModel) await applyExecutionModel(sessionID, sessionPlanModel, ctx)
           return
         }
 
         const isExplicitApprovalMetadata = Boolean(event?.metadata?.planApproval)
         const isExplicitReplanMetadata = Boolean(event?.metadata?.planReplan || event?.metadata?.planReplanError)
+        if (
+          !isExplicitApprovalMetadata &&
+          !isExplicitReplanMetadata &&
+          (readPendingReplanRequest(sess?.metadata) ||
+            readPendingPlanHandoff(sess?.metadata as Record<string, unknown> | undefined))
+        ) {
+          await recoverInterruptedHandoff(sessionID, ctx).catch(() => undefined)
+        }
         const isExplicitDialogApprovalText =
           promptText.includes("Plan aprobado explícitamente por el usuario") ||
           promptText.includes("Plan de objetivos aprobado por el usuario.")
@@ -7015,6 +7134,43 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         },
       },
     )
+
+    // Self-healing auto-recovery for interrupted replan / plan-approval handoffs:
+    // 1. On startup, recover any session left with a completed compaction + pendingReplan/pendingPlanHandoff.
+    if (typeof (ctx.session as any)?.list === "function") {
+      void (async () => {
+        const listed = await (ctx.session as any).list().catch(() => undefined)
+        const sessions: any[] = Array.isArray(listed) ? listed : Array.isArray(listed?.data) ? listed.data : []
+        for (const s of sessions) {
+          const id = typeof s?.id === "string" ? s.id : undefined
+          const meta = s?.metadata
+          if (!id || !meta || typeof meta !== "object") continue
+          if (!readPendingReplanRequest(meta) && !readPendingPlanHandoff(meta as Record<string, unknown>)) continue
+          await recoverInterruptedHandoff(id, ctx).catch(() => undefined)
+        }
+      })()
+    }
+
+    // 2. Whenever a compaction finishes without an active handoff RPC driving it, auto-complete the transition.
+    if (typeof (ctx as any)?.event?.subscribe === "function") {
+      void (async () => {
+        try {
+          const stream = (ctx as any).event.subscribe({ types: ["session.compaction.ended"] })
+          for await (const evt of stream) {
+            const sid = evt?.data?.sessionID
+            if (typeof sid !== "string" || !sid) continue
+            // Brief grace window so an active RPC handoff finishes its own barrier first.
+            setTimeout(() => {
+              if (!activeMechanicalHandoffs.has(sid)) {
+                void recoverInterruptedHandoff(sid, ctx).catch(() => undefined)
+              }
+            }, 500)
+          }
+        } catch {
+          // Stream closed on plugin disposal
+        }
+      })()
+    }
   },
 })
 

@@ -8,6 +8,7 @@ import {
   pendingForcedReplanSessions,
   pendingReplanHandoffSessions,
   pendingReplanRequests,
+  recoverInterruptedHandoff,
   runCompactionBarrier,
   setPrimaryObjective,
   addSecondaryObjective,
@@ -6010,6 +6011,130 @@ describe("hierarchical-objectives plugin", () => {
       expect(sessionState.metadata.pendingReplan).toBeUndefined()
       expect(prompted).toHaveLength(1)
       expect(prompted[0].text).toContain("Resumen vía session.context")
+    })
+
+    test("recoverInterruptedHandoff auto-recovers stuck pendingReplan after compaction completed, but ignores pending dialog before compaction", async () => {
+      const sidWaiting = "replan-awaiting-user-dialog"
+      const sidStuck = "replan-stuck-after-compaction"
+      const switched: string[] = []
+      const prompted: string[] = []
+
+      const makeSession = (id: string) => ({
+        id,
+        model: execModel,
+        metadata: {
+          planModel,
+          executionModel: execModel,
+          pendingReplan: {
+            id: `req_${id}`,
+            reason: "Nuevo tema",
+            userRequest: "Plan nuevo",
+            planModelLabel: "github-copilot/gemini-4-neon#medium",
+            executionModelLabel: "alibaba-token-plan/qwen3.8-flash#low",
+            requestedAt: Date.now() - 10_000,
+          },
+        },
+      })
+
+      const stateById: Record<string, any> = {
+        [sidWaiting]: makeSession(sidWaiting),
+        [sidStuck]: makeSession(sidStuck),
+      }
+
+      const ctx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: any) => stateById[sessionID],
+          update: async ({ sessionID, metadata }: any) => {
+            stateById[sessionID].metadata = metadata
+          },
+          wait: async () => undefined,
+          compact: async () => {
+            throw new Error("Should reuse completed compaction without re-compacting")
+          },
+          context: async ({ sessionID }: any) => ({
+            data:
+              sessionID === sidStuck
+                ? [
+                    { id: "cmp_done", type: "compaction", status: "completed", summary: "Resumen auto-recuperado" },
+                    { id: "idle_done", type: "idle" },
+                  ]
+                : [{ id: "asst_waiting", type: "assistant" }],
+          }),
+          switchModel: async ({ sessionID, model }: any) => {
+            switched.push(`${sessionID}:${model.providerID}/${model.id}`)
+            stateById[sessionID].model = model
+          },
+          prompt: async ({ sessionID, text }: any) => {
+            prompted.push(`${sessionID}:${text}`)
+          },
+        },
+      }
+
+      // 1. User hasn't confirmed compaction yet -> MUST NOT auto-recover prematurely
+      expect(await recoverInterruptedHandoff(sidWaiting, ctx)).toBe(false)
+      expect(stateById[sidWaiting].metadata.pendingReplan).toBeDefined()
+      expect(switched).toEqual([])
+
+      // 2. Compaction already completed and handoff was interrupted -> MUST self-heal automatically
+      expect(await recoverInterruptedHandoff(sidStuck, ctx)).toBe(true)
+      expect(stateById[sidStuck].metadata.pendingReplan).toBeUndefined()
+      expect(switched).toEqual([`${sidStuck}:${planModel.providerID}/${planModel.id}`])
+      expect(prompted).toHaveLength(1)
+      expect(prompted[0]).toContain("Resumen auto-recuperado")
+    })
+
+    test("recoverInterruptedHandoff auto-recovers stuck pendingPlanHandoff after compaction completed", async () => {
+      const sid = "plan-handoff-stuck-after-compaction"
+      clearSessionObjectives(sid)
+      const switched: any[] = []
+      const prompted: any[] = []
+      const state: any = {
+        id: sid,
+        model: planModel,
+        metadata: {
+          planModel,
+          executionModel: execModel,
+          pendingPlanHandoff: {
+            mode: "same_session",
+            executionModel: execModel,
+            requestedAt: Date.now() - 10_000,
+          },
+        },
+      }
+
+      const ctx = {
+        options: {},
+        session: {
+          get: async () => state,
+          update: async ({ metadata }: any) => {
+            state.metadata = metadata
+          },
+          wait: async () => undefined,
+          compact: async () => {
+            throw new Error("Should reuse completed compaction")
+          },
+          context: async () => ({
+            data: [
+              { id: "cmp_plan", type: "compaction", status: "completed", summary: "Resumen de plan aprobado" },
+              { id: "idle_plan", type: "idle" },
+            ],
+          }),
+          switchModel: async ({ model }: any) => {
+            switched.push(model)
+            state.model = model
+          },
+          prompt: async (input: any) => {
+            prompted.push(input)
+          },
+        },
+      }
+
+      expect(await recoverInterruptedHandoff(sid, ctx)).toBe(true)
+      expect(state.metadata.pendingPlanHandoff).toBeUndefined()
+      expect(switched).toEqual([execModel])
+      expect(prompted).toHaveLength(1)
+      expect(prompted[0].text).toContain("Resumen de plan aprobado")
     })
 
     test("treats variant 'default' and omitted variant as identical in planning role guard and prevents redundant request_replan loop", async () => {
