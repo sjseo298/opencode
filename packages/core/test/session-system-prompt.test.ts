@@ -41,3 +41,16 @@ test("renders subagent concurrency (slots - 1) and task sizing guidance", () => 
   delete (globalThis as any).__OPENCODE_TOTAL_SLOTS__
   delete (globalThis as any).__OPENCODE_MAX_SUBAGENTS__
 })
+
+test("renders browse MCP web search guidance for both primary agents and subagents when websearch is disabled", () => {
+  const mainPrompt = SessionSystemPrompt.make(["read", "shell"])
+  expect(mainPrompt).toContain("Web Search & Browser Navigation (`browse` MCP)")
+  expect(mainPrompt).toContain("built-in `websearch` provider is intentionally disabled")
+  expect(mainPrompt).toContain("`browse` MCP tools")
+
+  const subagentPrompt = SessionSystemPrompt.make(["read", "shell"], { isSubagent: true })
+  expect(subagentPrompt).toContain("Web Search & Browser Navigation (`browse` MCP)")
+
+  const withWebSearch = SessionSystemPrompt.make(["read", "websearch"])
+  expect(withWebSearch).not.toContain("Web Search & Browser Navigation (`browse` MCP)")
+})

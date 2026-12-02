@@ -55,5 +55,10 @@ export function render(prompt: string, tools: string[], options?: { isSubagent?:
       `- Subagents: You can leverage subagents to delegate focused, isolated subtasks (e.g. specialized codebase research, running diagnostics, or exploring potential solutions) to keep your primary context clean. ${concurrencyRule} TASK SIZING & CONTEXT PROTECTION RULE: Do NOT delegate overly large tasks to subagents, or they will run out of available context. Always give subagents medium-sized, achievable tasks; split it into several smaller subagent tasks whenever possible. MANDATORY CONTEXT BUDGET GATE: You MUST call the context_budget tool before delegating to measure availableHeadroom and dynamic maxRecommendedSubagentBudget, and supply contextBudget: { availableHeadroom: <tokens> } in the subagent call. If the task exceeds the budget, split it into smaller Level-3 subtasks (SO-N-T1...SO-N-TN; as many as needed, not limited to 3) first.`,
     )
   }
+  if (!tools.includes("websearch")) {
+    instructions.push(
+      "- Web Search & Browser Navigation (`browse` MCP): The built-in `websearch` provider is intentionally disabled. The `browse` MCP server is available across all sessions and drives the user's real browser (preserving active logins, cookies, and VPN access). Whenever you need to search the web, look up online documentation, inspect a URL, or interact with web pages, you CAN and MUST use the `browse` MCP tools (`navigate`, `snapshot`, `click`, `type`/`fill`, `eval`, `tabs`, `handoff`) directly in the user's browser—never ask for a built-in web search provider. If a page requires human authentication, 2FA, or a CAPTCHA, call `browse` `handoff` so the user can complete it.",
+    )
+  }
   return prompt.replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))
 }

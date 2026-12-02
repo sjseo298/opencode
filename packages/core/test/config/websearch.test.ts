@@ -15,6 +15,20 @@ import { PluginTestLayer } from "../plugin/fixture"
 const it = testEffect(PluginTestLayer)
 
 describe("ConfigWebSearchPlugin.Plugin", () => {
+  it.live("disables built-in websearch by default when not explicitly configured", () =>
+    Effect.gen(function* () {
+      const websearch = yield* WebSearch.Service
+      const plugins = yield* Plugin.Service
+      yield* websearch.transform((editor) =>
+        editor.add({ id: WebSearch.ID.make("test"), name: "Test", execute: () => Effect.succeed([]) }),
+      )
+      yield* ConfigWebSearchPlugin.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+
+      expect(yield* websearch.available()).toBe(false)
+      expect((yield* websearch.default().pipe(Effect.flip))._tag).toBe("WebSearch.Disabled")
+    }).pipe(Effect.provide(Config.testLayer([]))),
+  )
+
   it.live("reloads changed default selection", () =>
     Effect.gen(function* () {
       const websearch = yield* WebSearch.Service
