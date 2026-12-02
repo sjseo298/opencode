@@ -6265,6 +6265,84 @@ describe("hierarchical-objectives plugin", () => {
       clearSessionObjectives(sid)
     })
 
+    test("mechanically enforces executionModel (including variant) during approved execution in prompt hook and execute.before", async () => {
+      const sid = "exec-role-enforcement"
+      clearSessionObjectives(sid)
+      pendingForcedReplanSessions.delete(sid)
+      pendingReplanHandoffSessions.delete(sid)
+
+      const po = setPrimaryObjective(sid, "Plan aprobado", "DoD")
+      po.approvedByUser = true
+      po.status = "exploring"
+      po.executionModel = execModel
+
+      const switchedTo: any[] = []
+      const promptHooks: Array<(event: any) => Promise<void>> = []
+      const toolBeforeHooks: Array<(event: any) => Promise<void>> = []
+      const sessions: Record<string, any> = {
+        [sid]: {
+          id: sid,
+          // Drifted onto planModel while in approved execution phase
+          model: planModel,
+          metadata: { planModel, executionModel: execModel, objectives: po },
+        },
+      }
+
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => sessions[sessionID],
+          update: async ({ sessionID, metadata }: { sessionID: string; metadata: any }) => {
+            if (sessions[sessionID]) sessions[sessionID].metadata = metadata
+          },
+          switchModel: async ({ sessionID, model }: { sessionID: string; model: any }) => {
+            switchedTo.push(model)
+            if (sessions[sessionID]) sessions[sessionID].model = model
+          },
+          hook: async (name: string, fn: any) => {
+            if (name === "prompt") promptHooks.push(fn)
+          },
+        },
+        tool: {
+          transform: async () => undefined,
+          hook: async (name: string, fn: any) => {
+            if (name === "execute.before") toolBeforeHooks.push(fn)
+          },
+        },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+
+      // 1. execute.before must block planModel from running tools during approved execution and restore execModel
+      await expect(
+        (async () => {
+          for (const h of toolBeforeHooks) {
+            await h({ tool: "shell", input: { command: "ls" }, sessionID: sid })
+          }
+        })(),
+      ).rejects.toThrow("EXECUTION_ROLE_VIOLATION")
+      expect(switchedTo[switchedTo.length - 1]).toEqual(execModel)
+
+      // 2. Once back on execModel, execute.before allows tools cleanly
+      await expect(
+        (async () => {
+          for (const h of toolBeforeHooks) {
+            await h({ tool: "shell", input: { command: "ls" }, sessionID: sid })
+          }
+        })(),
+      ).resolves.toBeUndefined()
+
+      // 3. If session drifts onto planModel (or wrong variant) before a new user prompt in execution phase,
+      //    the prompt hook mechanically restores execModel before the turn starts.
+      sessions[sid].model = planModel
+      for (const h of promptHooks) {
+        await h({ sessionID: sid, text: "continua con SO-2" })
+      }
+      expect(sessions[sid].model).toEqual(execModel)
+
+      clearSessionObjectives(sid)
+    })
+
     test("runCompactionBarrier is idempotent when session is already freshly compacted or returns compaction.unavailable", async () => {
       const sidPre = "barrier-already-compacted"
       const sidUnavailable = "barrier-unavailable-recovery"

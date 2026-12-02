@@ -6429,15 +6429,27 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           pendingForcedReplanSessions.delete(sessionID)
         }
 
-        // Core safety net: before any plan is approved (new session or planning phase), always
-        // enforce the configured planModel so a new conversation never starts on the execution model.
-        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !inExecutionPhase) {
-          pendingForcedReplanSessions.delete(sessionID)
-          if (
-            sessionPlanModel &&
-            (!currentSessModel || !sameModelRef(sessionPlanModel, currentSessModel))
-          ) {
-            await applyExecutionModel(sessionID, sessionPlanModel)
+        // Core safety net (symmetric for BOTH phases):
+        // - Planning phase (!inExecutionPhase): enforce `planModel` (with its exact variant).
+        // - Execution phase (inExecutionPhase): enforce `executionModel` (with its exact variant)
+        //   unless a forced replan escalation back to `planModel` is active.
+        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText) {
+          if (!inExecutionPhase) {
+            pendingForcedReplanSessions.delete(sessionID)
+            if (
+              sessionPlanModel &&
+              (!currentSessModel || !sameModelRef(sessionPlanModel, currentSessModel))
+            ) {
+              await applyExecutionModel(sessionID, sessionPlanModel)
+            }
+          } else if (!pendingForcedReplanSessions.has(sessionID)) {
+            const sessionExecModel = parseExecutionModelRef(sess?.metadata?.executionModel) ?? po.executionModel
+            if (
+              sessionExecModel &&
+              (!currentSessModel || !sameModelRef(sessionExecModel, currentSessModel))
+            ) {
+              await applyExecutionModel(sessionID, sessionExecModel)
+            }
           }
         }
 
@@ -6666,6 +6678,31 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
             `🛑 [REPLAN_REQUIRED — BLOQUEO MECÁNICO]: El usuario solicitó explícitamente un NUEVO PLAN y tú eres el modelo EJECUTOR (${forcedReplan.currentModelLabel}), NO el modelo de PLANIFICACIÓN (${forcedReplan.planModelLabel}). ` +
             `TODAS las herramientas (incluido '${event.tool}') están mecánicamente bloqueadas hasta que devuelvas el control. ` +
             `Invoca INMEDIATAMENTE objective_manage({ action: "request_replan", reason: "${forcedReplan.reason}", userRequest: ${JSON.stringify(forcedReplan.userRequest)} }) y DETENTE para que OpenCode compacte el contexto y entregue la solicitud a ${forcedReplan.planModelLabel}.`,
+          )
+        }
+      }
+
+      // Mechanical execution-role guard: during an approved execution phase, never allow a step
+      // running on `planModel` (or a mismatched variant) to execute tools when a distinct
+      // `executionModel` is configured. Restore `executionModel` immediately and block this tool call.
+      if (
+        po &&
+        po.approvedByUser &&
+        po.status !== "presented_awaiting_confirmation" &&
+        !pendingForcedReplanSessions.has(sessionID) &&
+        !pendingReplanHandoffSessions.has(sessionID) &&
+        typeof (ctx.session as any)?.get === "function"
+      ) {
+        const sess = await (ctx.session as any).get({ sessionID }).catch(() => undefined)
+        const roles = readSessionRoleModels(sess?.metadata)
+        const expectedExecModel = roles.executionModel ?? po.executionModel
+        if (expectedExecModel && sess?.model && !sameModelRef(expectedExecModel, sess.model)) {
+          const currentLabel = formatExecutionModelRef(sess.model)
+          const execLabel = formatExecutionModelRef(expectedExecModel)
+          await applyExecutionModel(sessionID, expectedExecModel)
+          throw new Error(
+            `🛑 [EXECUTION_ROLE_VIOLATION — BLOQUEO MECÁNICO]: Esta sesión está en fase de EJECUCIÓN aprobada, pero el turno actual corrió en (${currentLabel}) en lugar del modelo EJECUTOR configurado (${execLabel}). ` +
+              `OpenCode ya restauró el modelo activo de la sesión a ${execLabel}. Detén este paso para que el siguiente turno continúe en ${execLabel}.`,
           )
         }
       }
