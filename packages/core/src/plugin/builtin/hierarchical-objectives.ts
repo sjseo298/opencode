@@ -565,21 +565,14 @@ export async function executeMechanicalPlanHandoff(input: {
         if (switchErr) {
           return { ok: false, compacted, error: switchErr }
         }
-        if (typeof sessionApi.update === "function") {
-          await sessionApi
-            .update({
-              sessionID,
-              metadata: {
-                ...(sess?.metadata ?? {}),
-                executionModel: {
-                  providerID: targetModel.providerID,
-                  id: targetModel.id,
-                  ...(targetModel.variant ? { variant: targetModel.variant } : {}),
-                },
-              },
-            })
-            .catch(() => undefined)
-        }
+        await updateSessionMetadataLocked(sessionID, (current) => ({
+          ...current,
+          executionModel: {
+            providerID: targetModel.providerID,
+            id: targetModel.id,
+            ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+          },
+        }))
       }
 
       if (po) {
@@ -703,15 +696,12 @@ async function clearPendingReplanMetadata(sessionID: string): Promise<void> {
   pendingReplanRequests.delete(sessionID)
   pendingReplanHandoffSessions.delete(sessionID)
   pendingForcedReplanSessions.delete(sessionID)
-  const sessionApi = activePluginContext?.session
-  if (!sessionID || sessionID === "default-session" || typeof sessionApi?.get !== "function" || typeof sessionApi?.update !== "function") {
-    return
-  }
-  const sess = await sessionApi.get({ sessionID }).catch(() => undefined)
-  if (!sess?.metadata || !("pendingReplan" in sess.metadata)) return
-  const nextMetadata: Record<string, unknown> = { ...sess.metadata }
-  delete nextMetadata.pendingReplan
-  await sessionApi.update({ sessionID, metadata: nextMetadata }).catch(() => undefined)
+  await updateSessionMetadataLocked(sessionID, (current) => {
+    if (!("pendingReplan" in current)) return undefined
+    const nextMetadata: Record<string, unknown> = { ...current }
+    delete nextMetadata.pendingReplan
+    return nextMetadata
+  })
 }
 
 /**
@@ -1113,21 +1103,56 @@ export function getActivePluginContext(): any {
   return activePluginContext
 }
 
-export async function syncSessionObjectivesMetadata(sessionID: string, po: PrimaryObjective): Promise<void> {
-  if (!activePluginContext?.session || !sessionID || sessionID === "default-session") return
+const sessionMetadataQueues = new Map<string, Promise<void>>()
+
+/**
+ * Serializes read-modify-write updates to `session.metadata` per session so fire-and-forget
+ * `persistSessionObjectives()` calls can never race with and clobber concurrent writes
+ * (`pendingReplan`, `executionModel`, `planRefinementRequested`, etc.).
+ */
+async function updateSessionMetadataLocked(
+  sessionID: string,
+  updater: (current: Record<string, unknown>) => Record<string, unknown> | undefined,
+): Promise<void> {
+  const sessionApi = activePluginContext?.session
+  if (
+    !sessionID ||
+    sessionID === "default-session" ||
+    typeof sessionApi?.get !== "function" ||
+    typeof sessionApi?.update !== "function"
+  ) {
+    return
+  }
+  const previous = sessionMetadataQueues.get(sessionID) ?? Promise.resolve()
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const existing = await sessionApi.get({ sessionID }).catch(() => undefined)
+      const current = (existing?.metadata && typeof existing.metadata === "object" ? existing.metadata : {}) as Record<
+        string,
+        unknown
+      >
+      const updated = updater(current)
+      if (!updated) return
+      await sessionApi.update({ sessionID, metadata: updated }).catch(() => undefined)
+    })
+  sessionMetadataQueues.set(sessionID, next)
   try {
-    const existing = await activePluginContext.session.get({ sessionID }).catch(() => undefined)
-    const currentMetadata = existing?.metadata || {}
-    await activePluginContext.session.update({
-      sessionID,
-      metadata: {
-        ...currentMetadata,
-        objectives: po,
-        objectivesUpdatedAt: Date.now(),
-        planRefinementRequested: false,
-      },
-    }).catch(() => {})
-  } catch {}
+    await next
+  } finally {
+    if (sessionMetadataQueues.get(sessionID) === next) {
+      sessionMetadataQueues.delete(sessionID)
+    }
+  }
+}
+
+export async function syncSessionObjectivesMetadata(sessionID: string, po: PrimaryObjective): Promise<void> {
+  await updateSessionMetadataLocked(sessionID, (current) => ({
+    ...current,
+    objectives: po,
+    objectivesUpdatedAt: Date.now(),
+    planRefinementRequested: false,
+  }))
 }
 
 async function reconcilePendingRefinementFromMetadata(
@@ -6106,17 +6131,10 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     // and lock this execution turn immediately via pendingReplanHandoffSessions.
     if (sessionID && sessionID !== "default-session" && sessionApi) {
       pendingReplanHandoffSessions.add(sessionID)
-      if (typeof sessionApi.update === "function") {
-        await sessionApi
-          .update({
-            sessionID,
-            metadata: {
-              ...(sess?.metadata ?? {}),
-              pendingReplan: pendingRequest,
-            },
-          })
-          .catch(() => undefined)
-      }
+      await updateSessionMetadataLocked(sessionID, (current) => ({
+        ...current,
+        pendingReplan: pendingRequest,
+      }))
     }
 
     const message =

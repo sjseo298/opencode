@@ -380,9 +380,11 @@ export function DialogPlanApproval(props: {
     )
 
     const effectiveTimeoutMs =
-      effect.type === "same.run" || effect.type === "fresh.run"
-        ? Math.max(effect.timeoutMs, configuredTimeoutMs)
-        : effect.timeoutMs
+      effect.type === "same.run" && effect.contextMode === "keep_full"
+        ? Math.min(Math.max(effect.timeoutMs, configuredTimeoutMs), 120_000)
+        : effect.type === "same.run" || effect.type === "fresh.run"
+          ? Math.max(effect.timeoutMs, configuredTimeoutMs)
+          : effect.timeoutMs
 
     runs.set(effect.attempt, {
       controller,
@@ -574,6 +576,18 @@ export function DialogPlanApproval(props: {
     }
   }
 
+  const openedAsPending = !isAlreadyApproved()
+
+  // Auto-close if this pending approval dialog was resolved/approved in another tab or client.
+  createEffect(() => {
+    if (!openedAsPending || view().busy) return
+
+    if (isAlreadyApproved()) {
+      dispatch({ type: "disposed" })
+      dialog.close()
+    }
+  })
+
   createEffect(
     on(
       () => props.sessionID,
@@ -603,6 +617,14 @@ export function DialogPlanApproval(props: {
         requireAuth,
         directory,
         sessionID: props.sessionID,
+        restoreDialog: () =>
+          dialog.show(() => (
+            <DialogPlanApproval
+              sessionID={props.sessionID}
+              po={po()}
+              onRefine={props.onRefine}
+            />
+          )),
       }).then((authed) => {
         if (!authed) return
         dispatch({

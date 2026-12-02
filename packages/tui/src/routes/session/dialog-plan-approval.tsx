@@ -130,6 +130,16 @@ export function DialogPlanApproval(props: {
     Boolean(po()?.approvedByUser && po()?.status !== "presented_awaiting_confirmation")
   )
 
+  const openedAsPending = !isAlreadyApproved()
+
+  // Auto-close if this pending approval dialog was resolved/approved in another client.
+  createEffect(() => {
+    if (!openedAsPending || pending()) return
+    if (isAlreadyApproved()) {
+      dialog.clear()
+    }
+  })
+
   const contextMetrics = createMemo(() => po()?.contextMetrics)
 
   // Execution model selector: the model that authored the plan is not forced to execute it.

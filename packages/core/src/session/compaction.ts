@@ -805,6 +805,7 @@ export const layer = Layer.effect(
 
       const policy = yield* SessionRunnerRetry.policy(context.session.id)
       let rejections = 0
+      let overflowRejections = 0
       let rejected: number | undefined
       let asText = shrink.text ?? false
       let fit = shrink.fit
@@ -839,8 +840,8 @@ export const layer = Layer.effect(
         const size = request === prepared.request ? measured : undefined
         const attempt = yield* Effect.result(send(request, size))
         if (Result.isSuccess(attempt)) {
-          return rejections > 0
-            ? { ...attempt.success, rejections, acceptedTarget: target }
+          return overflowRejections > 0
+            ? { ...attempt.success, rejections: overflowRejections, acceptedTarget: target }
             : attempt.success
         }
         const cause = attempt.failure
@@ -867,6 +868,10 @@ export const layer = Layer.effect(
           target = Math.floor(rejected * step)
           fit = target
           rejections++
+          // Only real context-window / payload-size rejections should lower the heuristic context
+          // ceiling; `finish_reason: "length"` (shrinkableFailure) can happen from a long reasoning
+          // block even when the model's full n_ctx is intact.
+          if (!shrinkableFailure) overflowRejections++
           continue
         }
 

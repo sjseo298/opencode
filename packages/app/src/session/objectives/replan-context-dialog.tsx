@@ -181,6 +181,13 @@ export function DialogReplanContext(props: {
       requireAuth: readObjectivesAlibabaAuthRequired(configDocs),
       directory,
       sessionID: props.sessionID,
+      restoreDialog: () =>
+        dialog.show(() => (
+          <DialogReplanContext
+            sessionID={props.sessionID}
+            request={props.request}
+          />
+        )),
     })
 
     if (!authed) {

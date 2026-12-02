@@ -322,6 +322,8 @@ export async function ensureAlibabaAuthForModel(input: {
   directory?: string
   sessionID?: string
   reason?: string
+  /** Optional callback to re-open a parent modal replaced by the OAuth gate. */
+  restoreDialog?: () => void
 }): Promise<boolean> {
   if (!input.requireAuth) return true
 
@@ -344,6 +346,17 @@ export async function ensureAlibabaAuthForModel(input: {
     const finish = (ok: boolean) => {
       if (settled) return
       settled = true
+
+      if (input.restoreDialog) {
+        const restore = input.restoreDialog
+        queueMicrotask(restore)
+        // The parent dialog was unmounted when the OAuth gate replaced it; restore it live
+        // instead of continuing a detached async handoff in the unmounted instance.
+        resolve(false)
+
+        return
+      }
+
       resolve(ok)
     }
 
