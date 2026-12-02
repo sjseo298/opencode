@@ -5,7 +5,13 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
-import { isLocalModelProvider, ObjectivesHandoffRpc, readSessionRoleModels, sameModelRef } from "@opencode/schema/objectives"
+import {
+  isLocalModelProvider,
+  normalizeConfiguredCompactionModel,
+  ObjectivesHandoffRpc,
+  readSessionRoleModels,
+  sameModelRef,
+} from "@opencode/schema/objectives"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
@@ -28,6 +34,7 @@ import {
   selectPlanApprovalView,
   transitionPlanApproval,
   type PlanApprovalAction,
+  type PlanApprovalCompactionModel,
   type PlanApprovalEffect,
   type PlanApprovalEvent,
   type PlanApprovalExecutionModel,
@@ -198,6 +205,85 @@ export function DialogPlanApproval(props: {
     if (size <= 1) return
 
     setModelIndex(((modelIndex() + 1 + delta + size) % size) - 1)
+  }
+
+  // Compaction-model selector: lets the user keep the configured compaction model or pick one before compacting.
+  // -1 keeps the currently configured compaction model (session override -> global compaction.model -> auto);
+  // 0 explicitly selects "auto" (active model); 1..N select from executorModels().
+  const [compactionModelIndex, setCompactionModelIndex] = createSignal(-1)
+
+  const configuredCompactionRef = createMemo<PlanApprovalCompactionModel | undefined>(() => {
+    const fromSession = sessionRoles().compactionModel
+
+    if (fromSession !== undefined) return fromSession
+
+    const directory = sessionInfo()?.location.directory ?? location().directory
+    const entries = data.location.config.list({ directory }) ?? []
+
+    const configured = entries
+      .flatMap((entry) => (entry.type === "document" && entry.info.compaction?.model ? [entry.info.compaction.model] : []))
+      .at(-1)
+
+    return normalizeConfiguredCompactionModel(configured)
+  })
+
+  const selectedCompactionModel = createMemo<PlanApprovalCompactionModel | undefined>(() => {
+    const idx = compactionModelIndex()
+
+    if (idx < 0) return configuredCompactionRef()
+
+    if (idx === 0) return "auto"
+
+    const pick = executorModels()[Math.min(idx - 1, executorModels().length - 1)]
+
+    if (!pick) return configuredCompactionRef()
+
+    const configured = configuredCompactionRef()
+
+    const sameBase =
+      configured && configured !== "auto" && configured.providerID === pick.providerID && configured.id === pick.id
+
+    return sameBase ? { ...pick, variant: configured.variant } : pick
+  })
+
+  const compactionModelChanged = createMemo(() => {
+    if (compactionModelIndex() < 0) return false
+
+    const selected = selectedCompactionModel()
+    const configured = configuredCompactionRef()
+
+    if (selected === "auto") return configured !== "auto"
+
+    if (!selected) return false
+
+    if (!configured || configured === "auto") return true
+
+    return !sameModelRef(selected, configured)
+  })
+
+  const compactionModelLabel = createMemo(() => {
+    const selected = selectedCompactionModel()
+
+    const suffix = compactionModelChanged()
+      ? ""
+      : ` (${language.t("dialog.planApproval.compactionModel.configured")})`
+
+    if (!selected || selected === "auto") {
+      return `${language.t("dialog.planApproval.compactionModel.auto")}${suffix}`
+    }
+
+    const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+
+    return `${base}${suffix}`
+  })
+
+  const cycleCompactionModel = (delta: number) => {
+    // States: -1 (keep configured), 0 ("auto"), 1..N (available models)
+    const size = executorModels().length + 2
+
+    if (size <= 2) return
+
+    setCompactionModelIndex(((compactionModelIndex() + 1 + delta + size) % size) - 1)
   }
 
   const options = createMemo<readonly PlanApprovalOption[]>(() => {
@@ -441,18 +527,28 @@ export function DialogPlanApproval(props: {
       const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
       const directory = sessionInfo()?.location.directory ?? location().directory
 
-      const payload = effect.model
-        ? {
-            sessionID: effect.sessionID,
-            mode: "same_session" as const,
-            contextMode: effect.contextMode,
-            executionModel: {
+      const payload: Parameters<typeof rpc.approveAndHandoff>[0] = {
+        sessionID: effect.sessionID,
+        mode: "same_session",
+        contextMode: effect.contextMode,
+        executionModel: effect.model
+          ? {
               providerID: effect.model.providerID,
               id: effect.model.id,
               variant: effect.model.variant,
-            },
-          }
-        : { sessionID: effect.sessionID, mode: "same_session" as const, contextMode: effect.contextMode }
+            }
+          : undefined,
+        compactionModel:
+          effect.compactionModel === undefined
+            ? undefined
+            : effect.compactionModel === "auto"
+              ? "auto"
+              : {
+                  providerID: effect.compactionModel.providerID,
+                  id: effect.compactionModel.id,
+                  variant: effect.compactionModel.variant,
+                },
+      }
 
       await rpc
         .approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
@@ -560,17 +656,27 @@ export function DialogPlanApproval(props: {
 
       const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
 
-      const payload = effect.model
-        ? {
-            sessionID: effect.sessionID,
-            mode: "fresh_session" as const,
-            executionModel: {
+      const payload: Parameters<typeof rpc.approveAndHandoff>[0] = {
+        sessionID: effect.sessionID,
+        mode: "fresh_session",
+        executionModel: effect.model
+          ? {
               providerID: effect.model.providerID,
               id: effect.model.id,
               variant: effect.model.variant,
-            },
-          }
-        : { sessionID: effect.sessionID, mode: "fresh_session" as const }
+            }
+          : undefined,
+        compactionModel:
+          effect.compactionModel === undefined
+            ? undefined
+            : effect.compactionModel === "auto"
+              ? "auto"
+              : {
+                  providerID: effect.compactionModel.providerID,
+                  id: effect.compactionModel.id,
+                  variant: effect.compactionModel.variant,
+                },
+      }
 
       const result = await rpc.approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
 
@@ -679,6 +785,7 @@ export function DialogPlanApproval(props: {
           action,
           sessionID: props.sessionID,
           model: modelChanged() ? selectedModelRef() : undefined,
+          compactionModel: compactionModelChanged() ? selectedCompactionModel() : undefined,
         })
       })
 
@@ -690,6 +797,7 @@ export function DialogPlanApproval(props: {
       action,
       sessionID: props.sessionID,
       model: modelChanged() ? selectedModelRef() : undefined,
+      compactionModel: compactionModelChanged() ? selectedCompactionModel() : undefined,
     })
   }
 
@@ -714,6 +822,13 @@ export function DialogPlanApproval(props: {
     if (!isAlreadyApproved() && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault()
       cycleModel(event.key === "ArrowLeft" ? -1 : 1)
+
+      return
+    }
+
+    if (!isAlreadyApproved() && (event.key === "[" || event.key === "]")) {
+      event.preventDefault()
+      cycleCompactionModel(event.key === "[" ? -1 : 1)
 
       return
     }
@@ -994,6 +1109,40 @@ export function DialogPlanApproval(props: {
                     </div>
                     <div class="text-[12px] leading-[var(--line-height-compact)] text-v2-text-text-muted">
                       {language.t("dialog.planApproval.executionModel.hint")}
+                    </div>
+                  </div>
+                  <div
+                    data-slot="plan-approval-compaction-model"
+                    class="flex items-center gap-2 rounded-md border border-v2-border-border-base bg-v2-background-bg-base px-3 py-2 flex-wrap"
+                  >
+                    <div class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
+                      {language.t("dialog.planApproval.compactionModel.label")}
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={language.t("dialog.planApproval.compactionModel.previous")}
+                        disabled={view().busy}
+                        class="rounded-md border border-v2-border-border-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base hover:bg-v2-background-bg-layer-01"
+                        onClick={() => cycleCompactionModel(-1)}
+                      >
+                        ‹
+                      </button>
+                      <span class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-base" dir="auto">
+                        {compactionModelLabel()}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={language.t("dialog.planApproval.compactionModel.next")}
+                        disabled={view().busy}
+                        class="rounded-md border border-v2-border-border-base px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base hover:bg-v2-background-bg-layer-01"
+                        onClick={() => cycleCompactionModel(1)}
+                      >
+                        ›
+                      </button>
+                    </div>
+                    <div class="text-[12px] leading-[var(--line-height-compact)] text-v2-text-text-muted">
+                      {language.t("dialog.planApproval.compactionModel.hint")}
                     </div>
                   </div>
                 </Show>

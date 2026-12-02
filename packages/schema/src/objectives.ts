@@ -143,6 +143,30 @@ export function normalizeSessionModelRef(raw: unknown): ExecutionModelView | und
   }
 }
 
+/** Parses a `compaction.model` config entry (`"provider/id#variant"` or `{ providerID, model, variant? }`). */
+export function normalizeConfiguredCompactionModel(
+  raw: string | { readonly providerID: string; readonly model: string; readonly variant?: string } | undefined,
+): ExecutionModelView | undefined {
+  if (!raw) return undefined
+  if (typeof raw === "string") {
+    const [base, variant] = raw.split("#")
+    const slash = base.indexOf("/")
+    if (slash <= 0) return undefined
+    const normalized = normalizeModelVariant(variant)
+    return {
+      providerID: base.slice(0, slash),
+      id: base.slice(slash + 1),
+      ...(normalized ? { variant: normalized } : {}),
+    }
+  }
+  const normalized = normalizeModelVariant(raw.variant)
+  return {
+    providerID: raw.providerID,
+    id: raw.model,
+    ...(normalized ? { variant: normalized } : {}),
+  }
+}
+
 /** Reads the per-session Plan, Execution, and Compaction models from `session.metadata`. */
 export function readSessionRoleModels(metadata: SessionMetadata | undefined): SessionRoleModels {
   const planModel = normalizeSessionModelRef(metadata?.planModel)
@@ -312,6 +336,7 @@ export const ObjectivesHandoffInputSchema = Schema.Struct({
   sessionID: Schema.String,
   mode: Schema.Literals(["same_session", "fresh_session"]),
   executionModel: optional(Model.Ref),
+  compactionModel: optional(Schema.Union([Schema.Literal("auto"), Model.Ref])),
   contextMode: optional(Schema.Literals(["compact", "keep_full"])),
 }).annotate({ identifier: "ObjectivesView.HandoffInput" })
 

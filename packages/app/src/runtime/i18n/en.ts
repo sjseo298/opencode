@@ -1737,6 +1737,12 @@ export const dict = {
   "dialog.planApproval.executionModel.previous": "Previous execution model",
   "dialog.planApproval.executionModel.next": "Next execution model",
   "dialog.planApproval.executionModel.hint": "The model that planned the work is not required to execute it.",
+  "dialog.planApproval.compactionModel.label": "Compaction model",
+  "dialog.planApproval.compactionModel.auto": "auto (active model)",
+  "dialog.planApproval.compactionModel.configured": "configured",
+  "dialog.planApproval.compactionModel.previous": "Previous compaction model",
+  "dialog.planApproval.compactionModel.next": "Next compaction model",
+  "dialog.planApproval.compactionModel.hint": "Keep the configured model or pick one to summarize context before execution.",
 
   "command.antigravity.accounts": "Antigravity accounts and quotas",
   "command.antigravity.accounts.description": "Manage Google Antigravity accounts, check quotas, and refresh models",

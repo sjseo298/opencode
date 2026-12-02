@@ -95,6 +95,7 @@ describe("plan-approval-machine", () => {
       action: "same_session_compact",
       sessionID: "ses_1",
       model,
+      compactionModel: { providerID: "openai", id: "gpt-4.1-mini" },
     })
 
     expect(compact.effects).toEqual([
@@ -104,6 +105,7 @@ describe("plan-approval-machine", () => {
         sessionID: "ses_1",
         timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
         model,
+        compactionModel: { providerID: "openai", id: "gpt-4.1-mini" },
         contextMode: "compact",
       },
     ])

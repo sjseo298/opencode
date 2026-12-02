@@ -499,6 +499,7 @@ export async function executeMechanicalPlanHandoff(input: {
   sessionID: string
   mode: "same_session" | "fresh_session"
   executionModel?: ExecutionModelRef
+  compactionModel?: ExecutionModelRef | "auto"
   contextMode?: ObjectivesContextMode
 }): Promise<ObjectivesHandoffOutput> {
   const { sessionID, mode } = input
@@ -541,6 +542,23 @@ export async function executeMechanicalPlanHandoff(input: {
           : roleSwitch
     const executionModelLabel = targetModel ? formatExecutionModelRef(targetModel) : undefined
     const planModelLabel = roles.planModel ? formatExecutionModelRef(roles.planModel) : undefined
+
+    // Persist any compactionModel chosen in the approval dialog BEFORE running the compaction barrier
+    // so SessionCompaction resolves the user's selected model (and fresh sessions inherit it).
+    if (input.compactionModel !== undefined) {
+      const nextCompaction =
+        input.compactionModel === "auto"
+          ? "auto"
+          : {
+              providerID: input.compactionModel.providerID,
+              id: input.compactionModel.id,
+              ...(input.compactionModel.variant ? { variant: input.compactionModel.variant } : {}),
+            }
+      await updateSessionMetadataLocked(sessionID, (current) => ({
+        ...current,
+        compactionModel: nextCompaction,
+      }))
+    }
 
     // Step 2: COMPACTION BARRIER when requested (`contextMode === "compact"`) or by default on role/model switch
     let compactionSummary: string | undefined
@@ -640,6 +658,17 @@ export async function executeMechanicalPlanHandoff(input: {
         id: targetModel.id,
         ...(targetModel.variant ? { variant: targetModel.variant } : {}),
       }
+    }
+    const effectiveCompactionModel = input.compactionModel ?? roles.compactionModel
+    if (effectiveCompactionModel !== undefined) {
+      freshMetadata.compactionModel =
+        effectiveCompactionModel === "auto"
+          ? "auto"
+          : {
+              providerID: effectiveCompactionModel.providerID,
+              id: effectiveCompactionModel.id,
+              ...(effectiveCompactionModel.variant ? { variant: effectiveCompactionModel.variant } : {}),
+            }
     }
 
     const created = await sessionApi.create({
@@ -6922,6 +6951,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           sessionID: string
           mode: "same_session" | "fresh_session"
           executionModel?: ExecutionModelRef
+          compactionModel?: ExecutionModelRef | "auto"
           contextMode?: ObjectivesContextMode
         }) {
           return executeMechanicalPlanHandoff(input)

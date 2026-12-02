@@ -12,6 +12,7 @@ import { useSessionTabs } from "../../context/session-tabs"
 import { Keymap } from "../../context/keymap"
 import {
   isLocalModelProvider,
+  normalizeConfiguredCompactionModel,
   ObjectivesHandoffRpc,
   prepareObjectivesRefinementMetadata,
   readSessionRoleModels,
@@ -188,6 +189,52 @@ export function DialogPlanApproval(props: {
     const size = executorModels().length + 1
     if (size <= 1) return
     setModelIndex(((modelIndex() + 1 + delta + size) % size) - 1)
+  }
+
+  // Compaction model selector: lets the user keep the configured compaction model or pick one before compacting.
+  // -1 keeps configured (session override -> global compaction.model -> auto); 0 selects "auto"; 1..N pick from executorModels().
+  const [compactionModelIndex, setCompactionModelIndex] = createSignal(-1)
+  const configuredCompactionRef = createMemo<ExecutionModelChoice | "auto" | undefined>(() => {
+    const fromSession = sessionRoles().compactionModel
+    if (fromSession !== undefined) return fromSession
+    const loc = data.session.get(props.sessionID)?.location ?? location.ref
+    const entries = data.location.config.list(loc) ?? []
+    const configured = entries
+      .flatMap((entry) => (entry.type === "document" && entry.info.compaction?.model ? [entry.info.compaction.model] : []))
+      .at(-1)
+    return normalizeConfiguredCompactionModel(configured)
+  })
+  const selectedCompactionModel = createMemo<ExecutionModelChoice | "auto" | undefined>(() => {
+    const idx = compactionModelIndex()
+    if (idx < 0) return configuredCompactionRef()
+    if (idx === 0) return "auto"
+    const pick = executorModels()[Math.min(idx - 1, executorModels().length - 1)]
+    if (!pick) return configuredCompactionRef()
+    const configured = configuredCompactionRef()
+    const sameBase =
+      configured && configured !== "auto" && configured.providerID === pick.providerID && configured.id === pick.id
+    return sameBase ? { ...pick, variant: configured.variant } : pick
+  })
+  const compactionModelChanged = createMemo(() => {
+    if (compactionModelIndex() < 0) return false
+    const selected = selectedCompactionModel()
+    const configured = configuredCompactionRef()
+    if (selected === "auto") return configured !== "auto"
+    if (!selected) return false
+    if (!configured || configured === "auto") return true
+    return !sameModelRef(selected, configured)
+  })
+  const compactionModelLabel = createMemo(() => {
+    const selected = selectedCompactionModel()
+    const suffix = compactionModelChanged() ? " (nuevo)" : " (configurado)"
+    if (!selected || selected === "auto") return `auto (modelo actual)${suffix}`
+    const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
+    return `${base}${suffix}`
+  })
+  const cycleCompactionModel = (delta: number) => {
+    const size = executorModels().length + 2
+    if (size <= 2) return
+    setCompactionModelIndex(((compactionModelIndex() + 1 + delta + size) % size) - 1)
   }
 
   let planScroll: ScrollBoxRenderable | undefined
@@ -424,6 +471,7 @@ export function DialogPlanApproval(props: {
       try {
         const rpc = client.api.rpc(ObjectivesHandoffRpc)
         const loc = data.session.get(props.sessionID)?.location ?? location.ref
+        const chosenCompaction = compactionModelChanged() ? selectedCompactionModel() : undefined
         const result = await rpc.approveAndHandoff(
           {
             sessionID: props.sessionID,
@@ -436,6 +484,18 @@ export function DialogPlanApproval(props: {
                     id: selected.id,
                     ...(selected.variant ? { variant: selected.variant } : {}),
                   },
+                }
+              : {}),
+            ...(chosenCompaction !== undefined
+              ? {
+                  compactionModel:
+                    chosenCompaction === "auto"
+                      ? ("auto" as const)
+                      : {
+                          providerID: chosenCompaction.providerID,
+                          id: chosenCompaction.id,
+                          ...(chosenCompaction.variant ? { variant: chosenCompaction.variant } : {}),
+                        },
                 }
               : {}),
           },
@@ -545,6 +605,22 @@ export function DialogPlanApproval(props: {
         title: "Next executor model",
         group: "Dialog",
         run: () => cycleModel(1),
+      },
+      {
+        bind: "[",
+        title: "Previous compaction model",
+        group: "Dialog",
+        run: () => {
+          if (!isAlreadyApproved()) cycleCompactionModel(-1)
+        },
+      },
+      {
+        bind: "]",
+        title: "Next compaction model",
+        group: "Dialog",
+        run: () => {
+          if (!isAlreadyApproved()) cycleCompactionModel(1)
+        },
       },
       {
         bind: "pageup",
@@ -742,6 +818,13 @@ export function DialogPlanApproval(props: {
                   {executorLabel()}
                 </span>
                 <span style={{ fg: theme.text.muted }}> — quien planifica no está obligado a ejecutar</span>
+              </text>
+              <text fg={theme.text.muted}>
+                <b>🗜️ Modelo de compactación ([/] para cambiar):</b>{" "}
+                <span style={{ fg: compactionModelChanged() ? theme.text.feedback.warning.base : theme.text.base }}>
+                  {compactionModelLabel()}
+                </span>
+                <span style={{ fg: theme.text.muted }}> — mantén el configurado o elige otro para compactar</span>
               </text>
             </box>
           </Show>

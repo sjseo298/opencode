@@ -25,6 +25,8 @@ export type PlanApprovalExecutionModel = {
   readonly variant?: string
 }
 
+export type PlanApprovalCompactionModel = PlanApprovalExecutionModel | "auto"
+
 export type PlanApprovalState =
   | {
       readonly status: "idle"
@@ -55,6 +57,7 @@ export type PlanApprovalEvent =
       readonly action: PlanApprovalAction
       readonly sessionID: string
       readonly model?: PlanApprovalExecutionModel
+      readonly compactionModel?: PlanApprovalCompactionModel
     }
   | {
       readonly type: "fresh.succeeded"
@@ -95,6 +98,7 @@ export type PlanApprovalEffect =
       readonly sessionID: string
       readonly timeoutMs: number
       readonly model?: PlanApprovalExecutionModel
+      readonly compactionModel?: PlanApprovalCompactionModel
       readonly deletePrevious: boolean
     }
   | {
@@ -103,6 +107,7 @@ export type PlanApprovalEffect =
       readonly sessionID: string
       readonly timeoutMs: number
       readonly model?: PlanApprovalExecutionModel
+      readonly compactionModel?: PlanApprovalCompactionModel
       readonly contextMode: ObjectivesContextMode
     }
   | {
@@ -249,18 +254,19 @@ export function transitionPlanApproval(
     }
 
     if (event.action === "fresh_session_delete_previous" || event.action === "fresh_session_keep_previous") {
+      const freshEffect: PlanApprovalEffect = {
+        type: "fresh.run",
+        attempt,
+        sessionID: event.sessionID,
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        model: event.model,
+        compactionModel: event.compactionModel,
+        deletePrevious: event.action === "fresh_session_delete_previous",
+      }
+
       return {
         state: nextBase,
-        effects: [
-          {
-            type: "fresh.run",
-            attempt,
-            sessionID: event.sessionID,
-            timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
-            model: event.model,
-            deletePrevious: event.action === "fresh_session_delete_previous",
-          },
-        ],
+        effects: [freshEffect],
       }
     }
 
@@ -268,18 +274,19 @@ export function transitionPlanApproval(
       const contextMode: ObjectivesContextMode =
         event.action === "same_session_compact" ? "compact" : "keep_full"
 
+      const sameEffect: PlanApprovalEffect = {
+        type: "same.run",
+        attempt,
+        sessionID: event.sessionID,
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        model: event.model,
+        compactionModel: event.compactionModel,
+        contextMode,
+      }
+
       return {
         state: { ...nextBase, contextMode },
-        effects: [
-          {
-            type: "same.run",
-            attempt,
-            sessionID: event.sessionID,
-            timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
-            model: event.model,
-            contextMode,
-          },
-        ],
+        effects: [sameEffect],
       }
     }
 
