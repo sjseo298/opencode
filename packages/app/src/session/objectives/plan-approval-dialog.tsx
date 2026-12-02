@@ -224,6 +224,29 @@ export function DialogPlanApproval(props: {
       ]
     }
 
+    if (selectPlanApprovalView(machine()).step === "fresh_session_origin") {
+      return [
+        {
+          action: "fresh_session_delete_previous",
+          key: "1",
+          title: language.t("dialog.planApproval.option.freshSessionDelete.title"),
+          description: language.t("dialog.planApproval.option.freshSessionDelete.description"),
+        },
+        {
+          action: "fresh_session_keep_previous",
+          key: "2",
+          title: language.t("dialog.planApproval.option.freshSessionKeep.title"),
+          description: language.t("dialog.planApproval.option.freshSessionKeep.description"),
+        },
+        {
+          action: "back",
+          key: "3",
+          title: language.t("dialog.planApproval.option.back.title"),
+          description: language.t("dialog.planApproval.option.back.description"),
+        },
+      ]
+    }
+
     if (selectPlanApprovalView(machine()).step === "same_session_context") {
       return [
         {
@@ -316,6 +339,12 @@ export function DialogPlanApproval(props: {
         return
       }
 
+      if (effect.kind === "fresh_kept") {
+        showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedFreshKept") })
+
+        return
+      }
+
       if (effect.kind === "same_compacted") {
         showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedSameCompacted") })
 
@@ -361,13 +390,15 @@ export function DialogPlanApproval(props: {
       })
       navigate(sessionHref(server.key, created.id))
 
-      tabs.removeSessionTab({
-        server: server.key,
-        sessionId: oldSessionID,
-      })
-      void serverSDK.api.session.remove({ sessionID: oldSessionID }).catch((err) => {
-        console.error("Failed to remove old exploration session:", err)
-      })
+      if (effect.deletePrevious) {
+        tabs.removeSessionTab({
+          server: server.key,
+          sessionId: oldSessionID,
+        })
+        void serverSDK.api.session.remove({ sessionID: oldSessionID }).catch((err) => {
+          console.error("Failed to remove old exploration session:", err)
+        })
+      }
 
       return
     }
@@ -565,6 +596,7 @@ export function DialogPlanApproval(props: {
         attempt: effect.attempt,
         oldSessionID: effect.sessionID,
         newSession: created,
+        deletePrevious: effect.deletePrevious,
       })
     } catch (cause: unknown) {
       settle(effect.attempt)
@@ -604,8 +636,23 @@ export function DialogPlanApproval(props: {
 
   const view = createMemo(() => selectPlanApprovalView(machine()))
 
+  const choosePromptKey = createMemo(() => {
+    const current = view().step
+
+    if (current === "same_session_context") return "dialog.planApproval.chooseSameSessionContext" as const
+
+    if (current === "fresh_session_origin") return "dialog.planApproval.chooseFreshSessionOrigin" as const
+
+    return "dialog.planApproval.chooseAction" as const
+  })
+
   const selectAction = (action: PlanApprovalAction) => {
-    if (action === "same_session_compact" || action === "same_session_keep_full" || action === "fresh_session") {
+    if (
+      action === "same_session_compact" ||
+      action === "same_session_keep_full" ||
+      action === "fresh_session_delete_previous" ||
+      action === "fresh_session_keep_previous"
+    ) {
       const directory = sessionInfo()?.location.directory ?? location().directory
       const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
       const requireAuth = readObjectivesAlibabaAuthRequired(data.location.config.list({ directory }))
@@ -681,7 +728,7 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    if (event.key === "Escape" && view().step === "same_session_context") {
+    if (event.key === "Escape" && view().step !== "main") {
       event.preventDefault()
       event.stopPropagation()
       dispatch({ type: "action.selected", action: "back", sessionID: props.sessionID })
@@ -867,9 +914,7 @@ export function DialogPlanApproval(props: {
                   )}
                 </Show>
                 <div class="text-[12px] font-medium leading-[var(--line-height-compact)] text-v2-text-text-muted">
-                  {view().step === "same_session_context"
-                    ? language.t("dialog.planApproval.chooseSameSessionContext")
-                    : language.t("dialog.planApproval.chooseAction")}
+                  {language.t(choosePromptKey())}
                 </div>
                 <div role="listbox" class="flex flex-col gap-1.5">
                   <For each={options()}>

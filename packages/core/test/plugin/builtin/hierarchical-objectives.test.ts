@@ -5773,6 +5773,13 @@ describe("hierarchical-objectives plugin", () => {
       expect(pendingForcedReplanSessions.has(sid)).toBe(false)
       expect(pendingReplanRequests.has(sid)).toBe(true)
       expect(sessionStore[sid].metadata.pendingReplan?.userRequest).toBe("leer los commits del 10 al 15")
+      // Cancelling the replan dialog must preserve the approved execution state (not leave session in planning mode)
+      const cancelled = await cancelMechanicalReplan(sid)
+      expect(cancelled.ok).toBe(true)
+      expect(sessionStore[sid].metadata.pendingReplan).toBeUndefined()
+      expect(po.approvedByUser).toBe(true)
+      expect(po.status).toBe("resolved")
+      expect(sessionStore[sid].metadata.objectives?.approvedByUser).toBe(true)
       clearSessionObjectives(sid)
     })
 
@@ -6110,6 +6117,152 @@ describe("hierarchical-objectives plugin", () => {
 
       clearSessionObjectives(sidCompact)
       clearSessionObjectives(sidKeepFull)
+    })
+
+    test("executeMechanicalPlanHandoff fresh_session sets planApproval metadata and never triggers pendingForcedReplanSessions", async () => {
+      const originSid = "handoff-fresh-origin"
+      const createdSid = "handoff-fresh-created"
+      clearSessionObjectives(originSid)
+      clearSessionObjectives(createdSid)
+      pendingForcedReplanSessions.delete(createdSid)
+
+      const po = setPrimaryObjective(originSid, "Afilinea Lab", "DoD")
+      addSecondaryObjective(originSid, "SO-1", "Crear ramas")
+
+      const promptHooks: Array<(event: any) => Promise<void>> = []
+      const sessions: Record<string, any> = {
+        [originSid]: {
+          id: originSid,
+          model: planModel,
+          location: { directory: "/workspaces/oipa_arl" },
+          metadata: { planModel, executionModel: execModel, objectives: po },
+        },
+      }
+      let deliveredPrompt: any
+
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => sessions[sessionID],
+          create: async (req: any) => {
+            sessions[createdSid] = {
+              id: createdSid,
+              model: req.model,
+              location: req.location,
+              metadata: req.metadata,
+            }
+            return { id: createdSid }
+          },
+          update: async ({ sessionID, metadata }: { sessionID: string; metadata: any }) => {
+            if (sessions[sessionID]) sessions[sessionID].metadata = metadata
+          },
+          wait: async () => undefined,
+          compact: async () => ({ id: "cmp-fresh" }),
+          prompt: async (req: any) => {
+            deliveredPrompt = req
+            for (const h of promptHooks) {
+              await h({ sessionID: req.sessionID, text: req.text, metadata: req.metadata })
+            }
+          },
+          hook: async (name: string, fn: any) => {
+            if (name === "prompt") promptHooks.push(fn)
+          },
+        },
+        event: {
+          subscribe: async function* () {
+            yield {
+              type: "session.compaction.ended",
+              data: { sessionID: originSid, inputID: "cmp-fresh", text: "Resumen compactado del plan" },
+            }
+          },
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+      const res = await executeMechanicalPlanHandoff({
+        sessionID: originSid,
+        mode: "fresh_session",
+        executionModel: execModel,
+      })
+
+      expect(res.ok).toBe(true)
+      expect(res.targetSessionID).toBe(createdSid)
+      expect(deliveredPrompt?.metadata?.planApproval).toBe(true)
+      // Even though the handoff prompt contains the role reminder mentioning "nuevo plan" / "request_replan",
+      // the prompt hook must NOT lock the fresh execution session into pendingForcedReplanSessions.
+      expect(pendingForcedReplanSessions.has(createdSid)).toBe(false)
+
+      clearSessionObjectives(originSid)
+      clearSessionObjectives(createdSid)
+    })
+
+    test("prompt hook clears zombie pendingReplan, skips forced replan during refinement, and switches to executionModel on casual approval", async () => {
+      const sid = "prompt-hook-lifecycle-hygiene"
+      clearSessionObjectives(sid)
+      pendingForcedReplanSessions.delete(sid)
+      pendingReplanRequests.delete(sid)
+
+      const switchedTo: any[] = []
+      const promptHooks: Array<(event: any) => Promise<void>> = []
+      const po = setPrimaryObjective(sid, "Plan original", "DoD")
+      po.approvedByUser = false
+      po.status = "investigating"
+
+      const sessions: Record<string, any> = {
+        [sid]: {
+          id: sid,
+          model: execModel,
+          metadata: {
+            planModel,
+            executionModel: execModel,
+            objectives: po,
+            planRefinementRequested: true,
+            pendingReplan: { id: "zombie_1", reason: "old", userRequest: "old", requestedAt: Date.now() },
+          },
+        },
+      }
+
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => sessions[sessionID],
+          update: async ({ sessionID, metadata }: { sessionID: string; metadata: any }) => {
+            if (sessions[sessionID]) sessions[sessionID].metadata = metadata
+          },
+          switchModel: async ({ sessionID, model }: { sessionID: string; model: any }) => {
+            switchedTo.push(model)
+            if (sessions[sessionID]) sessions[sessionID].model = model
+          },
+          hook: async (name: string, fn: any) => {
+            if (name === "prompt") promptHooks.push(fn)
+          },
+        },
+        tool: { transform: async () => undefined, hook: async () => undefined },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+      const firePrompt = async (text: string) => {
+        for (const h of promptHooks) await h({ sessionID: sid, text })
+      }
+
+      // 1. User writes "nuevo plan" while in refinement (not execution phase):
+      //    must clear zombie pendingReplan, NOT set pendingForcedReplanSessions, and switch to planModel.
+      await firePrompt("hagamos un nuevo plan para esto")
+      expect(sessions[sid].metadata.pendingReplan).toBeUndefined()
+      expect(pendingForcedReplanSessions.has(sid)).toBe(false)
+      expect(switchedTo[switchedTo.length - 1]).toEqual(planModel)
+
+      // 2. Plan is presented and user approves via casual chat ("adelante"):
+      //    must switch model to executionModel.
+      po.status = "presented_awaiting_confirmation"
+      sessions[sid].metadata.planRefinementRequested = false
+      sessions[sid].metadata.objectives = po
+      await firePrompt("adelante")
+      expect(po.approvedByUser).toBe(true)
+      expect(switchedTo[switchedTo.length - 1]).toEqual(execModel)
+
+      clearSessionObjectives(sid)
     })
 
     test("runCompactionBarrier is idempotent when session is already freshly compacted or returns compaction.unavailable", async () => {

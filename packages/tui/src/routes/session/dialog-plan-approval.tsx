@@ -28,6 +28,8 @@ import {
 
 export type PlanApprovalAction =
   | "fresh_session"
+  | "fresh_session_delete_previous"
+  | "fresh_session_keep_previous"
   | "same_session"
   | "same_session_compact"
   | "same_session_keep_full"
@@ -35,6 +37,8 @@ export type PlanApprovalAction =
   | "refine_plan"
   | "revoke_approval"
   | "close"
+
+type PlanApprovalStep = "main" | "same_session_context" | "fresh_session_origin"
 
 type ExecutionModelChoice = { providerID: string; id: string; variant?: string }
 
@@ -53,7 +57,7 @@ export function DialogPlanApproval(props: {
   const theme = useTheme().surface("dialog")
   const dimensions = useTerminalDimensions()
   const [pending, setPending] = createSignal(false)
-  const [sameSessionStep, setSameSessionStep] = createSignal(false)
+  const [step, setStep] = createSignal<PlanApprovalStep>("main")
   const [pendingContextMode, setPendingContextMode] = createSignal<ObjectivesContextMode | undefined>(undefined)
   const [busyStartedAt, setBusyStartedAt] = createSignal<number | undefined>(undefined)
   const [elapsedSec, setElapsedSec] = createSignal(0)
@@ -218,7 +222,30 @@ export function DialogPlanApproval(props: {
       ]
     }
 
-    if (sameSessionStep()) {
+    if (step() === "fresh_session_origin") {
+      return [
+        {
+          action: "fresh_session_delete_previous",
+          key: "1",
+          title: "🗑️ Iniciar sesión fresca y eliminar la anterior",
+          description: "Crea la nueva sesión limpia de ejecución y elimina esta sesión de planeación sin dejar residuos.",
+        },
+        {
+          action: "fresh_session_keep_previous",
+          key: "2",
+          title: "📂 Iniciar sesión fresca y conservar la anterior",
+          description: "Crea la nueva sesión limpia de ejecución y deja esta sesión de planeación intacta en tu historial.",
+        },
+        {
+          action: "back",
+          key: "3",
+          title: "↩️ Volver a las opciones del plan",
+          description: "Regresa al menú principal de aprobación del plan.",
+        },
+      ]
+    }
+
+    if (step() === "same_session_context") {
       return [
         {
           action: "same_session_compact",
@@ -272,15 +299,22 @@ export function DialogPlanApproval(props: {
   const handleSelect = async (choice: PlanApprovalAction) => {
     if (pending()) return
 
+    if (choice === "fresh_session") {
+      setStep("fresh_session_origin")
+      setStore("activeIndex", 0)
+      return
+    }
+
     if (choice === "same_session") {
-      setSameSessionStep(true)
+      setStep("same_session_context")
       setStore("activeIndex", 0)
       return
     }
 
     if (choice === "back") {
-      setSameSessionStep(false)
-      setStore("activeIndex", 1)
+      const prevStep = step()
+      setStep("main")
+      setStore("activeIndex", prevStep === "fresh_session_origin" ? 0 : 1)
       return
     }
 
@@ -333,8 +367,17 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    if (choice === "same_session_compact" || choice === "same_session_keep_full" || choice === "fresh_session") {
-      const mode = choice === "fresh_session" ? "fresh_session" : "same_session"
+    if (
+      choice === "same_session_compact" ||
+      choice === "same_session_keep_full" ||
+      choice === "fresh_session_delete_previous" ||
+      choice === "fresh_session_keep_previous"
+    ) {
+      const mode =
+        choice === "fresh_session_delete_previous" || choice === "fresh_session_keep_previous"
+          ? "fresh_session"
+          : "same_session"
+      const deletePrevious = choice === "fresh_session_delete_previous"
       const contextMode: ObjectivesContextMode | undefined =
         choice === "same_session_compact"
           ? "compact"
@@ -418,18 +461,24 @@ export function DialogPlanApproval(props: {
             sessionID: targetID,
             type: "session",
           })
-          try {
-            if (sessionTabs.enabled()) {
-              sessionTabs.close(oldSessionID)
+          if (deletePrevious) {
+            try {
+              if (sessionTabs.enabled()) {
+                sessionTabs.close(oldSessionID)
+              }
+              await client.api.session.remove({ sessionID: oldSessionID })
+            } catch (err) {
+              console.error("Failed to remove old exploration session:", err)
             }
-            await client.api.session.remove({ sessionID: oldSessionID })
-          } catch (err) {
-            console.error("Failed to remove old exploration session:", err)
           }
           toast.show({
-            message: result.compacted
-              ? "🚀 Compactación completada y sesión fresca iniciada."
-              : "🚀 Sesión fresca iniciada (sesión previa eliminada sin residuos)",
+            message: deletePrevious
+              ? result.compacted
+                ? "🚀 Compactación completada y sesión fresca iniciada (sesión previa eliminada)."
+                : "🚀 Sesión fresca iniciada (sesión previa eliminada sin residuos)."
+              : result.compacted
+                ? "🚀 Compactación completada y sesión fresca iniciada (sesión previa conservada)."
+                : "🚀 Sesión fresca iniciada (sesión previa conservada).",
             variant: "success",
             duration: 5000,
           })
@@ -541,9 +590,10 @@ export function DialogPlanApproval(props: {
         title: "Cancel / Close",
         group: "Dialog",
         run: () => {
-          if (!pending() && sameSessionStep()) {
-            setSameSessionStep(false)
-            setStore("activeIndex", 1)
+          if (!pending() && step() !== "main") {
+            const prevStep = step()
+            setStep("main")
+            setStore("activeIndex", prevStep === "fresh_session_origin" ? 0 : 1)
             return
           }
           dialog.clear()
@@ -677,9 +727,11 @@ export function DialogPlanApproval(props: {
           </Show>
           <text fg={theme.text.muted}>
             <b>
-              {sameSessionStep()
+              {step() === "same_session_context"
                 ? "Continuar en esta sesión — ¿compactar contexto? (↑/↓ o teclas 1/2/3, Enter para confirmar, Esc para volver):"
-                : "Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):"}
+                : step() === "fresh_session_origin"
+                  ? "Sesión fresca — ¿qué hacer con la sesión anterior? (↑/↓ o teclas 1/2/3, Enter para confirmar, Esc para volver):"
+                  : "Selecciona una opción (↑/↓ o teclas 1/2/3, Enter para confirmar):"}
             </b>
           </text>
           <Show when={!isAlreadyApproved() && executorModels().length > 0}>

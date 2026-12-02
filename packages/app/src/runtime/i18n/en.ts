@@ -1695,10 +1695,17 @@ export const dict = {
   "dialog.planApproval.sufficientHeadroom": "Sufficient headroom in current session.",
   "dialog.planApproval.chooseAction": "Choose how to proceed",
   "dialog.planApproval.chooseSameSessionContext": "Continue in current session — compact context first?",
+  "dialog.planApproval.chooseFreshSessionOrigin": "Start in fresh session — what should happen to this session?",
   "dialog.planApproval.option.freshSession.title": "Approve & Start in Fresh Session",
   "dialog.planApproval.option.freshSession.recommended": "Approve & Start in Fresh Session (Recommended)",
   "dialog.planApproval.option.freshSession.description":
     "Starts a clean standalone session in the same directory ({{model}}) with 100% free context headroom.",
+  "dialog.planApproval.option.freshSessionDelete.title": "Start Fresh Session & Delete Previous Session",
+  "dialog.planApproval.option.freshSessionDelete.description":
+    "Starts a clean execution session and deletes this planning session so no duplicate thread remains.",
+  "dialog.planApproval.option.freshSessionKeep.title": "Start Fresh Session & Keep Previous Session",
+  "dialog.planApproval.option.freshSessionKeep.description":
+    "Starts a clean execution session and leaves this planning session untouched in your session list.",
   "dialog.planApproval.option.sameSession.title": "Approve & Continue in Current Session",
   "dialog.planApproval.option.sameSession.description": "Unfreezes execution in this thread and begins SO-1.",
   "dialog.planApproval.option.sameSessionCompact.title": "Compact Context & Continue in Current Session (Default)",
@@ -1719,7 +1726,8 @@ export const dict = {
   "dialog.planApproval.option.close.description": "Closes this window and allows execution to continue.",
   "dialog.planApproval.toast.approvedSame": "Plan approved (without compacting). Executing in current session.",
   "dialog.planApproval.toast.approvedSameCompacted": "Compaction completed. Executing in current session.",
-  "dialog.planApproval.toast.approvedFresh": "Fresh execution session started.",
+  "dialog.planApproval.toast.approvedFresh": "Fresh execution session started (previous session deleted).",
+  "dialog.planApproval.toast.approvedFreshKept": "Fresh execution session started (previous session kept).",
   "dialog.planApproval.toast.revoked": "Plan approval revoked. Execution paused.",
   "dialog.planApproval.toast.refining": "Refinement mode enabled. Describe your adjustments to the plan.",
   "dialog.planApproval.toast.noPlan": "No active objective plan in this session.",

@@ -160,16 +160,67 @@ describe("plan-approval-machine", () => {
     })
     expect(back.effects).toEqual([])
 
-    const fresh = transitionPlanApproval(createPlanApprovalState(), {
+    const freshSubStep = transitionPlanApproval(createPlanApprovalState(), {
       type: "action.selected",
       action: "fresh_session",
       sessionID: "ses_1",
       model: { providerID: "openai", id: "gpt-5" },
     })
 
-    expect(fresh.effects).toEqual([
-      { type: "fresh.run", attempt: 1, sessionID: "ses_1", timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: { providerID: "openai", id: "gpt-5" } },
+    expect(freshSubStep.state).toEqual({
+      status: "idle",
+      attempt: 0,
+      activeIndex: 0,
+      step: "fresh_session_origin",
+    })
+    expect(freshSubStep.effects).toEqual([])
+
+    const freshDelete = transitionPlanApproval(freshSubStep.state, {
+      type: "action.selected",
+      action: "fresh_session_delete_previous",
+      sessionID: "ses_1",
+      model: { providerID: "openai", id: "gpt-5" },
+    })
+
+    expect(freshDelete.effects).toEqual([
+      {
+        type: "fresh.run",
+        attempt: 1,
+        sessionID: "ses_1",
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        model: { providerID: "openai", id: "gpt-5" },
+        deletePrevious: true,
+      },
     ])
+
+    const freshKeep = transitionPlanApproval(freshSubStep.state, {
+      type: "action.selected",
+      action: "fresh_session_keep_previous",
+      sessionID: "ses_1",
+    })
+
+    expect(freshKeep.effects).toEqual([
+      {
+        type: "fresh.run",
+        attempt: 1,
+        sessionID: "ses_1",
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        deletePrevious: false,
+      },
+    ])
+
+    const freshBack = transitionPlanApproval(freshSubStep.state, {
+      type: "action.selected",
+      action: "back",
+      sessionID: "ses_1",
+    })
+
+    expect(freshBack.state).toEqual({
+      status: "idle",
+      attempt: 0,
+      activeIndex: 0,
+      step: "main",
+    })
   })
 
   test("close action closes dialog without setting refine flag", () => {

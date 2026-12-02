@@ -657,6 +657,8 @@ export async function executeMechanicalPlanHandoff(input: {
       metadata: freshMetadata,
     })
 
+    authenticatedApprovalSessions.add(created.id)
+    pendingForcedReplanSessions.delete(created.id)
     const treeSummary = formatTreeSummary(clonedTree as any)
     await sessionApi.prompt({
       sessionID: created.id,
@@ -667,6 +669,10 @@ export async function executeMechanicalPlanHandoff(input: {
         executionModelLabel,
         planModelLabel,
       }),
+      metadata: {
+        planApproval: true,
+        ...(roleSwitch && executionModelLabel ? { planExecutionModel: executionModelLabel } : {}),
+      },
     })
 
     return {
@@ -764,6 +770,20 @@ export async function executeMechanicalReplanHandoff(input: {
     }
 
     await clearPendingReplanMetadata(sessionID)
+
+    // Only transition the objective tree back to planning (`investigating` / unapproved) once the
+    // user actually confirms the replan; cancelling the dialog leaves the approved execution plan intact.
+    const po = sessionObjectives.get(sessionID) ?? (await hydrateSessionObjectives(sessionID))
+    if (po) {
+      po.approvedByUser = false
+      po.status = "investigating"
+      po.planPresentedAt = undefined
+      authenticatedApprovalSessions.delete(sessionID)
+      pendingPlanApprovalSessions.delete(sessionID)
+      po.phase = { paused: false, since: Date.now(), reason: `Re-planificación confirmada: ${pending.reason}` }
+      persistSessionObjectives(sessionID)
+      await syncSessionObjectivesMetadata(sessionID, po)
+    }
 
     if (planModel) {
       const switchErr = await applyExecutionModel(sessionID, planModel)
@@ -6065,16 +6085,9 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       }
     }
 
-    if (existingPo) {
-      existingPo.approvedByUser = false
-      existingPo.status = "investigating"
-      existingPo.planPresentedAt = undefined
-      authenticatedApprovalSessions.delete(sessionID)
-      pendingPlanApprovalSessions.delete(sessionID)
-      existingPo.phase = { paused: false, since: Date.now(), reason: `Re-planificación solicitada: ${reason}` }
-      persistSessionObjectives(sessionID)
-      await syncSessionObjectivesMetadata(sessionID, existingPo)
-    }
+    // Do NOT demote `existingPo` to `investigating` / `approvedByUser = false` yet: if the user
+    // clicks "Cancelar cambio a planificación" in the dialog, the approved execution phase and
+    // execution model indicator must remain intact. Transition happens in `executeMechanicalReplanHandoff`.
     pendingForcedReplanSessions.delete(sessionID)
 
     const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
@@ -6330,6 +6343,12 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
             ? await (ctx.session as any).get({ sessionID }).catch(() => undefined)
             : undefined
 
+        // If the user sends a fresh manual prompt while a stale `pendingReplan` dialog request is
+        // still lingering in metadata (e.g. dismissed/reloaded), clear it so it doesn't keep popping up.
+        if (!event?.metadata?.planReplan && (pendingReplanRequests.has(sessionID) || sess?.metadata?.pendingReplan)) {
+          await clearPendingReplanMetadata(sessionID)
+        }
+
         const po = sessionObjectives.get(sessionID) ?? (await hydrateSessionObjectives(sessionID))
         if (!po) {
           // Brand-new conversation (no objective tree yet): always ensure the configured planModel is active.
@@ -6360,7 +6379,9 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
 
         const isExplicitApprovalMetadata = Boolean(event?.metadata?.planApproval)
         const isExplicitReplanMetadata = Boolean(event?.metadata?.planReplan || event?.metadata?.planReplanError)
-        const isExplicitDialogApprovalText = promptText.includes("Plan aprobado explícitamente por el usuario")
+        const isExplicitDialogApprovalText =
+          promptText.includes("Plan aprobado explícitamente por el usuario") ||
+          promptText.includes("Plan de objetivos aprobado por el usuario.")
         const isCasualApprovalText =
           /^(plan\s+aprobado|aprobado|aprobar|proceder|adelante|approved|proceed)\b/i.test(promptText)
 
@@ -6386,7 +6407,11 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
               ...(sess.model.variant ? { variant: sess.model.variant } : {}),
             }
           : undefined
+        const inExecutionPhase =
+          Boolean(po.approvedByUser && po.status !== "presented_awaiting_confirmation") ||
+          isObjectivesExecutionPhase(sess?.metadata)
         if (
+          inExecutionPhase &&
           !isExplicitApprovalMetadata &&
           !isExplicitDialogApprovalText &&
           sessionPlanModel &&
@@ -6406,7 +6431,8 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
 
         // Core safety net: before any plan is approved (new session or planning phase), always
         // enforce the configured planModel so a new conversation never starts on the execution model.
-        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !isObjectivesExecutionPhase(sess?.metadata)) {
+        if (!isExplicitApprovalMetadata && !isExplicitDialogApprovalText && !inExecutionPhase) {
+          pendingForcedReplanSessions.delete(sessionID)
           if (
             sessionPlanModel &&
             (!currentSessModel || !sameModelRef(sessionPlanModel, currentSessModel))
@@ -6436,7 +6462,12 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
             parseExecutionModelRef(event?.metadata?.planExecutionModel) ??
             parseExecutionModelRef(sess?.metadata?.executionModel) ??
             po.executionModel
-          if (approvalExecModel) po.executionModel = approvalExecModel
+          if (approvalExecModel) {
+            po.executionModel = approvalExecModel
+            if (!currentSessModel || !sameModelRef(approvalExecModel, currentSessModel)) {
+              await applyExecutionModel(sessionID, approvalExecModel)
+            }
+          }
           authenticatedApprovalSessions.add(sessionID)
           pendingPlanApprovalSessions.delete(sessionID)
           if (po.status === "presented_awaiting_confirmation" || po.status === "investigating") {

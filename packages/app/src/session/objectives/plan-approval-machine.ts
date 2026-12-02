@@ -3,10 +3,12 @@ import type { ObjectivesContextMode } from "@opencode/schema/objectives"
 
 export const PLAN_APPROVAL_TIMEOUT_MS = 30 * 60_000
 
-export type PlanApprovalStep = "main" | "same_session_context"
+export type PlanApprovalStep = "main" | "same_session_context" | "fresh_session_origin"
 
 export type PlanApprovalAction =
   | "fresh_session"
+  | "fresh_session_delete_previous"
+  | "fresh_session_keep_previous"
   | "same_session"
   | "same_session_compact"
   | "same_session_keep_full"
@@ -59,6 +61,7 @@ export type PlanApprovalEvent =
       readonly attempt: number
       readonly oldSessionID: string
       readonly newSession: SessionInfo
+      readonly deletePrevious: boolean
     }
   | {
       readonly type: "same.succeeded"
@@ -92,6 +95,7 @@ export type PlanApprovalEffect =
       readonly sessionID: string
       readonly timeoutMs: number
       readonly model?: PlanApprovalExecutionModel
+      readonly deletePrevious: boolean
     }
   | {
       readonly type: "same.run"
@@ -118,10 +122,14 @@ export type PlanApprovalEffect =
       readonly attempt: number
       readonly oldSessionID: string
       readonly newSession: SessionInfo
+      readonly deletePrevious: boolean
     }
   | { readonly type: "cancel"; readonly attempt: number }
   | { readonly type: "dialog.close"; readonly refine?: boolean }
-  | { readonly type: "toast.show"; readonly kind: "same" | "same_compacted" | "fresh" | "revoked" | "refine" }
+  | {
+      readonly type: "toast.show"
+      readonly kind: "same" | "same_compacted" | "fresh" | "fresh_kept" | "revoked" | "refine"
+    }
   | { readonly type: "toast.error"; readonly message?: string }
 
 export type PlanApprovalTransition = {
@@ -189,6 +197,13 @@ export function transitionPlanApproval(
   if (event.type === "action.selected") {
     if (state.status !== "idle") return { state, effects: NO_EFFECTS }
 
+    if (event.action === "fresh_session") {
+      return {
+        state: { status: "idle", attempt: state.attempt, activeIndex: 0, step: "fresh_session_origin" },
+        effects: NO_EFFECTS,
+      }
+    }
+
     if (event.action === "same_session") {
       return {
         state: { status: "idle", attempt: state.attempt, activeIndex: 0, step: "same_session_context" },
@@ -198,7 +213,12 @@ export function transitionPlanApproval(
 
     if (event.action === "back") {
       return {
-        state: { status: "idle", attempt: state.attempt, activeIndex: 1, step: "main" },
+        state: {
+          status: "idle",
+          attempt: state.attempt,
+          activeIndex: state.step === "fresh_session_origin" ? 0 : 1,
+          step: "main",
+        },
         effects: NO_EFFECTS,
       }
     }
@@ -228,11 +248,18 @@ export function transitionPlanApproval(
       }
     }
 
-    if (event.action === "fresh_session") {
+    if (event.action === "fresh_session_delete_previous" || event.action === "fresh_session_keep_previous") {
       return {
         state: nextBase,
         effects: [
-          { type: "fresh.run", attempt, sessionID: event.sessionID, timeoutMs: PLAN_APPROVAL_TIMEOUT_MS, model: event.model },
+          {
+            type: "fresh.run",
+            attempt,
+            sessionID: event.sessionID,
+            timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+            model: event.model,
+            deletePrevious: event.action === "fresh_session_delete_previous",
+          },
         ],
       }
     }
@@ -270,9 +297,15 @@ export function transitionPlanApproval(
     return {
       state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
       effects: [
-        { type: "fresh.open", attempt: state.attempt, oldSessionID: event.oldSessionID, newSession: event.newSession },
+        {
+          type: "fresh.open",
+          attempt: state.attempt,
+          oldSessionID: event.oldSessionID,
+          newSession: event.newSession,
+          deletePrevious: event.deletePrevious,
+        },
         { type: "dialog.close" },
-        { type: "toast.show", kind: "fresh" },
+        { type: "toast.show", kind: event.deletePrevious ? "fresh" : "fresh_kept" },
       ],
     }
   }
