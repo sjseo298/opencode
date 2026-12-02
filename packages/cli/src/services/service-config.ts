@@ -265,17 +265,23 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
   switch (selected) {
     case "disabled": {
       if (value !== "true" && value !== "false") throw new Error("Disabled must be true or false")
-      if (value === "true") yield* Service.stop(yield* options())
-      yield* write({ ...(yield* read()), disabled: value === "true" })
+      const next = value === "true"
+      const existing = yield* read()
+      if ((existing.disabled ?? false) === next) return
+      if (next) yield* Service.stop(yield* options())
+      yield* write({ ...existing, disabled: next })
       return
     }
     case "remote": {
       if (value !== "true" && value !== "false") throw new Error("Remote must be true or false")
+      const next = value === "true"
+      const existing = yield* read()
+      if ((existing.remote !== undefined) === next) return
       const stopOptions = yield* options()
       // A tunnel that cannot be created leaves remote access off instead of a service that keeps retrying.
-      if (value === "true") yield* RemoteTunnel.ensure()
+      if (next) yield* RemoteTunnel.ensure()
       yield* Service.stop(stopOptions)
-      if (value === "true") {
+      if (next) {
         yield* remote()
         return
       }
@@ -283,26 +289,33 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       return
     }
     case "hostname": {
+      const existing = yield* read()
+      if (existing.hostname === value) return
       yield* Service.stop(yield* options())
-      yield* write({ ...(yield* read()), hostname: value })
+      yield* write({ ...existing, hostname: value })
       return
     }
     case "port": {
       const port = Number(value)
       if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("Port must be between 1 and 65535")
+      const existing = yield* read()
+      if (existing.port === port) return
       yield* Service.stop(yield* options())
-      yield* write({ ...(yield* read()), port })
+      yield* write({ ...existing, port })
       return
     }
     case "password": {
+      const existing = yield* read()
+      if (existing.password === value) return
       yield* Service.stop(yield* options())
       yield* password(value)
       return
     }
     case "env": {
       if (nestedValue === undefined) throw new Error("Usage: opencode service set env <key> <value>")
-      yield* Service.stop(yield* options())
       const existing = yield* read()
+      if (existing.env?.[value] === nestedValue) return
+      yield* Service.stop(yield* options())
       yield* write({ ...existing, env: { ...existing.env, [value]: nestedValue } })
       return
     }
@@ -315,8 +328,11 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
         })
       )
         throw new Error("CORS must be a comma-separated list of HTTP(S) origins without paths or trailing slashes")
+      const existing = yield* read()
+      if (existing.cors?.length === cors.length && existing.cors.every((origin, index) => origin === cors[index]))
+        return
       yield* Service.stop(yield* options())
-      yield* write({ ...(yield* read()), cors })
+      yield* write({ ...existing, cors })
       return
     }
   }
@@ -327,45 +343,58 @@ export const unset = Effect.fn("cli.service-config.unset")(function* (key: strin
   if (selected !== "env" && name !== undefined) throw new Error(`Usage: opencode service unset ${selected}`)
   switch (selected) {
     case "disabled": {
-      const { disabled: _disabled, ...next } = yield* read()
+      const existing = yield* read()
+      if (existing.disabled === undefined) return
+      const { disabled: _disabled, ...next } = existing
       yield* write(next)
       return
     }
     case "remote": {
+      const existing = yield* read()
+      if (existing.remote === undefined) return
       yield* Service.stop(yield* options())
       yield* disableRemote()
       return
     }
     case "hostname": {
+      const existing = yield* read()
+      if (existing.hostname === undefined) return
       yield* Service.stop(yield* options())
-      const { hostname: _hostname, ...next } = yield* read()
+      const { hostname: _hostname, ...next } = existing
       yield* write(next)
       return
     }
     case "port": {
+      const existing = yield* read()
+      if (existing.port === undefined) return
       yield* Service.stop(yield* options())
-      const { port: _port, ...next } = yield* read()
+      const { port: _port, ...next } = existing
       yield* write(next)
       return
     }
     case "password": {
+      const existing = yield* read()
+      if (existing.password === undefined) return
       yield* Service.stop(yield* options())
-      const { password: _password, ...next } = yield* read()
+      const { password: _password, ...next } = existing
       yield* write(next)
       return
     }
     case "env": {
       if (name === undefined) throw new Error("Usage: opencode service unset env <key>")
-      yield* Service.stop(yield* options())
       const existing = yield* read()
-      const { [name]: _removed, ...env } = existing.env ?? {}
+      if (!existing.env || !(name in existing.env)) return
+      yield* Service.stop(yield* options())
+      const { [name]: _removed, ...env } = existing.env
       const { env: _existingEnv, ...rest } = existing
       yield* write(Object.keys(env).length === 0 ? rest : { ...rest, env })
       return
     }
     case "cors": {
+      const existing = yield* read()
+      if (existing.cors === undefined) return
       yield* Service.stop(yield* options())
-      const { cors: _cors, ...next } = yield* read()
+      const { cors: _cors, ...next } = existing
       yield* write(next)
       return
     }

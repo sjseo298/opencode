@@ -125,3 +125,45 @@ test("CLI refuses to overwrite an invalid service.json on serve --service while 
   expect(await Bun.file(registration).exists()).toBe(false)
   expect(await Bun.file(file).text()).toBe(raw)
 })
+
+it.live("set and unset are idempotent and do not stop a running service when unchanged", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-service-config-idempotent-" })
+    const config = path.join(root, "config")
+    const state = path.join(root, "state")
+    const registration = path.join(state, ServiceConfig.filename())
+    yield* fs.makeDirectory(config)
+    yield* fs.makeDirectory(state)
+
+    yield* Effect.gen(function* () {
+      yield* ServiceConfig.set("hostname", "0.0.0.0")
+      yield* ServiceConfig.set("port", "49374")
+      yield* ServiceConfig.set("env", "OPENCODE_SERVER_NAME", "oipa")
+      yield* ServiceConfig.set("cors", "http://127.0.0.1:49380")
+
+      const registered = JSON.stringify({
+        id: "active-service",
+        version: OPENCODE_VERSION,
+        url: "http://127.0.0.1:9",
+        pid: 2_147_483_647,
+      })
+      yield* fs.writeFileString(registration, registered)
+
+      // Repeating identical values or unsetting absent keys must not stop the running service.
+      yield* ServiceConfig.set("hostname", "0.0.0.0")
+      yield* ServiceConfig.set("port", "49374")
+      yield* ServiceConfig.set("env", "OPENCODE_SERVER_NAME", "oipa")
+      yield* ServiceConfig.set("cors", "http://127.0.0.1:49380")
+      yield* ServiceConfig.set("disabled", "false")
+      yield* ServiceConfig.unset("disabled")
+      yield* ServiceConfig.unset("env", "MISSING_KEY")
+      expect(yield* fs.readFileString(registration)).toBe(registered)
+
+      // Actually changing a value stops the service (removes the stale registration).
+      yield* ServiceConfig.set("port", "49375")
+      expect(yield* fs.exists(registration)).toBe(false)
+      expect((yield* ServiceConfig.read()).port).toBe(49375)
+    }).pipe(Effect.provideService(Global.Service, Global.make({ config, state })))
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
