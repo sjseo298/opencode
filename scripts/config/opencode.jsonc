@@ -205,7 +205,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/bartowski/Qwen_Qwen3.6-35B-A3B-Q4_K_L.gguf": {
@@ -225,7 +225,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/bartowski/Qwen_Qwen3.6-35B-A3B-Q5_K_L.gguf": {
@@ -245,7 +245,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/bottlecapai/ThinkingCap-Qwen3.8-27B-Q4_K_M.gguf": {
@@ -305,7 +305,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/byteshape/Qwen3.8-27B-IQ4_XS-3.84bpw.gguf": {
@@ -325,7 +325,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/DavidAU/Qwen3.8-27B-Turbo-Brilliance-50X-RI-NEO-MAX-MTP-Q5_K_M.gguf": {
@@ -405,7 +405,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf": {
@@ -425,7 +425,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/InternScience/Sage-A1.5-Q4_K_M.gguf": {
@@ -465,7 +465,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/peculiar-ragdoll/Dirk-Qwen3.8-27B-UD-Q4_K_XL.gguf": {
@@ -488,6 +488,26 @@
             "output": 131072
           }
         },
+        "gguf/prism-ml/Ternary-Bonsai-2.5-27B-Q2_0.gguf": {
+          "id": "gguf/prism-ml/Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+          "name": "[VT]L: [gguf] prism-ml/Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+          "author": "prism-ml",
+          "tool_call": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        },
         "gguf/Qwen/Qwen3VL-2B-Thinking-Q4_K_M.gguf": {
           "id": "gguf/Qwen/Qwen3VL-2B-Thinking-Q4_K_M.gguf",
           "name": "[VT]L: [gguf] Qwen/Qwen3VL-2B-Thinking-Q4_K_M.gguf",
@@ -506,6 +526,26 @@
           "limit": {
             "context": 262144,
             "output": 131072
+          }
+        },
+        "gguf/RadixArk/DaisyRose-27B-Q5_K_M.gguf": {
+          "id": "gguf/RadixArk/DaisyRose-27B-Q5_K_M.gguf",
+          "name": "[VT]L: [gguf] RadixArk/DaisyRose-27B-Q5_K_M.gguf",
+          "author": "RadixArk",
+          "tool_call": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 196608,
+            "output": 32768
           }
         },
         "gguf/ukisai/Swift-1.5-Qwen3.8-27B-Q4_K_M.gguf": {
@@ -668,6 +708,26 @@
             "output": 32768
           }
         },
+        "gguf/unsloth/Inkling-2-Mini-UD-IQ4_XS.gguf": {
+          "id": "gguf/unsloth/Inkling-2-Mini-UD-IQ4_XS.gguf",
+          "name": "[VT]L: [gguf] unsloth/Inkling-2-Mini-UD-IQ4_XS.gguf",
+          "author": "unsloth",
+          "tool_call": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          }
+        },
         "gguf/unsloth/Inkling-2-Mini-UD-Q4_K_XL.gguf": {
           "id": "gguf/unsloth/Inkling-2-Mini-UD-Q4_K_XL.gguf",
           "name": "[VT]L: [gguf] unsloth/Inkling-2-Mini-UD-Q4_K_XL.gguf",
@@ -684,7 +744,7 @@
             ]
           },
           "limit": {
-            "context": 1048576,
+            "context": 262144,
             "output": 32768
           }
         },
@@ -745,7 +805,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/unsloth/Qwen3.5-2B-UD-Q8_K_XL.gguf": {
@@ -805,7 +865,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/unsloth/Qwen3.6-35B-A3B-UD-Q5_K_S.gguf": {
@@ -845,7 +905,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/unsloth/Qwen3.6-35B-A3B-UD-Q5_K_XL.gguf": {
@@ -865,7 +925,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "gguf/unsloth/Qwen3.8-27B-UD-Q4_K_XL.gguf": {
@@ -1042,7 +1102,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "strata/strata/Qwen3.8-Flash-Next-Gyro-S-TQ1_0-1bit.gguf": {
@@ -1062,7 +1122,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "strata/strata/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-3.5bit.gguf": {
@@ -1082,7 +1142,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "strata/strata/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-3bit.gguf": {
@@ -1102,7 +1162,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "strata/strata/Qwen3.8-Flash-Next-GSQ-RCO-Q2_0-2bit.gguf": {
@@ -1122,7 +1182,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         },
         "strata/strata/Qwen3.8-Flash-Next-UD-Q4_K_XL-4.5bit.gguf": {
@@ -1142,7 +1202,7 @@
           },
           "limit": {
             "context": 262144,
-            "output": 65536
+            "output": 131072
           }
         }
       }
