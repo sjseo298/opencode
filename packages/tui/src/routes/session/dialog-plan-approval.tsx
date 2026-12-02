@@ -15,6 +15,7 @@ import {
   ObjectivesHandoffRpc,
   prepareObjectivesRefinementMetadata,
   readSessionRoleModels,
+  sameModelRef,
   type ObjectivesContextMode,
 } from "@opencode/schema/objectives"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
@@ -161,11 +162,7 @@ export function DialogPlanApproval(props: {
     const selected = selectedModelRef()
     const current = currentModelRef()
     if (!selected || !current) return false
-    return (
-      selected.providerID !== current.providerID ||
-      selected.id !== current.id ||
-      (selected.variant ?? undefined) !== (current.variant ?? undefined)
-    )
+    return !sameModelRef(selected, current)
   })
   const executorLabel = createMemo(() => {
     const selected = selectedModelRef()

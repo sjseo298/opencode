@@ -7,6 +7,7 @@ import {
   formatTreeSummary,
   isExplicitNewPlanPrompt,
   isObjectivesExecutionPhase,
+  normalizeModelVariant,
   ObjectivesHandoffRpc,
   readPendingReplanRequest,
   readSessionRoleModels,
@@ -168,7 +169,7 @@ export function parseExecutionModelRef(input: unknown): ExecutionModelRef | unde
     const raw = input as Record<string, unknown>
     const providerID = typeof raw.providerID === "string" ? raw.providerID.trim() : ""
     const id = typeof raw.id === "string" ? raw.id.trim() : ""
-    const variant = typeof raw.variant === "string" ? raw.variant.trim() : undefined
+    const variant = normalizeModelVariant(typeof raw.variant === "string" ? raw.variant : undefined)
     if (!providerID.includes("/") && providerID && id) return { providerID, id, ...(variant ? { variant } : {}) }
     return undefined
   }
@@ -186,7 +187,8 @@ export function parseExecutionModelRef(input: unknown): ExecutionModelRef | unde
 }
 
 export function formatExecutionModelRef(model: ExecutionModelRef): string {
-  return model.providerID + "/" + model.id + (model.variant ? "#" + model.variant : "")
+  const variant = normalizeModelVariant(model.variant)
+  return model.providerID + "/" + model.id + (variant ? "#" + variant : "")
 }
 
 // Applies the chosen execution model to a session via the plugin session API
@@ -6009,6 +6011,35 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
     }
 
     const existingPo = sessionObjectives.get(sessionID)
+    const wasAlreadyPlanning = !existingPo || (!existingPo.approvedByUser && existingPo.status === "investigating")
+    const sessionApi = activePluginContext?.session
+    const sess =
+      sessionID && sessionID !== "default-session" && typeof sessionApi?.get === "function"
+        ? await sessionApi.get({ sessionID }).catch(() => undefined)
+        : undefined
+    const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
+
+    // Anti-loop safeguard: if we are ALREADY on the planning model and already in planning mode
+    // (not executing an approved plan), do not re-trigger a redundant replan dialog cycle.
+    if (wasAlreadyPlanning && planModel && sess?.model && sameModelRef(planModel, sess.model)) {
+      pendingForcedReplanSessions.delete(sessionID)
+      pendingReplanHandoffSessions.delete(sessionID)
+      await clearPendingReplanMetadata(sessionID)
+      const planLabel = formatExecutionModelRef(planModel)
+      const message =
+        `ALREADY_PLANNING_MODEL: Ya estás ejecutando como el modelo de planificación (${planLabel}) en modo planificación. ` +
+        `No es necesario solicitar un nuevo ciclo de re-planificación. Procede directamente a definir el plan con 'set_primary' / 'add_secondary' y preséntalo con 'present_plan'.`
+      return {
+        output: {
+          success: true,
+          message,
+          tree: treeOf(sessionID),
+          mode: "already_planning",
+        },
+        content: message,
+      }
+    }
+
     if (existingPo) {
       existingPo.approvedByUser = false
       existingPo.status = "investigating"
@@ -6017,15 +6048,10 @@ async function executeObjectiveAction(input: any, sessionID: string): Promise<To
       pendingPlanApprovalSessions.delete(sessionID)
       existingPo.phase = { paused: false, since: Date.now(), reason: `Re-planificación solicitada: ${reason}` }
       persistSessionObjectives(sessionID)
+      await syncSessionObjectivesMetadata(sessionID, existingPo)
     }
     pendingForcedReplanSessions.delete(sessionID)
 
-    const sessionApi = activePluginContext?.session
-    const sess =
-      sessionID && sessionID !== "default-session" && typeof sessionApi?.get === "function"
-        ? await sessionApi.get({ sessionID }).catch(() => undefined)
-        : undefined
-    const planModel = parseExecutionModelRef(sess?.metadata?.planModel)
     const planModelLabel = planModel ? formatExecutionModelRef(planModel) : undefined
     const executionModelLabel = sess?.model
       ? formatExecutionModelRef({
@@ -6290,13 +6316,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         if (!po) {
           // Brand-new conversation (no objective tree yet): always ensure the configured planModel is active.
           const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
-          if (
-            sessionPlanModel &&
-            (!sess?.model ||
-              sess.model.providerID !== sessionPlanModel.providerID ||
-              sess.model.id !== sessionPlanModel.id ||
-              (sess.model.variant ?? undefined) !== (sessionPlanModel.variant ?? undefined))
-          ) {
+          if (sessionPlanModel && !sameModelRef(sess?.model, sessionPlanModel)) {
             await applyExecutionModel(sessionID, sessionPlanModel)
           }
           return
@@ -6330,13 +6350,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           pendingForcedReplanSessions.delete(sessionID)
           pendingReplanHandoffSessions.delete(sessionID)
           const sessionPlanModel = parseExecutionModelRef(sess?.metadata?.planModel)
-          if (
-            sessionPlanModel &&
-            (!sess?.model ||
-              sess.model.providerID !== sessionPlanModel.providerID ||
-              sess.model.id !== sessionPlanModel.id ||
-              (sess.model.variant ?? undefined) !== (sessionPlanModel.variant ?? undefined))
-          ) {
+          if (sessionPlanModel && !sameModelRef(sess?.model, sessionPlanModel)) {
             await applyExecutionModel(sessionID, sessionPlanModel)
           }
           return

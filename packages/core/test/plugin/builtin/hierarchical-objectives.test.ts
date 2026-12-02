@@ -5913,6 +5913,73 @@ describe("hierarchical-objectives plugin", () => {
       expect(waitCalled).toBe(false)
     })
 
+    test("treats variant 'default' and omitted variant as identical in planning role guard and prevents redundant request_replan loop", async () => {
+      const sid = "replan-default-variant-parity"
+      clearSessionObjectives(sid)
+      pendingReplanRequests.delete(sid)
+      pendingReplanHandoffSessions.delete(sid)
+
+      const llamacppModelNoVariant = { providerID: "llamacpp", id: "gguf/unsloth/Inkling-2-Mini-UD-IQ4_XS.gguf" }
+      const llamacppModelDefaultVariant = {
+        providerID: "llamacpp",
+        id: "gguf/unsloth/Inkling-2-Mini-UD-IQ4_XS.gguf",
+        variant: "default",
+      }
+
+      let registeredTool: any
+      const mockCtx = {
+        options: {},
+        session: {
+          get: async () => ({
+            id: sid,
+            model: llamacppModelDefaultVariant,
+            metadata: {
+              planModel: llamacppModelNoVariant,
+              executionModel: llamacppModelNoVariant,
+            },
+          }),
+          update: async () => undefined,
+          hook: async () => undefined,
+        },
+        tool: {
+          transform: async (fn: any) => {
+            fn({ add: (def: any) => { registeredTool = def } })
+          },
+          hook: async () => undefined,
+        },
+      }
+
+      await HierarchicalObjectivesPlugin.setup(mockCtx as any)
+
+      // set_primary must NOT be rejected with PLANNING_ROLE_VIOLATION when session.model has variant:"default" and planModel omits variant
+      const setRes = await registeredTool.execute(
+        {
+          action: "set_primary",
+          title: "Agregar subproyectos Afilinea",
+          definitionOfDone: "Submódulos registrados y pusheados",
+          plannedSecondaryCount: 1,
+        },
+        { sessionID: sid },
+      )
+      expect(setRes.output.success).toBe(true)
+
+      // If the model still calls request_replan while already on planModel in investigating mode,
+      // it must short-circuit without setting pendingReplan instead of looping.
+      const replanRes = await registeredTool.execute(
+        {
+          action: "request_replan",
+          reason: "Reintento redundante",
+          userRequest: "Agregar subproyectos Afilinea",
+        },
+        { sessionID: sid },
+      )
+      expect(replanRes.output.success).toBe(true)
+      expect(replanRes.content).toContain("ALREADY_PLANNING_MODEL")
+      expect(pendingReplanRequests.has(sid)).toBe(false)
+
+      clearSessionObjectives(sid)
+    })
+
     test("executeMechanicalPlanHandoff still compacts when dual plan/execution roles are configured", async () => {
       const sid = "handoff-dual-role-compact"
       clearSessionObjectives(sid)

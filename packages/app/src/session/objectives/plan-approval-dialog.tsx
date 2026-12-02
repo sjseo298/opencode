@@ -5,7 +5,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
-import { isLocalModelProvider, ObjectivesHandoffRpc, readSessionRoleModels } from "@opencode/schema/objectives"
+import { isLocalModelProvider, ObjectivesHandoffRpc, readSessionRoleModels, sameModelRef } from "@opencode/schema/objectives"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
@@ -179,11 +179,7 @@ export function DialogPlanApproval(props: {
 
     if (!selected || !current) return false
 
-    return (
-      selected.providerID !== current.providerID ||
-      selected.id !== current.id ||
-      (selected.variant ?? undefined) !== (current.variant ?? undefined)
-    )
+    return !sameModelRef(selected, current)
   })
 
   const executorLabel = createMemo(() => {

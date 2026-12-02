@@ -121,14 +121,25 @@ export interface SessionRoleModels {
 
 const decodeModelRefOption = Schema.decodeUnknownOption(Model.Ref)
 
+/**
+ * Normalizes a model variant string for comparison and display.
+ * Core resolves an omitted variant to `"default"`, so `undefined`, `""`, and `"default"` are equivalent.
+ */
+export function normalizeModelVariant(variant: string | undefined): string | undefined {
+  const trimmed = variant?.trim()
+  if (!trimmed || trimmed.toLowerCase() === "default") return undefined
+  return trimmed
+}
+
 /** Safely decodes a persisted `session.metadata.planModel`, `executionModel`, or `compactionModel` reference. */
 export function normalizeSessionModelRef(raw: unknown): ExecutionModelView | undefined {
   const decoded = Option.getOrUndefined(decodeModelRefOption(raw))
   if (!decoded) return undefined
+  const variant = normalizeModelVariant(decoded.variant)
   return {
     providerID: decoded.providerID,
     id: decoded.id,
-    ...(decoded.variant ? { variant: decoded.variant } : {}),
+    ...(variant ? { variant } : {}),
   }
 }
 
@@ -158,10 +169,14 @@ export function isObjectivesExecutionPhase(metadata: SessionMetadata | undefined
   return Boolean(po?.approvedByUser && po.status !== "presented_awaiting_confirmation")
 }
 
-/** Structural equality check for two model references. */
+/** Structural equality check for two model references (treating omitted and `"default"` variants as equal). */
 export function sameModelRef(a: ExecutionModelView | undefined, b: ExecutionModelView | undefined): boolean {
   if (!a || !b) return false
-  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? undefined) === (b.variant ?? undefined)
+  return (
+    a.providerID === b.providerID &&
+    a.id === b.id &&
+    normalizeModelVariant(a.variant) === normalizeModelVariant(b.variant)
+  )
 }
 
 export const LOCAL_MODEL_SWITCH_DEFAULTS = {
