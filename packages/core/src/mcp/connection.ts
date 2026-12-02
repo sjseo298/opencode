@@ -88,6 +88,13 @@ export interface Catalog {
   readonly templates: ReadonlyArray<McpClient.ResourceTemplate>
 }
 
+const EMPTY_CATALOG: Catalog = { resources: [], templates: [] }
+
+// Cap resource-catalog discovery well below the browser's 60s request header timeout so a
+// server with a broken `resources/list` handler (or a large execution timeout) degrades to
+// empty resources instead of timing out `GET /api/mcp/resource`.
+const RESOURCE_CATALOG_TIMEOUT = "10 seconds"
+
 export const readCatalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
   Effect.all(
     {
@@ -127,6 +134,7 @@ interface Connected {
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly prompts: ReadonlyArray<McpClient.Prompt>
   readonly skills: ReadonlyArray<McpClient.Skill>
+  readonly resourcesCatalog?: Catalog
 }
 
 // A connection exists only once it is connected: until then an attempt owns its scope, so no exit leaves it open.
@@ -165,7 +173,10 @@ export function make(input: Input): Connection {
     }
   }
   // Replaces a catalog listed by `client`, unless another connection has replaced it since.
-  const update = (client: McpClient.Connection, catalogs: Partial<Pick<Connected, "tools" | "prompts" | "skills">>) => {
+  const update = (
+    client: McpClient.Connection,
+    catalogs: Partial<Pick<Connected, "tools" | "prompts" | "skills" | "resourcesCatalog">>,
+  ) => {
     const live = current()
     if (live?.client === client) state = { ...live, ...catalogs }
   }
@@ -247,7 +258,14 @@ export function make(input: Input): Connection {
     client.onToolsChanged(() => live(refreshTools(client).pipe(Effect.andThen(input.events.changed("tools")))))
     client.onPromptsChanged(() => live(refreshPrompts(client)))
     // MCP Skills announces a changed skill list as a resource list change.
-    client.onResourcesChanged(() => live(input.events.changed("resources").pipe(Effect.andThen(refreshSkills(client)))))
+    client.onResourcesChanged(() =>
+      live(
+        Effect.sync(() => update(client, { resourcesCatalog: undefined })).pipe(
+          Effect.andThen(input.events.changed("resources")),
+          Effect.andThen(refreshSkills(client)),
+        ),
+      ),
+    )
   }
 
   const start: Effect.Effect<void> = Effect.suspend(() =>
@@ -347,6 +365,35 @@ export function make(input: Input): Connection {
     for (const kind of KINDS) yield* input.events.changed(kind)
   })
 
+  const catalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
+    Effect.suspend(() => {
+      const live = current()
+      if (live?.client === client && live.resourcesCatalog !== undefined) {
+        return Effect.succeed(live.resourcesCatalog)
+      }
+      return recovering(client, readCatalog).pipe(
+        Effect.timeoutOption(RESOURCE_CATALOG_TIMEOUT),
+        Effect.flatMap((result) => {
+          if (result._tag === "Some") {
+            update(client, { resourcesCatalog: result.value })
+            return Effect.succeed(result.value)
+          }
+          update(client, { resourcesCatalog: EMPTY_CATALOG })
+          return Effect.logWarning("mcp resource catalog timed out, treating as empty", {
+            server: input.spec.name,
+          }).pipe(Effect.as(EMPTY_CATALOG))
+        }),
+        Effect.catch((error) => {
+          if (error instanceof McpError.NeedsAuthError) return Effect.fail(error)
+          update(client, { resourcesCatalog: EMPTY_CATALOG })
+          return Effect.logWarning("mcp resource catalog unavailable, treating as empty", {
+            server: input.spec.name,
+            error: error.message,
+          }).pipe(Effect.as(EMPTY_CATALOG))
+        }),
+      )
+    })
+
   return {
     get client() {
       return current()?.client
@@ -363,6 +410,6 @@ export function make(input: Input): Connection {
     start,
     stop,
     recovering,
-    catalog: (client) => recovering(client, readCatalog),
+    catalog,
   }
 }

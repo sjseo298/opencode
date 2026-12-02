@@ -111,6 +111,21 @@ const quirks: ReadonlyArray<{
       }),
   },
   {
+    name: "a server whose resources/list fails degrades to empty and caches it without breaking tools",
+    server: { era: "legacy" },
+    config: {},
+    intercept: () => (_, body) =>
+      body?.method === "resources/list" ? rpcError(body.id, -32603, "Internal error: Cannot construct McpRequest") : undefined,
+    check: (place, server) =>
+      Effect.gen(function* () {
+        expect(yield* place.mcp.resourceCatalog()).toEqual({ resources: [], templates: [] })
+        expect(yield* place.mcp.resourceCatalog()).toEqual({ resources: [], templates: [] })
+        expect(server.seen.methods.filter((method) => method === "resources/list").length).toBe(1)
+        yield* place.mcp.callTool({ server: "fixture", name: "echo" })
+        expect(server.seen.calls.length).toBe(1)
+      }),
+  },
+  {
     // One unusable tool must not hide the others. Fields of the wrong type are dropped, not the tool.
     name: "unusable tools are skipped and malformed fields dropped",
     server: { era: "legacy" },
