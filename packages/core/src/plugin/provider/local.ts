@@ -41,13 +41,23 @@ export function createLocalProviderPlugin<Discovered>(input: {
   readonly model: (item: NoInfer<Discovered>) => LocalModel
   /** Skip periodic polling: discover at startup and when consumers call ProviderRefresh.refreshDemand(); interval becomes the query TTL. */
   readonly demand?: boolean
+  /**
+   * Programmatic default for the periodic poll interval, overridable per-user through the provider's
+   * `pollInterval` setting. Periodic polling is off unless a duration is given: `null` or leaving it undefined
+   * means no periodic polling (discover at startup and on demand only), and a duration enables it at that interval.
+   */
+  readonly pollInterval?: Duration.Input | null
 }) {
   const discovery = new Map<string, { checked: number; apiKey?: string; models?: readonly Discovered[] }>()
   // One lock per endpoint, so an unresponsive host does not delay discovery of another.
   const discoveryLocks = new Map<string, Semaphore.Semaphore>()
   const suffix = input.stripPathSuffix ?? /\/v1$/
 
-  return function make(origin?: string, interval: Duration.Input = "30 seconds") {
+  return function make(origin?: string, interval: Duration.Input | null = null, pollInterval?: Duration.Input | null) {
+    // Polling is opt-in. `interval` defaults to null (no periodic polling); pass a duration or set the provider's
+    // `pollInterval` setting to turn it on. The make argument wins over the plugin default; settings win over both.
+    // Keep an explicit null (disable polling) instead of letting `??` collapse it to the next fallback.
+    const defaultPollInterval = pollInterval !== undefined ? pollInterval : input.pollInterval
     return define({
       id: input.id,
       effect: Effect.fn(function* (ctx) {
@@ -56,7 +66,9 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const environment = yield* Effect.serviceOption(Environment.Service)
         const remote = Option.isSome(environment) && !environment.value.local
         const defaultOrigin = origin ?? (remote ? undefined : input.origin)
-        const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
+        const source = {
+          current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix, defaultPollInterval),
+        }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
         yield* ctx.integration.transform((integrations) => {
@@ -121,6 +133,15 @@ export function createLocalProviderPlugin<Discovered>(input: {
           }
         })
 
+        // Periodic polling is opt-in. resolveCadence returns null when polling should stay off (no setting, no
+        // interval argument, or an explicit null), otherwise the duration to poll at. It also drives the discovery
+        // cache TTL so an active poll always re-reads the host, while an idle provider keeps a modest anti-burst TTL.
+        const resolveCadence = (): Duration.Input | null => {
+          const setting = source.current.pollInterval
+          if (setting === null) return null
+          return setting ?? interval
+        }
+
         const discover = Effect.fn("LocalProviderPlugin.discover")(function* () {
           const current = source.current
           if (!current.endpoint) return undefined
@@ -133,7 +154,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
               const connected = active.connection !== undefined
               const apiKey = active.credential?.type === "key" ? active.credential.key : current.apiKey
               const cached = discovery.get(current.root)
-              if (cached && cached.apiKey === apiKey && Date.now() - cached.checked < Duration.toMillis(interval))
+              const ttl = Duration.toMillis(resolveCadence() ?? "30 seconds")
+              if (cached && cached.apiKey === apiKey && Date.now() - cached.checked < ttl)
                 return { source: current, connected, models: cached.models }
               discovery.set(current.root, {
                 checked: Date.now(),
@@ -183,12 +205,15 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const syncPolling = (immediate: boolean) =>
           Effect.suspend(() => {
             if (!source.current.endpoint) return FiberHandle.clear(polling)
-            if (input.demand) return immediate ? FiberHandle.run(polling, attempt, { onlyIfMissing: true }) : Effect.void
+            // Opt-in polling: with no resolved cadence (off by default) only run the immediate startup attempt.
+            const cadence = resolveCadence()
+            if (input.demand || cadence === null)
+              return immediate ? FiberHandle.run(polling, attempt, { onlyIfMissing: true }) : Effect.void
             return FiberHandle.run(
               polling,
               immediate
-                ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
-                : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
+                ? attempt.pipe(Effect.repeat(Schedule.spaced(cadence)))
+                : Effect.sleep(cadence).pipe(Effect.andThen(attempt), Effect.forever),
               { onlyIfMissing: true },
             )
           })
@@ -197,11 +222,12 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
         const reload = Effect.fn("LocalProviderPlugin.reload")(function* () {
-          const next = configured(yield* config.entries(), input.providerID, defaultOrigin, suffix)
+          const next = configured(yield* config.entries(), input.providerID, defaultOrigin, suffix, defaultPollInterval)
           if (
             next.baseURL === source.current.baseURL &&
             next.apiKey === source.current.apiKey &&
-            next.root === source.current.root
+            next.root === source.current.root &&
+            next.pollInterval === source.current.pollInterval
           )
             return
           source.current = next
@@ -256,8 +282,17 @@ function createClient(
   }
 }
 
-function configured(entries: readonly Entry[], providerID: string, origin: string | undefined, suffix: RegExp) {
+function configured(
+  entries: readonly Entry[],
+  providerID: string,
+  origin: string | undefined,
+  suffix: RegExp,
+  defaultPollInterval?: Duration.Input | null,
+) {
   const settings = foldSettings(entries, providerID, undefined)
+  // Provider settings win over the programmatic default; an explicit null (setting or default) disables polling,
+  // while undefined falls through to the `interval` argument in syncPolling.
+  const pollInterval = readPollInterval(settings?.pollInterval, defaultPollInterval)
   const baseURL = (
     typeof settings?.baseURL === "string"
       ? settings.baseURL
@@ -267,9 +302,9 @@ function configured(entries: readonly Entry[], providerID: string, origin: strin
   ).replace(/\/+$/, "")
   const apiKey = typeof settings?.apiKey === "string" ? settings.apiKey : undefined
   const explicit = typeof settings?.baseURL === "string"
-  if (!URL.canParse(baseURL)) return { baseURL, apiKey, explicit }
+  if (!URL.canParse(baseURL)) return { baseURL, apiKey, explicit, pollInterval }
   const url = new URL(baseURL)
-  if (url.protocol !== "http:" && url.protocol !== "https:") return { baseURL, apiKey, explicit }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { baseURL, apiKey, explicit, pollInterval }
   const prefix = url.pathname.replace(/\/+$/, "").replace(suffix, "")
   const endpoint = (path: string) => {
     const next = new URL(url)
@@ -278,5 +313,24 @@ function configured(entries: readonly Entry[], providerID: string, origin: strin
     next.hash = ""
     return next.toString()
   }
-  return { baseURL, apiKey, explicit, root: endpoint(""), endpoint }
+  return { baseURL, apiKey, explicit, root: endpoint(""), endpoint, pollInterval }
+}
+
+// Resolves the effective poll interval from an unknown JSON setting: null disables periodic polling, a
+// parseable duration overrides the default, and anything else (absent or malformed) falls back to `fallback`.
+function readPollInterval(
+  value: unknown,
+  fallback: Duration.Input | null | undefined,
+): Duration.Input | null | undefined {
+  if (value === null) return null
+  if (value === undefined) return fallback
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "bigint") return Number(value)
+  if (typeof value === "string" || typeof value === "object")
+    try {
+      return Duration.toMillis(value as Duration.Input)
+    } catch {
+      return fallback
+    }
+  return fallback
 }

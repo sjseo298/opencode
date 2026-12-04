@@ -599,6 +599,21 @@ LM Studio and vLLM also have built-in local discovery. Their default endpoints a
 LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health` before reading `/v1/models`; its
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled.
 
+Local discovery runs at startup and whenever the model list is read or refreshed on demand. It does not poll on a
+timer by default. Set `settings.pollInterval` to a duration such as `"5 minutes"` to turn on periodic polling at that
+cadence. The setting applies to local providers such as LM Studio, vLLM, and Ollama.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "lmstudio": {
+      "settings": { "pollInterval": "5 minutes" },
+    },
+  },
+}
+```
+
 The LlamaCPP selector proxy also has built-in local discovery at `http://127.0.0.1:29999/v1`. It discovers chat,
 decision, and stable-diffusion.cpp (`sd`) models from `/v1/models`. Discovery runs at startup and on demand when
 models are listed or an image is generated, rather than on a timer, so a proxy started after OpenCode is picked up

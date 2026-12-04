@@ -18,10 +18,10 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)
 
-const addPlugin = Effect.fn(function* (origin: string, interval: Duration.Input = "1 hour") {
+const addPlugin = Effect.fn(function* (origin: string, interval?: Duration.Input, pollInterval?: Duration.Input | null) {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* make(origin, interval).effect(host)
+  yield* make(origin, interval, pollInterval).effect(host)
 })
 
 describe("LMStudioPlugin", () => {
@@ -477,7 +477,161 @@ describe("LMStudioPlugin", () => {
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
   )
+
+  it.live("does not poll periodically by default", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests = { count: 0 }
+        const model = {
+          type: "llm",
+          key: "static-model",
+          display_name: "Static",
+          loaded_instances: [],
+          max_context_length: 32_768,
+        }
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({ models: [model] })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          // No interval and no pollInterval setting: polling stays off, but startup still discovers once.
+          yield* addPlugin(server.url.origin)
+          const discovered = yield* eventually(
+            modelState.get(Provider.ID.make("lmstudio"), Model.ID.make("static-model")),
+            (model) => model !== undefined,
+          )
+          expect(discovered).toMatchObject({ name: "Static" })
+          const afterStartup = requests.count
+          yield* Effect.sleep("300 millis")
+          expect(requests.count).toBe(afterStartup)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("does not poll periodically when pollInterval is null", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests = { count: 0 }
+        const model = {
+          type: "llm",
+          key: "static-model",
+          display_name: "Static",
+          loaded_instances: [],
+          max_context_length: 32_768,
+        }
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({ models: [model] })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          // A 5ms nominal interval would poll constantly, but pollInterval null disables periodic polling.
+          yield* addPlugin(server.url.origin, "5 millis", null)
+          const discovered = yield* eventually(
+            modelState.get(Provider.ID.make("lmstudio"), Model.ID.make("static-model")),
+            (model) => model !== undefined,
+          )
+          expect(discovered).toMatchObject({ name: "Static" })
+          const afterStartup = requests.count
+          yield* Effect.sleep("300 millis")
+          expect(requests.count).toBeLessThanOrEqual(afterStartup)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("honors a custom pollInterval over the interval argument", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const models: Array<Record<string, unknown>> = []
+        return { models, server: Bun.serve({ port: 0, fetch: () => Response.json({ models }) }) }
+      }),
+      ({ models, server }) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("lmstudio")
+          // The interval argument is 1 hour (never polls during the test), but pollInterval drives 5ms discovery.
+          yield* addPlugin(server.url.origin, "1 hour", "5 millis")
+          expect(yield* modelState.get(providerID, Model.ID.make("late-model"))).toBeUndefined()
+          models.push({
+            type: "llm",
+            key: "late-model",
+            display_name: "Late",
+            loaded_instances: [],
+            max_context_length: 16_384,
+          })
+          yield* eventually(modelState.get(providerID, Model.ID.make("late-model")), (model) => model !== undefined)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("disables polling when the lmstudio pollInterval setting is null", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests = { count: 0 }
+        const model = {
+          type: "llm",
+          key: "static-model",
+          display_name: "Static",
+          loaded_instances: [],
+          max_context_length: 32_768,
+        }
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({ models: [model] })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const config = yield* Config.Test
+          // The user-facing contract: providers.lmstudio.settings.pollInterval = null disables periodic polling.
+          yield* config.setEntries([settingsDocument({ pollInterval: null })])
+          yield* addPlugin(server.url.origin, "5 millis")
+          yield* eventually(
+            Effect.sync(() => requests.count),
+            (count) => count > 0,
+          )
+          const afterStartup = requests.count
+          yield* Effect.sleep("300 millis")
+          expect(requests.count).toBeLessThanOrEqual(afterStartup)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
 })
+
+function settingsDocument(settings: Record<string, unknown>) {
+  return new Document({ type: "document", info: decode({ providers: { lmstudio: { settings } } }) })
+}
 
 function configuration(baseURL: string, apiKey: string | null) {
   return new Document({
