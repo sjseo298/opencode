@@ -614,6 +614,33 @@ cadence. The setting applies to local providers such as LM Studio, vLLM, and Oll
 }
 ```
 
+To hide specific discovered models, list their ids in `settings["models.disabled"]`. Hidden models are removed from
+the catalog even when an earlier discovery cycle already synced them.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "lmstudio": {
+      "settings": { "models.disabled": ["qwen3-30b-a3b", "nomic-embed"] },
+    },
+  },
+}
+```
+
+Use `[null]` to hide every discovered model at once, without listing each id.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "lmstudio": {
+      "settings": { "models.disabled": [null] },
+    },
+  },
+}
+```
+
 The LlamaCPP selector proxy also has built-in local discovery at `http://127.0.0.1:29999/v1`. It discovers chat,
 decision, and stable-diffusion.cpp (`sd`) models from `/v1/models`. Discovery runs at startup and on demand when
 models are listed or an image is generated, rather than on a timer, so a proxy started after OpenCode is picked up

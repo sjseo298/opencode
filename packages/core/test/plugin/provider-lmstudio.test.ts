@@ -627,6 +627,99 @@ describe("LMStudioPlugin", () => {
     ),
     10_000,
   )
+
+  it.live("hides models listed in the models.disabled setting", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              models: [
+                {
+                  type: "llm",
+                  key: "visible-model",
+                  display_name: "Visible",
+                  loaded_instances: [],
+                  max_context_length: 32_768,
+                },
+                {
+                  type: "llm",
+                  key: "hidden-model",
+                  display_name: "Hidden",
+                  loaded_instances: [],
+                  max_context_length: 32_768,
+                },
+              ],
+            }),
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const config = yield* Config.Test
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("lmstudio")
+          // The user-facing contract: providers.lmstudio.settings["models.disabled"] lists ids to exclude.
+          yield* config.setEntries([settingsDocument({ "models.disabled": ["hidden-model"] })])
+          yield* addPlugin(server.url.origin)
+          yield* eventually(
+            modelState.get(providerID, Model.ID.make("visible-model")),
+            (model) => model !== undefined,
+          )
+          expect(yield* modelState.get(providerID, Model.ID.make("hidden-model"))).toBeUndefined()
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("hides every model when models.disabled contains null", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests = { count: 0 }
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({
+                models: [
+                  {
+                    type: "llm",
+                    key: "only-model",
+                    display_name: "Only",
+                    loaded_instances: [],
+                    max_context_length: 32_768,
+                  },
+                ],
+              })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const config = yield* Config.Test
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("lmstudio")
+          // [null] is the shortcut that hides all discovered models without listing each id.
+          yield* config.setEntries([settingsDocument({ "models.disabled": [null] })])
+          yield* addPlugin(server.url.origin)
+          // Wait for discovery to run, then assert nothing was registered.
+          yield* eventually(
+            Effect.sync(() => requests.count),
+            (count) => count > 0,
+          )
+          yield* Effect.sleep("100 millis")
+          expect(yield* modelState.get(providerID, Model.ID.make("only-model"))).toBeUndefined()
+          expect((yield* providers.available()).map((provider) => provider.id)).not.toContain(providerID)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
 })
 
 function settingsDocument(settings: Record<string, unknown>) {

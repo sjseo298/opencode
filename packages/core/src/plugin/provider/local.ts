@@ -82,6 +82,15 @@ export function createLocalProviderPlugin<Discovered>(input: {
           for (const model of providers.get(input.providerID)?.models.values() ?? []) {
             providers.models.remove(input.providerID, model.id)
           }
+          const disabled = source.current.disabledModels
+          const active =
+            disabled === undefined
+              ? loaded.models
+              : disabled === null
+                ? []
+                : loaded.models.filter((item) => !disabled.has(input.model(item).id))
+          // Nothing left to offer: drop the stale models without registering an empty provider.
+          if (active.length === 0) return
           providers.update(input.providerID, (provider) => {
             provider.name = input.name
             provider.activation = "enabled"
@@ -93,7 +102,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
             }
             if (!loaded.connected) provider.integrationID = undefined
           })
-          for (const item of loaded.models) {
+          for (const item of active) {
             const spec = input.model(item)
             providers.models.update(input.providerID, spec.id, (model) => {
               model.modelID = Model.ID.make(spec.id)
@@ -227,7 +236,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
             next.baseURL === source.current.baseURL &&
             next.apiKey === source.current.apiKey &&
             next.root === source.current.root &&
-            next.pollInterval === source.current.pollInterval
+            next.pollInterval === source.current.pollInterval &&
+            sameDisabledModels(next.disabledModels, source.current.disabledModels)
           )
             return
           source.current = next
@@ -293,6 +303,9 @@ function configured(
   // Provider settings win over the programmatic default; an explicit null (setting or default) disables polling,
   // while undefined falls through to the `interval` argument in syncPolling.
   const pollInterval = readPollInterval(settings?.pollInterval, defaultPollInterval)
+  // `models.disabled` is opt-in: absent or empty hides nothing; null (or a list containing null or "*")
+  // hides every discovered model, even ones already registered from an earlier discovery cycle.
+  const disabledModels = readDisabledModels(settings?.["models.disabled"])
   const baseURL = (
     typeof settings?.baseURL === "string"
       ? settings.baseURL
@@ -302,9 +315,9 @@ function configured(
   ).replace(/\/+$/, "")
   const apiKey = typeof settings?.apiKey === "string" ? settings.apiKey : undefined
   const explicit = typeof settings?.baseURL === "string"
-  if (!URL.canParse(baseURL)) return { baseURL, apiKey, explicit, pollInterval }
+  if (!URL.canParse(baseURL)) return { baseURL, apiKey, explicit, pollInterval, disabledModels }
   const url = new URL(baseURL)
-  if (url.protocol !== "http:" && url.protocol !== "https:") return { baseURL, apiKey, explicit, pollInterval }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { baseURL, apiKey, explicit, pollInterval, disabledModels }
   const prefix = url.pathname.replace(/\/+$/, "").replace(suffix, "")
   const endpoint = (path: string) => {
     const next = new URL(url)
@@ -313,7 +326,7 @@ function configured(
     next.hash = ""
     return next.toString()
   }
-  return { baseURL, apiKey, explicit, root: endpoint(""), endpoint, pollInterval }
+  return { baseURL, apiKey, explicit, root: endpoint(""), endpoint, pollInterval, disabledModels }
 }
 
 // Resolves the effective poll interval from an unknown JSON setting: null disables periodic polling, a
@@ -333,4 +346,28 @@ function readPollInterval(
       return fallback
     }
   return fallback
+}
+
+// Reads the `models.disabled` setting: undefined (absent) hides nothing, null hides every model, and a
+// list of ids hides exactly those. A list containing null or "*" is the shortcut for hiding everything.
+// Malformed entries are ignored so one bad id does not disable the whole list.
+function readDisabledModels(value: unknown): Set<string> | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (!Array.isArray(value)) return undefined
+  if (value.some((item) => item === null || item === "*")) return null
+  return new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0))
+}
+
+// Set-valued settings need structural comparison: a fresh Set from a reload is never === to the previous one.
+function sameDisabledModels(
+  next: Set<string> | null | undefined,
+  current: Set<string> | null | undefined,
+) {
+  if (next === current) return true
+  if (next === null || current === null) return next === current
+  if (next === undefined || current === undefined) return false
+  if (next.size !== current.size) return false
+  for (const id of next) if (!current.has(id)) return false
+  return true
 }
