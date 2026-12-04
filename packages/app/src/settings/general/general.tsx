@@ -44,6 +44,7 @@ import {
   type ShellSettingsController,
 } from "./controllers"
 import { useSettingsSurface } from "@/settings/surface"
+import { NavigationSettingsSection } from "@/shell/navigation/settings-page"
 import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
 
@@ -1134,9 +1135,9 @@ export const SettingsGeneral: Component = () => {
 
   const smoothScrolling = createOptimisticSetting({
     source: () => (linux() && "getSmoothScrollingEnabled" in platform) || undefined,
-    initial: false,
+    initial: true,
     initialMeta: undefined,
-    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? false, meta: undefined }),
+    load: async () => ({ value: (await platform.getSmoothScrollingEnabled?.()) ?? true, meta: undefined }),
     write: (checked) => platform.setSmoothScrollingEnabled?.(checked),
   })
 
@@ -1152,18 +1153,9 @@ export const SettingsGeneral: Component = () => {
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
       <SettingsList>
-        <InterfaceModeSetting />
-        <SettingsRow
-          title={language.t("settings.general.row.sharedSidePanel.title")}
-          description={language.t("settings.general.row.sharedSidePanel.description")}
-        >
-          <div data-action="settings-shared-side-panel">
-            <Switch
-              checked={settings.general.sharedSidePanel()}
-              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
-            />
-          </div>
-        </SettingsRow>
+        <Show when={!settings.general.newNavigation()}>
+          <InterfaceModeSetting />
+        </Show>
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />
@@ -1184,7 +1176,21 @@ export const SettingsGeneral: Component = () => {
         <FollowUpBehaviorSetting />
         <CompactionModelSetting controller={compactionModelController} />
 
-        <QuestionSubmitKeySetting />
+        <SettingsRow
+          title={language.t("settings.general.row.sharedSidePanel.title")}
+          description={language.t("settings.general.row.sharedSidePanel.description")}
+        >
+          <div data-action="settings-shared-side-panel">
+            <Switch
+              checked={settings.general.sharedSidePanel()}
+              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
+            />
+          </div>
+        </SettingsRow>
+
+        <Show when={!settings.general.questionComposer()}>
+          <QuestionSubmitKeySetting />
+        </Show>
 
         <Show when={desktop()}>
           <SettingsRow
@@ -1267,6 +1273,10 @@ export const SettingsGeneral: Component = () => {
       </div>
       <div class="settings-tab-body settings-tab-body--sectioned">
         <GeneralSection />
+
+        <Show when={settings.general.newNavigation()}>
+          <NavigationSettingsSection />
+        </Show>
 
         <section class="settings-section" aria-label={language.t("settings.timeline.title")}>
           <h3 class="settings-section-title">{language.t("settings.timeline.title")}</h3>

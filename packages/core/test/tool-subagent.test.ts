@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
-import { AIError, InvalidRequestError, LanguageModel, LLMEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import path from "path"
 import { Money } from "@opencode/schema/money"
@@ -163,14 +163,18 @@ const completionIt = testEffect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       PluginSupervisor.node.replace(subagentPluginSupervisor),
-      LayerNodePlatform.llmClient.replace(completionLLM),
+      LayerNodePlatform.aiClient.replace(completionLLM),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
           select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "child", provider: "test", route: OpenAIChat.route }),
+                LanguageModel.make({
+                  id: "child",
+                  provider: "test",
+                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -991,7 +995,7 @@ describe("SubagentTool reporting", () => {
       yield* llm.push(
         TestLLM.failAfter(
           new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) }),
-          LLMEvent.textStart({ id: "failed" }),
+          StreamEvent.textStart({ id: "failed" }),
         ),
       )
 
@@ -1026,7 +1030,7 @@ describe("SubagentTool reporting", () => {
       let step = 0
 
       yield* llm.serve((request) => {
-        const sessionHeader = request.headers?.["x-opencode-session-id"]
+        const sessionHeader = request.http?.headers?.["x-opencode-session-id"]
         if (sessionHeader === fixture.parent.id) {
           step++
           if (step === 1) {
@@ -1109,7 +1113,7 @@ describe("SubagentTool reporting", () => {
       let parentReq = 0
 
       yield* llm.serve((request) => {
-        if (request.headers?.["x-opencode-session-id"] === fixture.parent.id) {
+        if (request.http?.headers?.["x-opencode-session-id"] === fixture.parent.id) {
           parentReq++
           if (parentReq === 1) {
             return Stream.unwrap(
@@ -1139,7 +1143,7 @@ describe("SubagentTool reporting", () => {
       yield* fixture.sessions.wait(fixture.parent.id)
 
       const childRequests = (yield* llm.requests()).filter(
-        (request) => request.headers?.["x-opencode-session-id"] === childID,
+        (request) => request.http?.headers?.["x-opencode-session-id"] === childID,
       )
       expect(childRequests).toHaveLength(0)
 
@@ -1164,7 +1168,7 @@ describe("SubagentTool reporting", () => {
       let parentReq = 0
 
       yield* llm.serve((request) => {
-        if (request.headers?.["x-opencode-session-id"] === fixture.parent.id) {
+        if (request.http?.headers?.["x-opencode-session-id"] === fixture.parent.id) {
           parentReq++
           if (parentReq === 1) {
             return Stream.unwrap(
@@ -1246,7 +1250,7 @@ describe("SubagentTool reporting", () => {
       const llm = yield* TestLLM.Test
 
       yield* llm.serve((request) => {
-        if (request.headers?.["x-opencode-session-id"] === fixture.parent.id) {
+        if (request.http?.headers?.["x-opencode-session-id"] === fixture.parent.id) {
           return TestLLM.text("parent ack", "parent-1")
         }
         return TestLLM.text("recovered child result", "child-recovered")

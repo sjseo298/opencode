@@ -3,8 +3,8 @@ import type { HttpClientResponse } from "effect/http"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { Usage, mergeJsonRecords } from "../schema/index.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 // HappyHorse 1.1 runs one queued API: submit a synthesis job, then poll the task by its ID.
@@ -157,7 +157,7 @@ const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Re
           {
             resolution: request.resolution?.toUpperCase(),
             ratio: request.aspect === undefined || request.aspect === "auto" ? undefined : request.aspect,
-            duration: request.duration === undefined ? undefined : seconds(request.duration),
+            duration: request.duration,
           },
           request.providerOptions,
         ),
@@ -180,7 +180,7 @@ const decodeStart = Effect.fn("AlibabaVideo.decodeStart")(function* (
   if (code !== undefined) return yield* failed(output, code, output.value.message ?? undefined)
   const taskID = output.value.output?.task_id ?? ""
   if (taskID === "") return yield* output.invalid(`${route.name} returned no task_id`)
-  return { token: taskID, snapshot: { id: taskID, status: "running" as const } }
+  return { token: taskID, status: { id: taskID, status: "running" as const } }
 })
 
 const decodeTask = route.decodeJson(TaskResponse)
@@ -215,7 +215,7 @@ const decodeResult = Effect.fn("AlibabaVideo.decodeResult")(function* (
         info: total === undefined ? undefined : { durationSeconds: total },
       }),
     ],
-    usage: total === undefined ? undefined : { type: "seconds", seconds: total },
+    usage: total === undefined ? undefined : new Usage({ video: { output: { seconds: total } } }),
     providerMetadata: {
       alibaba: {
         taskID: context.token,

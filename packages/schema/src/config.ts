@@ -130,6 +130,11 @@ export class Info extends Schema.Class<Info>("Config.Info")({
 
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
+  agents: Schema.Struct({
+    title: Schema.Struct({
+      model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+    }).pipe(optional),
+  }).pipe(optional),
   compaction: Schema.Struct({
     model: Schema.NullOr(Schema.String).pipe(optional),
     context_window: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))).pipe(optional),

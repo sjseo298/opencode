@@ -141,19 +141,26 @@ export function start(
   jobs: Job.Interface,
   execution: SessionExecution.Interface,
   recovery: Recovery,
-  notificationID?: Job.Background["notificationID"],
-  cancelPreStart?: (notificationID: SessionMessage.ID) => Effect.Effect<void>,
-  store?: SessionStore.Interface,
+  options?: {
+    readonly notificationID?: Job.Background["notificationID"]
+    /** Restart recovery continues the child's interrupted turn. */
+    readonly continued?: boolean
+    readonly cancelPreStart?: (notificationID: SessionMessage.ID) => Effect.Effect<void>
+    readonly store?: SessionStore.Interface
+  },
 ) {
   const id = recovery.childSessionID
+  const store = options?.store
+  const cancelPreStart = options?.cancelPreStart
+  const resumeOptions = options?.continued === undefined ? undefined : { continued: options.continued }
   let started = false
   return jobs.start({
     id,
     type: "subagent",
     title: recovery.description,
-    metadata: notificationID === undefined ? {} : undefined,
+    metadata: options?.notificationID === undefined ? {} : undefined,
     recovery,
-    notificationID,
+    notificationID: options?.notificationID,
     background: true,
     // Wait until the parent session finishes its active execution and goes idle before
     // starting the subagent, guaranteeing parent and child never run concurrently.
@@ -188,7 +195,7 @@ export function start(
             : Effect.void
 
           if (!store || !LlamaCppKV.hasConfiguredLlamaCppOrigin()) {
-            return LlamaCppKV.withOffloadedSlot(recovery.parentSessionID, execution.resume(id), {
+            return LlamaCppKV.withOffloadedSlot(recovery.parentSessionID, execution.resume(id, resumeOptions), {
               estimatedTaskTokens,
             }).pipe(Effect.ensuring(recordChildTelemetry))
           }
@@ -196,7 +203,7 @@ export function start(
             const parent = yield* store.get(recovery.parentSessionID).pipe(Effect.orElseSucceed(() => undefined))
             const providerID = parent?.model?.providerID
             if (!LlamaCppKV.isLlamaCppProvider(providerID)) {
-              return yield* execution.resume(id).pipe(Effect.ensuring(recordChildTelemetry))
+              return yield* execution.resume(id, resumeOptions).pipe(Effect.ensuring(recordChildTelemetry))
             }
             const kvUnified = UnifiedKV.isUnifiedKv(undefined, parent?.model)
             const parentMsgs = yield* store
@@ -204,7 +211,7 @@ export function start(
               .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>))
             const parentUsedTokens = UnifiedKV.estimateSessionTokens(parentMsgs)
             const contextLimit = getEffectiveContextLimit(parent?.model)
-            return yield* LlamaCppKV.withOffloadedSlot(recovery.parentSessionID, execution.resume(id), {
+            return yield* LlamaCppKV.withOffloadedSlot(recovery.parentSessionID, execution.resume(id, resumeOptions), {
               providerID,
               kvUnified,
               parentUsedTokens,
@@ -352,12 +359,20 @@ const make = Effect.gen(function* () {
         }
       }
 
-      const info = yield* start(jobs, execution, recovery, orphanedRunning?.notificationID, cancelPreStart(recovery), store)
+      const info = yield* start(jobs, execution, recovery, {
+        notificationID: orphanedRunning?.notificationID,
+        cancelPreStart: cancelPreStart(recovery),
+        store,
+      })
       return { status: "running", state: "resumed", info } satisfies EnsureResult
     }).pipe(Effect.setContext(context))
 
   return Service.of({
-    start: (recovery) => start(jobs, execution, recovery, undefined, cancelPreStart(recovery), store).pipe(Effect.setContext(context)),
+    start: (recovery) =>
+      start(jobs, execution, recovery, {
+        cancelPreStart: cancelPreStart(recovery),
+        store,
+      }).pipe(Effect.setContext(context)),
     ensure,
   })
 })

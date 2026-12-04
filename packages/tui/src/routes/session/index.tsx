@@ -86,7 +86,7 @@ import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
 import { usePromptRestore } from "../../prompt/restore"
-import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import { appendToSessionPrompt, clearRestoredSessionPrompt } from "../../component/prompt/draft-stash"
 import type { ProjectedPrompt } from "../../prompt/codec"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
@@ -216,7 +216,9 @@ export function Session(props: {
       (sessionID) => data.session.permission.list(sessionID) ?? [],
     )
   })
-  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
+  const promptedPermissions = createMemo(() =>
+    local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
+  )
   // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
   const promptedPermission = createMemo((previous?: PermissionRequest) => {
     const requests = promptedPermissions()
@@ -284,7 +286,7 @@ export function Session(props: {
   createEffect(() => {
     if (local.permission.mode !== "autoaccept") return
     permissions().forEach((request) => {
-      if (autoApproved.has(request.id)) return
+      if (request.metadata?.required === true || autoApproved.has(request.id)) return
       autoApproved.add(request.id)
       void data.session.permission
         .reply({
@@ -857,7 +859,7 @@ export function Session(props: {
     runPendingAction(inboxID, async () => {
       const restored = await restorePrompt(message)
       if (!(await requestPending("cancel", inboxID, failureLabel))) return
-      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod) }
+      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false }) }
     })
   const openQueuedPrompts = () =>
     dialog.replace(() => (
@@ -1621,11 +1623,12 @@ export function Session(props: {
       slash: { name: "redo" },
       run: () => {
         void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+          const error = await client.api.session.revert.clear({ sessionID }).then(
             () => undefined,
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(sessionID, renderer.widthMethod)
           dialog.clear()
         })()
       },
@@ -2803,6 +2806,7 @@ function RevertMessage(props: {
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(route.sessionID, renderer.widthMethod)
         })()
       }}
       flexShrink={0}
@@ -3325,8 +3329,9 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined) 
   const data = useData()
   const local = useLocal()
   return createMemo(() => {
-    if (local.permission.mode === "autoaccept") return false
-    const request = data.session.permission.list(ctx.sessionID)?.[0]
+    const request = data.session.permission
+      .list(ctx.sessionID)
+      ?.find((item) => local.permission.mode !== "autoaccept" || item.metadata?.required === true)
     return request?.source?.type === "tool" && request.source.id === part()?.id
   })
 }

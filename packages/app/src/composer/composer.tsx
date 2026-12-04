@@ -22,6 +22,8 @@ import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
+import { useUsageFormat } from "@/usage/format"
+import type { ModelBadge } from "@/usage/limits"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -224,6 +226,7 @@ export function Composer(props: {
             compactionLabel={compactionModelLabel()}
             canCompact={Boolean(params.id)}
             onCompact={() => command.trigger("session.compact")}
+            badge={(props.model.model.preview ?? props.model.model).badge}
             keybind={command.keybindParts("model.choose")}
             onClose={props.model.restoreFocus}
             onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
@@ -250,6 +253,7 @@ function ComposerRoleModelsControl(props: {
   compactionLabel: ComposerModelLabel
   canCompact: boolean
   onCompact: () => void
+  badge?: ModelBadge
   keybind: string[]
   onClose: () => void
   onUnpaidClick: () => void
@@ -259,6 +263,20 @@ function ComposerRoleModelsControl(props: {
   const dialog = useDialog()
   const language = useLanguage()
   const [open, setOpen] = createSignal(false)
+  const format = useUsageFormat()
+
+  const badge = () => {
+    const value = props.badge
+
+    if (!value) return
+
+    if (value.kind === "free") return { label: language.t("model.tag.free"), danger: false }
+
+    return {
+      label: language.t("usage.budget.left", { amount: format.money(value.left, "auto") }),
+      danger: value.danger,
+    }
+  }
 
   const [chip, setChip] = createSignal(createModelChipState())
   const pending = createMemo(() => selectModelChipPending(chip()))
@@ -401,6 +419,13 @@ function ComposerRoleModelsControl(props: {
                 {(variant) => <span class="ml-1 shrink-0 text-v2-text-text-faint">{`(${variant()})`}</span>}
               </Show>
             </span>
+            <Show when={badge()}>
+              {(item) => (
+                <Badge class="shrink-0" variant={item().danger ? "danger" : "neutral"}>
+                  {item().label}
+                </Badge>
+              )}
+            </Show>
             <span class="-ml-0.5 -mr-1 flex shrink-0">
               <Icon name="chevron-down" />
             </span>

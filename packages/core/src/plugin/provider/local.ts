@@ -3,7 +3,6 @@ import type { Entry } from "@opencode/schema/config"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import photonWasm from "#photon-wasm"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
@@ -56,7 +55,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const config = yield* Config.Service
         const environment = yield* Effect.serviceOption(Environment.Service)
         const remote = Option.isSome(environment) && !environment.value.local
-        const defaultOrigin = origin ?? (photonWasm === "" || remote ? undefined : input.origin)
+        const defaultOrigin = origin ?? (remote ? undefined : input.origin)
         const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
