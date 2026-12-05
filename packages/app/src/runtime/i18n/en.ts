@@ -175,7 +175,7 @@ export const dict = {
   "composer.model.roleSession": "Session",
   "composer.model.change": "Change",
   "composer.model.thinking": "Thinking",
-  "composer.model.compactionAuto": "Auto (active model)",
+  "composer.model.compactionAuto": "Auto (execution model)",
   "composer.model.useAuto": "Auto",
   "composer.model.compactNow": "Compact",
   "dialog.compactionContext.title": "Compaction model context window",
@@ -1926,7 +1926,7 @@ export const dict = {
   "dialog.planApproval.executionModel.next": "Next execution model",
   "dialog.planApproval.executionModel.hint": "The model that planned the work is not required to execute it.",
   "dialog.planApproval.compactionModel.label": "Compaction model",
-  "dialog.planApproval.compactionModel.auto": "auto (active model)",
+  "dialog.planApproval.compactionModel.auto": "auto (execution model)",
   "dialog.planApproval.compactionModel.configured": "configured",
   "dialog.planApproval.compactionModel.previous": "Previous compaction model",
   "dialog.planApproval.compactionModel.next": "Next compaction model",
@@ -2127,7 +2127,7 @@ export const dict = {
   "settings.compactionModel.title": "Compaction model",
   "settings.compactionModel.description":
     "LLM used for conversation compaction, subagents included; fails with an error when unavailable instead of falling back. When unset, the session's active model compacts.",
-  "settings.compactionModel.activeDefault": "Active model (default)",
+  "settings.compactionModel.activeDefault": "Automatic (executor model)",
 
   "settings.objectives.section.title": "Objectives Protocol",
   "settings.objectives.defaultBadge": "(default)",

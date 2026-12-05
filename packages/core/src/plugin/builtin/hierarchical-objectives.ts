@@ -676,11 +676,24 @@ export async function executeMechanicalPlanHandoff(
     let compactionSummary: string | undefined
     let compacted = false
     if (shouldCompact) {
+      // FORK: Persist the approved execution model top-level BEFORE the compaction barrier, not only in Step 3A.
+      // SessionCompaction resolves the summary model from roles (readSessionRoleModels), so the barrier would
+      // otherwise compact with the still-active plan model on the first approval. Conflict resolution: keep the
+      // executionModel field when upstream updates this file.
       // Persist recovery marker before compaction so a server restart or client drop can self-heal.
       await updateSessionMetadataLocked(
         sessionID,
         (current) => ({
           ...current,
+          ...(targetModel
+            ? {
+                executionModel: {
+                  providerID: targetModel.providerID,
+                  id: targetModel.id,
+                  ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+                },
+              }
+            : {}),
           pendingPlanHandoff: {
             mode,
             ...(targetModel

@@ -195,7 +195,7 @@ export const settings: Setting[] = [
     description:
       "Model used for conversation compaction, subagents included; an unavailable configured model fails compaction instead of falling back",
     default: "active",
-    format: (value) => (!value || value === "active" ? "active model (default)" : String(value)),
+    format: (value) => (!value || value === "active" ? "executor model (default)" : String(value)),
     keywords: ["compact", "summary", "llm", "compaction model"],
     open: (dialog) =>
       dialog.replace(() => (
@@ -1126,10 +1126,10 @@ export function DialogCompactionModel(props: { onClose?: () => void; sessionID?:
       .sort((a, b) => a.value.localeCompare(b.value, undefined, { sensitivity: "base" }))
     return [
       {
-        title: "Active model (default)",
+        title: "Automatic (executor model)",
         category: "Default",
-        footer: "Uses the session's active model",
-        searchText: "active default current model",
+        footer: "Uses the session's execution model, falling back to the active model",
+        searchText: "active auto default current executor model",
         value: "active",
       },
       ...models,

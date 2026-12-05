@@ -227,7 +227,7 @@ export function DialogPlanApproval(props: {
   const compactionModelLabel = createMemo(() => {
     const selected = selectedCompactionModel()
     const suffix = compactionModelChanged() ? " (nuevo)" : " (configurado)"
-    if (!selected || selected === "auto") return `auto (modelo actual)${suffix}`
+    if (!selected || selected === "auto") return `auto (modelo ejecutor)${suffix}`
     const base = `${selected.providerID}/${selected.id}${selected.variant ? `#${selected.variant}` : ""}`
     return `${base}${suffix}`
   })

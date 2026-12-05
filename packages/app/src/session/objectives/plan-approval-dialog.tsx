@@ -209,7 +209,7 @@ export function DialogPlanApproval(props: {
 
   // Compaction-model selector: lets the user keep the configured compaction model or pick one before compacting.
   // -1 keeps the currently configured compaction model (session override -> global compaction.model -> auto);
-  // 0 explicitly selects "auto" (active model); 1..N select from executorModels().
+  // 0 explicitly selects "auto" (execution-model role fallback, active model only if unset); 1..N select from executorModels().
   const [compactionModelIndex, setCompactionModelIndex] = createSignal(-1)
 
   const configuredCompactionRef = createMemo<PlanApprovalCompactionModel | undefined>(() => {

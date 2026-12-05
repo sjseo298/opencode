@@ -111,7 +111,8 @@ export interface SessionRoleModels {
   /**
    * Per-session compaction model override.
    * - `ExecutionModelView`: use this dedicated model for this session.
-   * - `"auto"`: explicitly use the session's active model (overrides any global `compaction.model`).
+   * - `"auto"`: no dedicated model (overrides any global `compaction.model`): the summary is written by the
+   *   session's execution-model role when configured, falling back to the session's active model otherwise.
    * - `undefined`: inherit the global `compaction.model` setting.
    */
   compactionModel?: ExecutionModelView | "auto"

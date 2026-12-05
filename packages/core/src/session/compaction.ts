@@ -44,12 +44,12 @@ import { SessionUsage } from "./usage.js"
 // Conflict resolution: Keep this import when upstream updates compaction.ts
 import { UnifiedKV } from "./unified-kv.js"
 import { CompactionHeuristic } from "./compaction-heuristic.js"
-import { readSessionRoleModels } from "@opencode/schema/objectives"
+import { readSessionRoleModels, sameModelRef, type SessionRoleModels } from "@opencode/schema/objectives"
 import { Provider } from "@opencode/schema/provider"
 
 export type Settings = {
   auto: boolean
-  /** Dedicated model for compaction requests. When unset, uses the session's active model (or compaction agent model). */
+  /** Dedicated model for compaction requests. When unset, prefers the session's execution-model role over the active model (or compaction agent model). */
   model?: Model.Ref
   /** Available context window in tokens for the dedicated compaction model (default: 262144 = 256k). */
   context_window?: number
@@ -158,6 +158,53 @@ const RESERVE_SHARE = 0.15
 const UNKNOWN_WINDOW = 200_000
 /** A summary gets at least this much output, or the room left if less, even when the estimate margin leaves less. */
 const SUMMARY_OUTPUT_FLOOR = 32_000
+/**
+ * FORK: Compaction role fallback. With no explicit compaction model selected, the summary must not be written by
+ * the session's active model when the Objectives Protocol configures an execution model: during planning the
+ * active model is the plan model, which must never summarize. Returns the execution reference to prefer over the
+ * active model, or `undefined` when there is nothing to prefer (no execution model, or it already is the active
+ * model, so an active variant choice keeps applying).
+ * Conflict resolution: keep this helper when upstream updates compaction.ts.
+ */
+export function compactionRoleFallback(roles: Pick<SessionRoleModels, "executionModel">, active?: Model.Ref) {
+  const execution = roles.executionModel
+  if (!execution || sameModelRef(active, execution)) return undefined
+  return Model.Ref.make({
+    providerID: Provider.ID.make(execution.providerID),
+    id: Model.ID.make(execution.id),
+    ...(execution.variant ? { variant: Model.VariantID.make(execution.variant) } : {}),
+  })
+}
+
+/**
+ * FORK: Full compaction target precedence as a pure function, kept free of session state for regression tests:
+ * explicit selections first (per-session `compactionModel` reference, then global `compaction.model`); without
+ * one, `fallback` carries the execution-model role to prefer over the active model, so planning never summarizes
+ * with the plan model.
+ * Conflict resolution: keep this function when upstream updates compaction.ts.
+ */
+export function resolveCompactionTargetRoles(roles: SessionRoleModels, settings: Settings, active?: Model.Ref) {
+  if (roles.compactionModel === "auto") {
+    return { model: undefined, contextWindow: undefined, fallback: compactionRoleFallback(roles, active) }
+  }
+  if (roles.compactionModel) {
+    return {
+      model: Model.Ref.make({
+        providerID: Provider.ID.make(roles.compactionModel.providerID),
+        id: Model.ID.make(roles.compactionModel.id),
+        ...(roles.compactionModel.variant ? { variant: Model.VariantID.make(roles.compactionModel.variant) } : {}),
+      }),
+      contextWindow: roles.compactionContextWindow ?? settings.context_window,
+      fallback: undefined,
+    }
+  }
+  const fallback = settings.model ? undefined : compactionRoleFallback(roles, active)
+  return {
+    model: settings.model,
+    contextWindow: settings.model ? settings.context_window : undefined,
+    fallback,
+  }
+}
 /**
  * How far one exchange of a summary transcript is shortened, in the order the levels apply: whole; tool outputs cut;
  * tool outputs left out and tool inputs cut; only the user's text, cut; omitted.
@@ -302,27 +349,12 @@ export const layer = Layer.effect(
       }),
     })
 
-    /** The model that writes the summary, and the request size it aims for. */
-    const resolveCompactionTarget = (session: SessionContext.Loaded["session"], settings: Settings) => {
-      const roles = readSessionRoleModels(session.metadata)
-      if (roles.compactionModel === "auto") {
-        return { model: undefined, contextWindow: undefined }
-      }
-      if (roles.compactionModel) {
-        return {
-          model: Model.Ref.make({
-            providerID: Provider.ID.make(roles.compactionModel.providerID),
-            id: Model.ID.make(roles.compactionModel.id),
-            ...(roles.compactionModel.variant ? { variant: Model.VariantID.make(roles.compactionModel.variant) } : {}),
-          }),
-          contextWindow: roles.compactionContextWindow ?? settings.context_window,
-        }
-      }
-      return {
-        model: settings.model,
-        contextWindow: settings.context_window,
-      }
-    }
+    /** The model that writes the summary, and the request size it aims for; see `resolveCompactionTargetRoles`. */
+    const resolveCompactionTarget = (
+      session: SessionContext.Loaded["session"],
+      settings: Settings,
+      active?: Model.Ref,
+    ) => resolveCompactionTargetRoles(readSessionRoleModels(session.metadata), settings, active)
 
     const selectModel = Effect.fnUntraced(function* (
       context: SessionContext.Loaded,
@@ -331,6 +363,7 @@ export const layer = Layer.effect(
       otherTokens = 0,
       configuredModel?: Model.Ref,
       configuredContextWindow?: number,
+      roleModel?: Model.Ref,
     ) {
       // A configured compaction model applies to every session, subagents included, and must resolve: falling
       // back silently to the session's model would compact with the very model the setting exists to avoid.
@@ -352,6 +385,19 @@ export const layer = Layer.effect(
             )
         : undefined
       const agent = native || configured ? undefined : yield* agents.get(Agent.ID.make("compaction"))
+      // FORK: Without an explicit compaction selection the summary uses the session's execution model instead of
+      // the active model, which during planning is the plan model. Soft on purpose: an unresolvable role model
+      // keeps the previous behavior instead of failing the compaction. Conflict resolution: keep this block
+      // when upstream updates compaction.ts.
+      const role =
+        configured || roleModel === undefined || sameModelRef(roleModel, context.model.ref)
+          ? undefined
+          : yield* models
+              .resolve({ ...context.session, model: roleModel }, catalog.available, {
+                kind: "compaction",
+                agent: context.agent.id,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined))
       const model =
         configured ??
         (agent?.model &&
@@ -361,6 +407,7 @@ export const layer = Layer.effect(
               agent: agent.id,
             })
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
+        role ??
         context.model
       const configuredWindow = configuredModel
         ? CompactionHeuristic.resolveEffectiveCompactorWindow(
@@ -396,15 +443,16 @@ export const layer = Layer.effect(
       const otherTokens = unifiedKv
         ? yield* resolveTreeOtherTokens(db, context.session, settings)
         : 0
-      const target = resolveCompactionTarget(context.session, settings)
-      const dedicated = CompactionHeuristic.isDedicatedCompactionModel(target.model, context.model.ref)
+      const target = resolveCompactionTarget(context.session, settings, context.model.ref)
+      const summary = target.model ?? target.fallback
+      const dedicated = CompactionHeuristic.isDedicatedCompactionModel(summary, context.model.ref)
       const ceiling =
-        dedicated && target.model
+        dedicated && summary
           ? CompactionHeuristic.calculateDedicatedCeiling({
               execWindow: inputWindow(context.model.limit),
               compactorWindow: CompactionHeuristic.resolveEffectiveCompactorWindow(
-                target.contextWindow,
-                CompactionHeuristic.getObservation(target.model),
+                target.model ? target.contextWindow : undefined,
+                CompactionHeuristic.getObservation(summary),
               ),
               buffer: settings.buffer,
               otherTreeTokens: otherTokens,
@@ -426,6 +474,7 @@ export const layer = Layer.effect(
         otherTokens,
         target.model,
         target.contextWindow,
+        target.fallback,
       ).pipe(Effect.result)
       if (Result.isFailure(selection)) {
         // A held background summary stays untouched: the configured model may become available again before the
@@ -476,10 +525,10 @@ export const layer = Layer.effect(
       if (!settings.background || !settings.auto) return
       const context = yield* load
       if (context.model.compaction?.type === "native") return
-      const target = resolveCompactionTarget(context.session, settings)
+      const target = resolveCompactionTarget(context.session, settings, context.model.ref)
       // When compaction uses a dedicated model different from the active executor, there is no shared
       // prompt cache to exploit — wait until the threshold is reached and compact automatically.
-      if (CompactionHeuristic.isDedicatedCompactionModel(target.model, context.model.ref)) return
+      if (CompactionHeuristic.isDedicatedCompactionModel(target.model ?? target.fallback, context.model.ref)) return
       const unifiedKv = isUnifiedKv(settings, context.model.ref)
       // Non-local (cloud) subagents skip automatic compaction, so never precompute summaries for them either.
       if (context.session.parentID !== undefined && !unifiedKv) return
@@ -527,7 +576,15 @@ export const layer = Layer.effect(
 
       // A background summary must use the configured compaction model too; when it is unavailable, skip the
       // summary instead of silently writing one with the session's model. The real compaction surfaces the error.
-      const model = yield* selectModel(context, settings.buffer, false, 0, target.model, target.contextWindow).pipe(
+      const model = yield* selectModel(
+        context,
+        settings.buffer,
+        false,
+        0,
+        target.model,
+        target.contextWindow,
+        target.fallback,
+      ).pipe(
         Effect.catch((failure) =>
           Effect.logWarning("background compaction skipped", { sessionID, cause: failure.error.message }).pipe(
             Effect.as(undefined),

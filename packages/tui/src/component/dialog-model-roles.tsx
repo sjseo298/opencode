@@ -57,7 +57,7 @@ export function DialogModelRoles() {
 
   const compactionLabel = createMemo(() => {
     const sessionCompaction = sessionRoles()?.compactionModel
-    if (sessionCompaction === "auto") return "Auto (active model)"
+    if (sessionCompaction === "auto") return "Auto (execution model)"
     if (sessionCompaction) {
       return formatRef(sessionCompaction.providerID, sessionCompaction.id, sessionCompaction.variant)
     }
@@ -70,7 +70,7 @@ export function DialogModelRoles() {
         return typeof m === "string" ? [m] : [`${m.providerID}/${m.model}${m.variant ? `#${m.variant}` : ""}`]
       })
       .at(-1)
-    if (!configured) return "Auto (active model)"
+    if (!configured) return "Auto (execution model)"
     const [base, variant] = configured.split("#")
     const slash = base.indexOf("/")
     if (slash <= 0) return configured
