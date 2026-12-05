@@ -18,7 +18,7 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)
 
-const addPlugin = Effect.fn(function* (origin: string, interval?: Duration.Input, pollInterval?: Duration.Input | null) {
+const addPlugin = Effect.fn(function* (origin?: string, interval?: Duration.Input, pollInterval?: Duration.Input | null) {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
   yield* make(origin, interval, pollInterval).effect(host)
@@ -717,6 +717,88 @@ describe("LMStudioPlugin", () => {
           expect((yield* providers.available()).map((provider) => provider.id)).not.toContain(providerID)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("does not discover models without an explicit origin or baseURL", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests = { count: 0 }
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: () => {
+              requests.count++
+              return Response.json({
+                models: [
+                  {
+                    type: "llm",
+                    key: "auto-model",
+                    display_name: "Auto",
+                    loaded_instances: [],
+                    max_context_length: 32_768,
+                  },
+                ],
+              })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("lmstudio")
+          // Local providers are opt-in: with no programmatic origin and no config there is no endpoint,
+          // so the host is never queried and the provider is never registered.
+          yield* addPlugin()
+          yield* Effect.sleep("150 millis")
+          expect(requests.count).toBe(0)
+          expect(yield* providers.get(providerID)).toBeUndefined()
+          expect(yield* modelState.get(providerID, Model.ID.make("auto-model"))).toBeUndefined()
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+    10_000,
+  )
+
+  it.live("discovers models when a baseURL is configured without a programmatic origin", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: () =>
+            Response.json({
+              models: [
+                {
+                  type: "llm",
+                  key: "configured-model",
+                  display_name: "Configured",
+                  loaded_instances: [],
+                  max_context_length: 32_768,
+                },
+              ],
+            }),
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const config = yield* Config.Test
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const providerID = Provider.ID.make("lmstudio")
+          // A configured baseURL opts the provider in even with no programmatic origin.
+          yield* config.setEntries([configuration(`${server.url.origin}/v1`, null)])
+          yield* addPlugin()
+          yield* eventually(
+            modelState.get(providerID, Model.ID.make("configured-model")),
+            (model) => model !== undefined,
+          )
+          expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
     ),
     10_000,
   )

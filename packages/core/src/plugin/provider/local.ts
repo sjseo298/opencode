@@ -1,10 +1,9 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, FiberHandle, FiberSet, Schedule, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
-import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
@@ -63,11 +62,10 @@ export function createLocalProviderPlugin<Discovered>(input: {
       effect: Effect.fn(function* (ctx) {
         const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
         const config = yield* Config.Service
-        const environment = yield* Effect.serviceOption(Environment.Service)
-        const remote = Option.isSome(environment) && !environment.value.local
-        const defaultOrigin = origin ?? (remote ? undefined : input.origin)
+        // Local providers are opt-in: without a programmatic origin (tests, embedders) or a configured
+        // baseURL there is no endpoint, so discovery is skipped and the provider is never registered.
         const source = {
-          current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix, defaultPollInterval),
+          current: configured(yield* config.entries(), input.providerID, origin, suffix, defaultPollInterval),
         }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
@@ -231,7 +229,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
         const reload = Effect.fn("LocalProviderPlugin.reload")(function* () {
-          const next = configured(yield* config.entries(), input.providerID, defaultOrigin, suffix, defaultPollInterval)
+          const next = configured(yield* config.entries(), input.providerID, origin, suffix, defaultPollInterval)
           if (
             next.baseURL === source.current.baseURL &&
             next.apiKey === source.current.apiKey &&

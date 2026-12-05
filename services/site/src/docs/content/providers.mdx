@@ -579,8 +579,9 @@ models do not appear because OpenCode only adds models whose Ollama metadata inc
 
 ## Runtimes
 
-LM Studio and vLLM also have built-in local discovery. Their default endpoints are
-`http://127.0.0.1:1234/v1` and `http://127.0.0.1:8000/v1`.
+LM Studio and vLLM also have built-in local discovery, but it is opt-in. A runtime is added to the
+catalog only once you set its `settings.baseURL`, so OpenCode never probes a port you did not configure.
+The usual endpoints are `http://127.0.0.1:1234/v1` for LM Studio and `http://127.0.0.1:8000/v1` for vLLM.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -641,8 +642,9 @@ Use `[null]` to hide every discovered model at once, without listing each id.
 }
 ```
 
-The LlamaCPP selector proxy also has built-in local discovery at `http://127.0.0.1:29999/v1`. It discovers chat,
-decision, and stable-diffusion.cpp (`sd`) models from `/v1/models`. Discovery runs at startup and on demand when
+The LlamaCPP selector proxy also has built-in local discovery, opt-in like the other local runtimes. Set its
+`settings.baseURL` to `http://127.0.0.1:29999/v1` and it discovers chat, decision, and stable-diffusion.cpp (`sd`)
+models from `/v1/models`. Discovery runs at startup and on demand when
 models are listed or an image is generated, rather than on a timer, so a proxy started after OpenCode is picked up
 on the next use. The `sd` models appear as image models for
 [`experimental_image_generate`](/tools#image-generate): they generate images from a prompt and edit a single source
