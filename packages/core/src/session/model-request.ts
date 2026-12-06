@@ -28,6 +28,7 @@ import type {
   SessionTitle,
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
+import { MediaGate } from "@opencode/schema/media-gate"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
@@ -405,13 +406,28 @@ export const layer = Layer.effect(
         baseURL,
         headers: { ...base.http?.headers },
       })
+      const effectiveBaseURL = modelHook.baseURL ?? baseURL
+      const isLocalBackend = MediaGate.isLocalMediaProvider(model.ref.providerID, effectiveBaseURL)
       const request = {
         ...base,
         model:
           modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
             ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
             : base.model,
-        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
+        http: {
+          ...base.http,
+          // Local inference proxies (e.g. llamacpp) may hold a chat request while an exclusive local SD job
+          // finishes or a large model reloads/prefills; match the 30-minute local media budget for response headers.
+          ...(isLocalBackend
+            ? {
+                timeout:
+                  typeof base.http?.timeout === "object" && base.http.timeout !== null
+                    ? { headers: 1_800_000, ...base.http.timeout }
+                    : { headers: 1_800_000 },
+              }
+            : {}),
+          headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        },
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
