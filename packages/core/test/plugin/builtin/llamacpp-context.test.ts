@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from "bun:test"
+import { describe, test, expect, afterEach, afterAll } from "bun:test"
 import plugin, {
   propsUrl,
   fetchContextLimit,
@@ -8,6 +8,11 @@ import plugin, {
 } from "../../../src/plugin/builtin/llamacpp-context.js"
 
 describe("llamacpp-context", () => {
+  afterAll(() => {
+    delete (globalThis as Record<string, unknown>).__OPENCODE_DYNAMIC_CONTEXT__
+    delete (globalThis as Record<string, unknown>).__OPENCODE_KV_UNIFIED__
+  })
+
   describe("propsUrl", () => {
     test("handles base URL without path", () => {
       expect(propsUrl("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080/props")
