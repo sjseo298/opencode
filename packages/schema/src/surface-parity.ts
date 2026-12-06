@@ -125,6 +125,8 @@ export const SHARED_SERVER_SETTINGS: readonly SettingParityEntry[] = [
   { path: "objectives.require_alibaba_auth_for_quota", surfaces: ["tui", "web"] },
   { path: "alibaba.usage_poll_minutes", surfaces: ["tui", "web"] },
   { path: "alibaba.footer_indicator", surfaces: ["tui", "web"] },
+  { path: "experimental.image_generate.remote_policy", surfaces: ["tui", "web"] },
+  { path: "experimental.video_generate.remote_policy", surfaces: ["tui", "web"] },
   { path: "antigravity.connection_timeout_seconds", surfaces: ["tui", "web"] },
   { path: "antigravity.stream_idle_timeout_seconds", surfaces: ["tui", "web"] },
   { path: "antigravity.max_capacity_retries", surfaces: ["tui", "web"] },

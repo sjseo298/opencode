@@ -56,7 +56,7 @@ export const description = [
   "Each call makes one image. For several images, call it once per image.",
   "Set width and height together (e.g. both 512) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omit both to use the model's default size.",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
-  "Local image providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. You can check a running local job's progress and ETA with experimental_image_progress rather than waiting blindly.",
+  "Local image providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. If the user later asks for a status update on a running local job, you can check its progress and ETA with experimental_image_progress — do not call it right after starting the job.",
   "Don't repeat a request unless the user asks.",
 ].join("\n")
 
@@ -153,10 +153,19 @@ export const Plugin = {
           }),
       })
       const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
+      if (model === undefined) {
+        const candidates = images ? available.filter(acceptsImages) : available
+        const pool = candidates.length > 0 ? candidates : available
+        const listed = pool.slice(0, 10).map((item) => `${item.providerID}/${item.id}`)
+        const more = pool.length - listed.length
+        const hint =
+          listed.length > 0
+            ? ` Available: ${listed.join(", ")}${more > 0 ? ` (+${more} more; use the models tool with type: "image")` : ""}.`
+            : ' Use the models tool with type: "image" to see what is available.'
         return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available image model. Use the models tool with type: "image" to see what is available.`,
+          message: `Model "${ref.providerID}/${ref.id}" is not an available image model.${hint}`,
         })
+      }
       if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
         return yield* new ToolFailure({
           message:
@@ -350,6 +359,15 @@ export const Plugin = {
                 ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
                 : undefined
 
+              // Cancelling or timing out a local job must also stop the proxy's backend, or it keeps computing orphaned.
+              const cancelLocalBackend = Effect.gen(function* () {
+                if (model.providerID !== "llamacpp") return
+                const provider = yield* providers.get(Provider.ID.make("llamacpp"))
+                const baseURL = typeof provider?.settings?.baseURL === "string" ? provider.settings.baseURL : undefined
+                if (!baseURL) return
+                yield* http.execute(HttpClientRequest.post(`${baseURL.replace(/\/+$/, "")}/images/cancel`))
+              }).pipe(Effect.ignore)
+
               // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
               const run = Effect.gen(function* () {
                 const result = yield* generate
@@ -369,7 +387,10 @@ export const Plugin = {
                   .pipe(
                     Effect.timeoutOrElse({
                       duration: GENERATE_TIMEOUT,
-                      orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
+                      orElse: () =>
+                        cancelLocalBackend.pipe(
+                          Effect.andThen(Effect.fail(new Error("Image generation timed out after 30 minutes."))),
+                        ),
                     }),
                   )
                 const image = result.images[0]
@@ -420,17 +441,7 @@ export const Plugin = {
                     : ""
                 return `Image request finished. Saved image: ${saved} (${ref}).${timing}\nUse the read tool on this path to view the image.`
               }).pipe(
-                // Cancelling a local job must also stop the proxy's backend, or it keeps computing orphaned.
-                Effect.onInterrupt(() =>
-                  Effect.gen(function* () {
-                    if (model.providerID !== "llamacpp") return
-                    const provider = yield* providers.get(Provider.ID.make("llamacpp"))
-                    const baseURL =
-                      typeof provider?.settings?.baseURL === "string" ? provider.settings.baseURL : undefined
-                    if (!baseURL) return
-                    yield* http.execute(HttpClientRequest.post(`${baseURL.replace(/\/+$/, "")}/images/cancel`))
-                  }).pipe(Effect.ignore),
-                ),
+                Effect.onInterrupt(() => cancelLocalBackend),
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
               )

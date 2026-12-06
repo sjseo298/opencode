@@ -734,6 +734,93 @@ export function createServerAntigravityController(server: Accessor<ServerConnect
   }
 }
 
+export type MediaGenerationSettingsValues = {
+  image_local_only: boolean
+  video_local_only: boolean
+}
+
+type MediaGenerationPatch = {
+  image_generate?: { remote_policy: "local_only" | "ask" }
+  video_generate?: { remote_policy: "local_only" | "ask" }
+}
+
+export const DEFAULT_MEDIA_GENERATION_UI_CONFIG: MediaGenerationSettingsValues = {
+  image_local_only: false,
+  video_local_only: false,
+}
+
+export function createServerMediaGenerationController(server: Accessor<ServerConnection.Any | undefined>) {
+  const language = useLanguage()
+  let lastSynced: MediaGenerationSettingsValues = { ...DEFAULT_MEDIA_GENERATION_UI_CONFIG }
+
+  const setting = createOptimisticSetting({
+    source: useServerCtx(server),
+    initial: DEFAULT_MEDIA_GENERATION_UI_CONFIG,
+    initialMeta: Array.of<unknown>(),
+    load: async (context) => {
+      const entries = await context.sdk.api.config.get().catch(() => [])
+
+      const merged: MediaGenerationSettingsValues = { ...DEFAULT_MEDIA_GENERATION_UI_CONFIG }
+
+      for (const entry of entries) {
+        if (entry.type !== "document" || !entry.info.experimental) continue
+        const img = entry.info.experimental.image_generate
+
+        if (img && img !== true && img.remote_policy !== undefined) {
+          merged.image_local_only = img.remote_policy === "local_only"
+        }
+
+        const vid = entry.info.experimental.video_generate
+
+        if (vid && vid !== true && vid.remote_policy !== undefined) {
+          merged.video_local_only = vid.remote_policy === "local_only"
+        }
+      }
+
+      lastSynced = { ...merged }
+
+      return {
+        meta: Array.of<unknown>(),
+        value: merged,
+      }
+    },
+    write: async (value, context) => {
+      const experimental: MediaGenerationPatch = {}
+
+      if (value.image_local_only !== lastSynced.image_local_only) {
+        experimental.image_generate = { remote_policy: value.image_local_only ? "local_only" : "ask" }
+      }
+
+      if (value.video_local_only !== lastSynced.video_local_only) {
+        experimental.video_generate = { remote_policy: value.video_local_only ? "local_only" : "ask" }
+      }
+
+      if (Object.keys(experimental).length === 0) return
+
+      await context.sdk.api.experimental.config.update({ experimental })
+      lastSynced = { ...value }
+    },
+    onError: (failure) =>
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description:
+          failure.kind === "timeout"
+            ? language.t("home.sessions.load.timeout")
+            : failure.message || language.t("common.requestFailed"),
+      }),
+  })
+
+  return {
+    current: setting.value,
+    update: <K extends keyof MediaGenerationSettingsValues>(key: K, value: MediaGenerationSettingsValues[K]) => {
+      setting.select({ ...setting.value(), [key]: value })
+    },
+  }
+}
+
+export type MediaGenerationSettingsController = ReturnType<typeof createServerMediaGenerationController>
+
 export type AlibabaSettingsController = ReturnType<typeof createServerAlibabaController>
 
 export type AntigravitySettingsController = ReturnType<typeof createServerAntigravityController>

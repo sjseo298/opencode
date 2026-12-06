@@ -2221,6 +2221,13 @@ export const dict = {
   "settings.alibaba.row.quotaIndicator.description":
     "Show the token-plan quota consumption in the footer next to the max context (default: on).",
   "settings.alibaba.suffix.minutes": "min",
+  "settings.mediaGeneration.section.title": "Media Generation",
+  "settings.mediaGeneration.row.imageLocalOnly.title": "Local-only image generation",
+  "settings.mediaGeneration.row.imageLocalOnly.description":
+    "Permanently force local-only image models and block remote image APIs (default: off — ask per session)",
+  "settings.mediaGeneration.row.videoLocalOnly.title": "Local-only video generation",
+  "settings.mediaGeneration.row.videoLocalOnly.description":
+    "Permanently force local-only video models and block remote video APIs (default: off — ask per session)",
 }
 
 export default dict

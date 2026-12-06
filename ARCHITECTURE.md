@@ -216,9 +216,9 @@ Para alinear el Protocolo de Objetivos entre TUI y Web/Desktop desde la pantalla
 
 Para evitar invocaciones involuntarias a APIs pagas/remotas cuando existe generación 100% local (`llamacpp` / `sd` / loopback) y garantizar que el agente elija conscientemente el modelo y el modo de operación:
 
-- **Contrato compartido (`packages/schema/src/media-gate.ts`, `packages/schema/src/config/experimental.ts`, `packages/schema/src/config.ts`)**:
-  - `MediaGate.RemotePolicy` (`"ask" | "local_only" | "allow"`, default `"ask"`) configurado bajo `experimental.image_generate.remote_policy` y `experimental.video_generate.remote_policy`, persistible vía `Config.Patch`.
-  - Overrides durables por sesión en `session.metadata.{imageGenerationPolicy,videoGenerationPolicy}` (`"local_only" | "allow_remote"`), heredados por subagentes al recorrer la cadena `parentID`.
+- **Contrato compartido (`packages/schema/src/media-gate.ts`, `packages/schema/src/config/experimental.ts`, `packages/schema/src/config.ts`, `packages/schema/src/surface-parity.ts`)**:
+  - `MediaGate.RemotePolicy` (`"ask" | "local_only" | "allow"`, default `"ask"`) configurado bajo `experimental.image_generate.remote_policy` y `experimental.video_generate.remote_policy`, expuesto como toggles permanentes (`default: false`, i.e. preguntar por sesión) en Settings de TUI (`DialogConfig`) y Web (`Settings > General`), con paridad verificada en `SHARED_SERVER_SETTINGS`.
+  - Overrides durables por sesión en `session.metadata.{imageGenerationPolicy,videoGenerationPolicy}` (`"local_only" | "allow_remote"`), heredados por subagentes al recorrer la cadena `parentID`. El diálogo interactivo de aprobación solo presenta opciones puntuales o para la sesión actual.
   - Helpers puros compartidos: `isLocalMediaProvider` (reutiliza `isLocalModelProvider`), `isEditImageModel` (distingue modelos dedicados a edición vs. creación nueva) y `readAutoApproveAnswer` (contrato opt-in para YOLO en formularios de bloqueo).
 - **Bloqueo mecánico, creación vs. edición y ruta de salida (`packages/core/src/tool/media-remote-gate.ts`, `packages/core/src/tool/plugin/{image-generate,video-generate}.ts`, `packages/core/src/generate.ts`)**:
   - `model` es **obligatorio** en `generate_image` y `generate_video` para que el agente inspeccione y seleccione explícitamente el proveedor/modelo.

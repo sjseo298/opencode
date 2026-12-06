@@ -34,12 +34,14 @@ import {
   createServerAlibabaController,
   createServerAntigravityController,
   createServerCompactionModelController,
+  createServerMediaGenerationController,
   createServerObjectivesController,
   DEFAULT_ALIBABA_UI_CONFIG,
   DEFAULT_OBJECTIVES_UI_CONFIG,
   type AlibabaSettingsController,
   type AntigravitySettingsController,
   type CompactionModelSettingsController,
+  type MediaGenerationSettingsController,
   type ObjectivesSettingsController,
   type ShellSettingsController,
 } from "./controllers"
@@ -958,6 +960,42 @@ export const AlibabaSettingsSection: Component<{
   )
 }
 
+export const MediaGenerationSettingsSection: Component<{
+  controller: MediaGenerationSettingsController
+}> = (props) => {
+  const language = useLanguage()
+
+  return (
+    <section class="settings-section" aria-label={language.t("settings.mediaGeneration.section.title")}>
+      <h3 class="settings-section-title">{language.t("settings.mediaGeneration.section.title")}</h3>
+      <SettingsList>
+        <SettingsRow
+          title={language.t("settings.mediaGeneration.row.imageLocalOnly.title")}
+          description={language.t("settings.mediaGeneration.row.imageLocalOnly.description")}
+        >
+          <div data-action="settings-media-image-local-only">
+            <Switch
+              checked={props.controller.current().image_local_only}
+              onChange={(checked) => props.controller.update("image_local_only", checked)}
+            />
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.mediaGeneration.row.videoLocalOnly.title")}
+          description={language.t("settings.mediaGeneration.row.videoLocalOnly.description")}
+        >
+          <div data-action="settings-media-video-local-only">
+            <Switch
+              checked={props.controller.current().video_local_only}
+              onChange={(checked) => props.controller.update("video_local_only", checked)}
+            />
+          </div>
+        </SettingsRow>
+      </SettingsList>
+    </section>
+  )
+}
+
 export const AntigravitySettingsSection: Component<{
   controller: AntigravitySettingsController
 }> = (props) => {
@@ -1110,6 +1148,7 @@ export const SettingsGeneral: Component = () => {
   const settings = useSettings()
   const surface = useSettingsSurface()
   const alibabaController = createServerAlibabaController(() => surface.server()?.connection)
+  const mediaGenerationController = createServerMediaGenerationController(() => surface.server()?.connection)
   const antigravityController = createServerAntigravityController(() => surface.server()?.connection)
   const objectivesController = createServerObjectivesController(() => surface.server()?.connection)
   const compactionModelController = createServerCompactionModelController(() => surface.server()?.connection)
@@ -1331,6 +1370,8 @@ export const SettingsGeneral: Component = () => {
         <ObjectivesProtocolSection controller={objectivesController} />
 
         <AlibabaSettingsSection controller={alibabaController} />
+
+        <MediaGenerationSettingsSection controller={mediaGenerationController} />
 
         <AntigravitySettingsSection controller={antigravityController} />
 

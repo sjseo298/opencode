@@ -180,6 +180,14 @@ describe("MediaRemoteGate", () => {
       expect(seen[0].metadata?.kind).toBe("question")
       expect(MediaGate.readAutoApproveAnswer(seen[0].metadata)).toEqual({ decision: "approve_remote_once" })
       expect(seen[0].fields[0]?.description).toContain("Creación de nueva imagen")
+      const optionValues =
+        seen[0].fields[0]?.type === "string" ? seen[0].fields[0].options?.map((opt) => opt.value) : []
+      expect(optionValues).toEqual([
+        "use_local_once",
+        "local_only_session",
+        "approve_remote_once",
+        "approve_remote_session",
+      ])
       expect(fixture.imageRequests.map((req) => `${req.model.providerID}/${req.model.id}`)).toEqual([
         "openai/gpt-image-1",
       ])

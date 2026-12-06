@@ -21,7 +21,6 @@ export type MediaKind = typeof MediaKind.Type
 export const Decision = Schema.Literals([
   "use_local_once",
   "local_only_session",
-  "local_only_always",
   "approve_remote_once",
   "approve_remote_session",
 ]).annotate({

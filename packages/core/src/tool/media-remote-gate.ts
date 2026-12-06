@@ -183,11 +183,6 @@ export const enforce = Effect.fn("MediaRemoteGate.enforce")(function* (
             : `Bloquea APIs remotas de ${kindLabel} en esta sesión (y subagentes). No hay modelo local disponible ahora.`,
         },
         {
-          value: "local_only_always",
-          label: "Usar solo opción local (siempre)",
-          description: `Guarda remote_policy: "local_only" en la configuración global y exige modelos locales de ${kindLabel}.`,
-        },
-        {
           value: "approve_remote_once",
           label: `Aprobar API remota esta vez (${remoteRef})`,
           description: "Permite únicamente esta invocación a la API remota.",
@@ -254,17 +249,6 @@ export const enforce = Effect.fn("MediaRemoteGate.enforce")(function* (
       if (decision === "local_only_session") {
         yield* saveSessionPolicy(services.sessions, input.sessionID, input.kind, "local_only")
         return yield* redirectToLocal("local-only session policy")
-      }
-      if (decision === "local_only_always") {
-        yield* saveSessionPolicy(services.sessions, input.sessionID, input.kind, "local_only")
-        if (services.config.update) {
-          const patch =
-            input.kind === "image"
-              ? { experimental: { image_generate: { remote_policy: "local_only" as const } } }
-              : { experimental: { video_generate: { remote_policy: "local_only" as const } } }
-          yield* services.config.update(patch).pipe(Effect.ignore)
-        }
-        return yield* redirectToLocal("local-only global policy")
       }
       return yield* new ToolFailure({ message: `Unexpected remote ${input.kind} approval decision.` })
     }),

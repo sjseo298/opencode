@@ -206,6 +206,8 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
+      // Local SD backends (e.g. llamacpp) don't send HTTP headers until all diffusion steps and VAE decode finish,
+      // which routinely exceeds the 5-minute default header timeout; align with ImageGenerateTool's 30-minute budget.
       const response = yield* ai.image
         .generate({
           model,
@@ -215,6 +217,7 @@ export const layer = Layer.effect(
           aspect: input.aspect,
           resolution: input.resolution,
           native: input.providerOptions,
+          http: { timeout: { headers: 1_800_000, total: 1_800_000 } },
         })
         .pipe(
           Effect.provideService(AI.Service, llm),

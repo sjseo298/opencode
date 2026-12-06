@@ -743,6 +743,28 @@ export const settings: Setting[] = [
     keywords: ["alibaba", "token-plan", "quota", "indicator", "footer", "footer_indicator"],
   },
   {
+    title: "Local-only image generation",
+    category: "Media Generation",
+    path: ["experimental", "image_generate", "remote_policy"],
+    description:
+      "Permanently force local-only image generation models and block remote image APIs (default: off — ask per session)",
+    default: false,
+    values: [false, true],
+    labels: ["off (def)", "on (local only)"],
+    keywords: ["image", "local", "remote", "generate_image", "media", "remote_policy", "llamacpp"],
+  },
+  {
+    title: "Local-only video generation",
+    category: "Media Generation",
+    path: ["experimental", "video_generate", "remote_policy"],
+    description:
+      "Permanently force local-only video generation models and block remote video APIs (default: off — ask per session)",
+    default: false,
+    values: [false, true],
+    labels: ["off (def)", "on (local only)"],
+    keywords: ["video", "local", "remote", "generate_video", "media", "remote_policy", "llamacpp"],
+  },
+  {
     title: "Initial connection timeout",
     category: "Antigravity",
     path: ["antigravity", "connection_timeout_seconds"],
@@ -883,6 +905,20 @@ export function DialogConfig(props: { current?: string }) {
     return merged
   })
 
+  const serverMediaLocalOnly = createMemo(() => {
+    const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
+    let image = false
+    let video = false
+    for (const entry of entries) {
+      if (entry.type !== "document" || !entry.info.experimental) continue
+      const img = entry.info.experimental.image_generate
+      if (typeof img === "object" && img.remote_policy !== undefined) image = img.remote_policy === "local_only"
+      const vid = entry.info.experimental.video_generate
+      if (typeof vid === "object" && vid.remote_policy !== undefined) video = vid.remote_policy === "local_only"
+    }
+    return { image_generate: image, video_generate: video }
+  })
+
   const [localAntigravity, setLocalAntigravity] = createSignal<Partial<AntigravitySettings>>({
     connection_timeout_seconds: 120,
     stream_idle_timeout_seconds: 180,
@@ -927,6 +963,13 @@ export function DialogConfig(props: { current?: string }) {
     }
     if (setting.path[0] === "alibaba" && setting.path[1]) {
       return serverAlibabaConfig()[setting.path[1]] ?? setting.default
+    }
+    if (
+      setting.path[0] === "experimental" &&
+      (setting.path[1] === "image_generate" || setting.path[1] === "video_generate") &&
+      setting.path[2] === "remote_policy"
+    ) {
+      return serverMediaLocalOnly()[setting.path[1]]
     }
     if (setting.path[0] === "antigravity" && setting.path[1]) {
       const field = setting.path[1] as keyof AntigravitySettings
@@ -983,6 +1026,10 @@ export function DialogConfig(props: { current?: string }) {
     const isCompactionContextWindow = setting.path.join(".") === "compaction.context_window"
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
     const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
+    const isMediaLocalOnlySetting =
+      setting.path[0] === "experimental" &&
+      (setting.path[1] === "image_generate" || setting.path[1] === "video_generate") &&
+      setting.path[2] === "remote_policy"
     const isAntigravitySetting = setting.path[0] === "antigravity" && Boolean(setting.path[1])
     if (isAntigravitySetting) {
       const field = setting.path[1] as keyof AntigravitySettings
@@ -1041,6 +1088,15 @@ export function DialogConfig(props: { current?: string }) {
         ? [
             client.api.experimental.config.update({
               alibaba: { [setting.path[1]!]: next === "" ? null : next },
+            }),
+          ]
+        : []),
+      ...(isMediaLocalOnlySetting && client
+        ? [
+            client.api.experimental.config.update({
+              experimental: {
+                [setting.path[1]!]: { remote_policy: next === true ? "local_only" : "ask" },
+              },
             }),
           ]
         : []),
