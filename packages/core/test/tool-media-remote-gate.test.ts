@@ -410,4 +410,98 @@ describe("MediaRemoteGate", () => {
       ])
     }),
   )
+
+  it.live("forwards image variation options (seed, cfg_scale, steps, negative_prompt, strength, sampler_name)", () =>
+    Effect.gen(function* () {
+      yield* addModel("llamacpp", "sd/flux3-klein-uncensored.json", "image")
+      const { run } = yield* setup("llamacpp")
+
+      const result = yield* run(ImageGenerateTool.name, {
+        prompt: "portrait with dramatic lighting",
+        model: "llamacpp/sd/flux3-klein-uncensored.json",
+        width: 512,
+        height: 768,
+        seed: 98765,
+        cfg_scale: 4.5,
+        steps: 12,
+        negative_prompt: "blurry, watermark",
+        strength: 0.75,
+        sampler_name: "euler",
+      })
+      expect(result.status).toBe("completed")
+      expect(fixture.imageRequests[0]?.providerOptions).toEqual({
+        size: "512x768",
+        seed: 98765,
+        cfg_scale: 4.5,
+        steps: 12,
+        negative_prompt: "blurry, watermark",
+        denoising_strength: 0.75,
+        sampler_name: "euler",
+      })
+    }),
+  )
+
+  it.live("mechanically prompts user to pick the image model when user asks for another model", () =>
+    Effect.gen(function* () {
+      expect(MediaRemoteGate.requestsOtherModel("prueba con otro llm")).toBe(true)
+      expect(MediaRemoteGate.requestsOtherModel("usa otro modelo para generar la imagen")).toBe(true)
+      expect(MediaRemoteGate.requestsOtherModel("try a different model")).toBe(true)
+      expect(MediaRemoteGate.requestsOtherModel("genera una imagen de un gato")).toBe(false)
+
+      yield* addModel("llamacpp", "sd/flux3-klein-uncensored.json", "image")
+      yield* addModel("llamacpp", "sd/qwen-image-21-turbo-uncensored.json", "image")
+      const { session, sessions } = yield* setup("llamacpp")
+      const bus = yield* Bus.Service
+      const forms = yield* Form.Service
+      const models = yield* Model.Service
+      const providers = yield* Provider.Service
+      const available = yield* models.available(["image"])
+      const flux = available.find((item) => item.id === "sd/flux3-klein-uncensored.json")!
+      const seen: Form.Info[] = []
+
+      yield* bus.subscribe(Form.Event.Created).pipe(
+        Stream.take(1),
+        Stream.runForEach((event) => {
+          seen.push(event.data.form)
+          return forms.reply({
+            id: event.data.form.id,
+            answer: { model: "llamacpp/sd/qwen-image-21-turbo-uncensored.json" },
+          })
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const picked = yield* MediaRemoteGate.confirmModelSelection(
+        {
+          kind: "image",
+          model: flux,
+          available,
+          operation: "create",
+          prompt: "second image with another model",
+          sessionID: session.id,
+          tool: { messageID: toolIdentity.messageID, id: Tool.CallID.make("call-pick") },
+        },
+        {
+          forms,
+          providers,
+          sessions: {
+            get: sessions.get,
+            setMetadata: sessions.setMetadata,
+            messages: () =>
+              Effect.succeed([
+                {
+                  id: toolIdentity.messageID,
+                  type: "user",
+                  text: "prueba con otro llm para esta imagen",
+                } as never,
+              ]),
+          },
+        },
+      )
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]?.metadata?.gate).toBe("select_image_model")
+      expect(`${picked.model.providerID}/${picked.model.id}`).toBe("llamacpp/sd/qwen-image-21-turbo-uncensored.json")
+    }),
+  )
 })

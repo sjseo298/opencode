@@ -379,10 +379,21 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const resolved = yield* resolveModel(input.model, context.sessionID)
-              const gated = yield* MediaRemoteGate.enforce(
+              const selected = yield* MediaRemoteGate.confirmModelSelection(
                 {
                   kind: "video",
                   model: resolved.model,
+                  available: resolved.available,
+                  prompt: input.prompt,
+                  sessionID: context.sessionID,
+                  tool: { messageID: context.messageID, id: context.id },
+                },
+                { forms, providers, sessions },
+              )
+              const gated = yield* MediaRemoteGate.enforce(
+                {
+                  kind: "video",
+                  model: selected.model,
                   available: resolved.available,
                   prompt: input.prompt,
                   sessionID: context.sessionID,

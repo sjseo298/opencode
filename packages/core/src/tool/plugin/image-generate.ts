@@ -55,6 +55,7 @@ export const description = [
   "Only call this when the user asks you to create or edit an image. If you think an image would help but the user didn't ask for one, ask them first instead of generating it.",
   "Each call makes one image. For several images, call it once per image.",
   "Set width and height together (e.g. both 512 or 768) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omitting both defaults to 1024x1024, which takes ~5-6 minutes on local SD — prefer 512x512 or 768x768 for faster local iterations unless the user asks for high resolution.",
+  "Variation controls (diffusion equivalents of temperature): omit `seed` for a fresh random variation each call, or pass a specific `seed` to reproduce/vary deterministically; adjust `cfg_scale` (lower = more creative/varied, higher = stricter prompt adherence), `steps`, `negative_prompt`, `sampler_name`, and `strength` (0.0-1.0 for edits).",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
   "Local image providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. If the user later asks for a status update on a running local job, you can check its progress and ETA with experimental_image_progress — do not call it right after starting the job.",
   "Don't repeat a request unless the user asks.",
@@ -86,6 +87,29 @@ export const Input = Schema.Struct({
   height: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
     description:
       "Exact height in pixels, set together with width. Local providers get much slower as pixels grow; prefer modest sizes unless the user explicitly wants large.",
+  }),
+  seed: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
+    description:
+      "Random seed for reproducible or distinct variations. Omit for a fresh random variation each generation; pass a different integer to change composition, or reuse a seed to iterate on the same layout.",
+  }),
+  cfg_scale: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
+    description:
+      "Guidance / creativity scale (diffusion equivalent of temperature). Lower values produce freer, more varied results; higher values follow the prompt more strictly.",
+  }),
+  steps: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+    description: "Number of denoising steps (optional; omit to use the model's default).",
+  }),
+  negative_prompt: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))).annotate({
+    description: "Elements, styles, or artifacts to avoid in the generated image.",
+  }),
+  strength: Schema.optionalKey(
+    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1)),
+  ).annotate({
+    description:
+      "Denoising strength (0.0 to 1.0) when editing an existing image with `images`. Lower preserves more of the source image; higher allows larger variations.",
+  }),
+  sampler_name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))).annotate({
+    description: 'Optional sampler name for local diffusion backends (e.g. "euler", "dpm++2m").',
   }),
 })
 
@@ -328,11 +352,25 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Set width and height together (e.g. both 512 for 512x512)." })
               const isEdit = input.images !== undefined
               const resolved = yield* resolveModel(input.model, context.sessionID, isEdit)
-              const gated = yield* MediaRemoteGate.enforce(
+              const selected = yield* MediaRemoteGate.confirmModelSelection(
                 {
                   kind: "image",
                   model: resolved.model,
                   variant: resolved.variant,
+                  available: resolved.available,
+                  compatible: (candidate) => !isEdit || acceptsImages(candidate),
+                  operation: isEdit ? "edit" : "create",
+                  prompt: input.prompt,
+                  sessionID: context.sessionID,
+                  tool: { messageID: context.messageID, id: context.id },
+                },
+                { forms, providers, sessions },
+              )
+              const gated = yield* MediaRemoteGate.enforce(
+                {
+                  kind: "image",
+                  model: selected.model,
+                  variant: selected.variant,
                   available: resolved.available,
                   compatibleLocal: (candidate) => !isEdit || acceptsImages(candidate),
                   preferLocal: (candidate) =>
@@ -347,7 +385,7 @@ export const Plugin = {
               )
               const model = gated.model
               const variant = gated.variant
-              const note = `${resolved.note ?? ""}${gated.note ?? ""}`
+              const note = `${resolved.note ?? ""}${selected.note ?? ""}${gated.note ?? ""}`
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const id = `image_${Identifier.create(false)}`
               const notificationID = SessionMessage.ID.create()
@@ -438,6 +476,17 @@ export const Plugin = {
 
               // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
               const run = Effect.gen(function* () {
+                const providerOptions: Record<string, unknown> = {
+                  ...(input.width !== undefined && input.height !== undefined
+                    ? { size: `${input.width}x${input.height}` }
+                    : {}),
+                  ...(input.seed !== undefined ? { seed: input.seed } : {}),
+                  ...(input.cfg_scale !== undefined ? { cfg_scale: input.cfg_scale } : {}),
+                  ...(input.steps !== undefined ? { steps: input.steps } : {}),
+                  ...(input.negative_prompt !== undefined ? { negative_prompt: input.negative_prompt } : {}),
+                  ...(input.strength !== undefined ? { denoising_strength: input.strength } : {}),
+                  ...(input.sampler_name !== undefined ? { sampler_name: input.sampler_name } : {}),
+                }
                 const progressFiber = yield* Effect.forkDetach(pollLocalProgress)
                 const result = yield* generate
                   .image({
@@ -449,9 +498,7 @@ export const Plugin = {
                     prompt: input.prompt,
                     n: 1,
                     ...(images ? { images } : {}),
-                    ...(input.width !== undefined && input.height !== undefined
-                      ? { providerOptions: { size: `${input.width}x${input.height}` } }
-                      : {}),
+                    ...(Object.keys(providerOptions).length > 0 ? { providerOptions } : {}),
                   })
                   .pipe(
                     Effect.timeoutOrElse({

@@ -24,7 +24,9 @@ export interface EnforceServices {
   readonly config: Config.Interface
   readonly forms: Form.Interface
   readonly providers: Provider.Interface
-  readonly sessions: Pick<Session.Interface, "get" | "setMetadata">
+  readonly sessions: Pick<Session.Interface, "get" | "setMetadata"> & {
+    readonly messages?: Session.Interface["messages"]
+  }
 }
 
 export interface EnforceInput {
@@ -80,6 +82,179 @@ export function defaultMediaFilename(prompt: string, fallbackID: string, now = n
   const shortID = fallbackID.replace(/[^a-zA-Z0-9]/g, "").slice(-6) || "media"
   return slug ? `${stamp}-${slug}-${shortID}` : `${stamp}-${shortID}`
 }
+
+const OTHER_MODEL_REQUEST_RE =
+  /\b(otr[oa]s?\s+(modelo|modelos|llm|llms|motor|generador)|diferente\s+(modelo|llm)|cambiar\s+(de\s+)?(modelo|llm)|probar\s+(con\s+)?otr[oa]|usa(r)?\s+(el\s+|la\s+)?otr[oa]|try\s+(a\s+)?(different|another)\s+(model|llm)|switch\s+(to\s+)?(another|a\s+different)?\s*(image\s+|video\s+)?(model|llm)|other\s+(model|llm))\b/i
+
+/** True when the user's message asks to try or switch to another model/LLM without naming a specific one. */
+export function requestsOtherModel(userText: string): boolean {
+  return OTHER_MODEL_REQUEST_RE.test(userText)
+}
+
+/** True when the user's message already explicitly names the proposed model ID or its filename stem. */
+export function mentionsModel(userText: string, model: Model.Info): boolean {
+  const lower = userText.toLowerCase()
+  const idLower = model.id.toLowerCase()
+  if (lower.includes(idLower)) return true
+  const base = path.basename(idLower, path.extname(idLower))
+  return base.length >= 4 && lower.includes(base)
+}
+
+export interface ConfirmModelInput {
+  readonly kind: MediaGate.MediaKind
+  readonly model: Model.Info
+  readonly variant?: Model.VariantID
+  readonly available: readonly Model.Info[]
+  readonly compatible?: (model: Model.Info) => boolean
+  readonly operation?: "create" | "edit"
+  readonly prompt: string
+  readonly sessionID: SessionSchema.ID
+  readonly tool: { readonly messageID: SessionMessage.ID; readonly id: Tool.CallID }
+}
+
+/**
+ * Mechanically prompts the user to choose which image/video model to use when:
+ * - the latest user message asks to try/switch to another model/LLM without naming a specific model, OR
+ * - the agent is switching to a different model than the previous media call in this session
+ *   without the user explicitly naming that model.
+ * Skipped in unattended mode or when fewer than 2 compatible models exist.
+ */
+const LAST_MODEL_KEY = {
+  image: "imageLastModel",
+  video: "videoLastModel",
+} as const
+
+export const confirmModelSelection = Effect.fn("MediaRemoteGate.confirmModelSelection")(function* (
+  input: ConfirmModelInput,
+  services: Pick<EnforceServices, "forms" | "providers" | "sessions">,
+): Effect.fn.Return<EnforceResult, ToolFailure> {
+  const pool = input.compatible ? input.available.filter(input.compatible) : [...input.available]
+  const proposedRef = formatRef(input.model, input.variant)
+  const recordLastModel = (chosenRef: string) =>
+    Effect.gen(function* () {
+      const session = yield* services.sessions
+        .get(input.sessionID)
+        .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+      if (!session) return
+      yield* services.sessions
+        .setMetadata({
+          sessionID: input.sessionID,
+          metadata: {
+            ...session.metadata,
+            [LAST_MODEL_KEY[input.kind]]: chosenRef,
+          },
+        })
+        .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+    })
+
+  if (pool.length < 2) {
+    yield* recordLastModel(proposedRef)
+    return { model: input.model, variant: input.variant }
+  }
+
+  const unattended = yield* Permission.Unattended
+  if (unattended !== undefined) {
+    yield* recordLastModel(proposedRef)
+    return { model: input.model, variant: input.variant }
+  }
+
+  const session = yield* services.sessions
+    .get(input.sessionID)
+    .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+  const lastModel = readLastModel(session?.metadata, input.kind)
+  const latestUserText = yield* readLatestUserText(services.sessions, input.sessionID)
+  if (!latestUserText) {
+    yield* recordLastModel(proposedRef)
+    return { model: input.model, variant: input.variant }
+  }
+
+  const explicitlyNamed = mentionsModel(latestUserText, input.model)
+  const userAskedOther = requestsOtherModel(latestUserText)
+  const agentSwitched = lastModel !== undefined && lastModel !== proposedRef
+
+  if (explicitlyNamed || (!userAskedOther && !agentSwitched)) {
+    yield* recordLastModel(proposedRef)
+    return { model: input.model, variant: input.variant }
+  }
+
+  const tagged = yield* Effect.forEach(pool, (candidate) =>
+    Effect.gen(function* () {
+      const local = yield* isLocalProvider(services.providers, candidate.providerID)
+      const ref = `${candidate.providerID}/${candidate.id}`
+      const role = input.kind === "image" ? (MediaGate.isEditImageModel(candidate) ? ", edit" : ", create") : ""
+      const isProposed = candidate.providerID === input.model.providerID && candidate.id === input.model.id
+      return {
+        local,
+        isProposed,
+        ref,
+        model: candidate,
+        label: `${ref} [${local ? "local" : "remote"}${role}]${isProposed ? " (sugerido)" : ""}`,
+        description: candidate.name && candidate.name !== candidate.id ? candidate.name : ref,
+      }
+    }),
+  )
+  const ordered = [
+    ...tagged.filter((item) => item.local),
+    ...tagged.filter((item) => !item.local),
+  ]
+
+  const kindSingular = input.kind === "image" ? "imagen" : "video"
+  const reasonLine = userAskedOther
+    ? "Pediste probar con otro modelo; elige exactamente cuál quieres usar:"
+    : `El agente intenta cambiar de modelo (${lastModel} → ${proposedRef}). Confirma cuál quieres usar:`
+
+  const state = yield* services.forms
+    .ask({
+      sessionID: input.sessionID,
+      title: `Seleccionar modelo de ${kindSingular}`,
+      metadata: {
+        kind: "question",
+        gate: `select_${input.kind}_model`,
+        [MediaGate.AUTO_APPROVE_ANSWER_KEY]: { model: proposedRef },
+        tool: input.tool,
+      },
+      fields: [
+        {
+          key: "model",
+          title: `Modelo de ${kindSingular}`,
+          description: reasonLine,
+          type: "string",
+          required: true,
+          custom: false,
+          options: ordered.map((item) => ({
+            value: item.ref,
+            label: item.label,
+            description: item.description,
+          })),
+        },
+      ],
+    })
+    .pipe(Effect.orDie)
+
+  if (state.status === "cancelled") {
+    if (state.message !== undefined) return yield* new ToolFailure({ message: state.message })
+    return yield* Effect.die(new QuestionTool.CancelledError())
+  }
+
+  const chosenRef = typeof state.answer.model === "string" ? state.answer.model : undefined
+  const chosen = ordered.find((item) => item.ref === chosenRef)
+  if (!chosen) {
+    return yield* new ToolFailure({
+      message: `Invalid model selection "${chosenRef ?? ""}".`,
+    })
+  }
+
+  const chosenVariant = chosen.isProposed ? input.variant : undefined
+  const finalRef = formatRef(chosen.model, chosenVariant)
+  yield* recordLastModel(finalRef)
+  return {
+    model: chosen.model,
+    variant: chosenVariant,
+    ...(chosen.ref !== `${input.model.providerID}/${input.model.id}`
+      ? { note: ` User selected ${finalRef} instead of ${proposedRef}.` }
+      : {}),
+  }
+})
 
 /** Formats available media models with local providers first and explicit `[local]`/`[remote]` + `[create]`/`[edit]` tags. */
 export const formatAvailableModels = Effect.fn("MediaRemoteGate.formatAvailableModels")(function* (
@@ -288,6 +463,28 @@ export const enforce = Effect.fn("MediaRemoteGate.enforce")(function* (
       return yield* new ToolFailure({ message: `Unexpected remote ${input.kind} approval decision.` })
     }),
   )
+})
+
+function readLastModel(metadata: Record<string, unknown> | undefined, kind: MediaGate.MediaKind): string | undefined {
+  const value = metadata?.[LAST_MODEL_KEY[kind]]
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+const readLatestUserText = Effect.fnUntraced(function* (
+  sessions: EnforceServices["sessions"],
+  sessionID: SessionSchema.ID,
+) {
+  if (!sessions.messages) return ""
+  const list = yield* sessions
+    .messages({ sessionID })
+    .pipe(Effect.catch(() => Effect.succeed([] as SessionMessage.Info[])))
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i]
+    if (msg.type !== "user") continue
+    const text = msg.text.trim()
+    if (text.length > 0) return text
+  }
+  return ""
 })
 
 const resolveSessionPolicy = Effect.fnUntraced(function* (
