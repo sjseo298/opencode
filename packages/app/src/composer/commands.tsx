@@ -100,6 +100,12 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     })
   }
 
+  const bothModel = createRoleModelSelection({
+    role: "both",
+    base: model,
+    sessionID: () => params.id,
+  })
+
   const executionModel = createRoleModelSelection({
     role: "execution",
     base: model,
@@ -127,6 +133,10 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       ))
     },
   })
+
+  const chooseBothModels = () => {
+    void dialog.show(() => <DialogSelectModel model={bothModel} title={language.t("command.model.both")} />)
+  }
 
   const chooseModel = () => {
     void dialog.show(() => <DialogSelectModel model={executionModel} title={language.t("command.model.choose")} />)
@@ -176,12 +186,18 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
 
   command.register("composer", () => [
     modelCommand({
+      id: "model.both",
+      title: language.t("command.model.both"),
+      description: language.t("command.model.both.description"),
+      slash: "model",
+      onSelect: chooseBothModels,
+    }),
+    modelCommand({
       id: "model.choose",
       title: language.t("command.model.choose"),
       description: language.t("command.model.choose.description"),
       keybind: "mod+'",
       slash: "modelsExecution",
-      slashAliases: ["model"],
       onSelect: chooseModel,
     }),
     modelCommand({

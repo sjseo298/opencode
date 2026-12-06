@@ -10,7 +10,7 @@ import { DialogSelect } from "../ui/dialog-select"
 import { DialogModel } from "./dialog-model"
 import { DialogCompactionModel } from "./dialog-config"
 
-type RoleChoice = "plan" | "execution" | "compaction"
+type RoleChoice = "both" | "plan" | "execution" | "compaction"
 
 export function DialogModelRoles() {
   const local = useLocal()
@@ -111,6 +111,13 @@ export function DialogModelRoles() {
     const execDesc = `${exec.provider ? `${exec.provider} / ` : ""}${exec.model}${execVariant ? ` (${execVariant})` : ""}`
 
     return [
+      {
+        value: "both" as RoleChoice,
+        title: "Plan + Execution (Both)",
+        description: planDesc === execDesc ? planDesc : `${planDesc} · ${execDesc}`,
+        footer: "Set same model for both",
+        onSelect: () => dialog.replace(() => <DialogModel mode="both" />),
+      },
       {
         value: "plan" as RoleChoice,
         title: activeRole() === "plan" ? "● Plan" : "Plan",

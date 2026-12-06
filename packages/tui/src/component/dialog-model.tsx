@@ -18,7 +18,7 @@ import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/sch
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 
-export type ModelDialogMode = "execution" | "plan"
+export type ModelDialogMode = "execution" | "plan" | "both"
 
 const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
 
@@ -52,6 +52,33 @@ export function DialogModel(props: { integrationID?: string; mode?: ModelDialogM
   const mode = () => props.mode ?? "execution"
 
   function select(providerID: string, modelID: string) {
+    if (mode() === "both") {
+      local.model.plan.set({ providerID, modelID }, { recent: true })
+      local.model.execution.set({ providerID, modelID }, { recent: true })
+      local.model.set({ providerID, modelID }, { recent: true })
+      const sharedVariant = local.model.execution.variant.current() ?? local.model.plan.variant.current()
+      if (route.data.type === "session") {
+        const sessionID = route.data.sessionID
+        const session = data.session.get(sessionID)
+        const nextRef = { providerID, id: modelID, ...(sharedVariant ? { variant: sharedVariant } : {}) }
+        const nextMeta = {
+          ...(session?.metadata ?? {}),
+          planModel: nextRef,
+          executionModel: nextRef,
+        }
+        void client.api.session.update({ sessionID, metadata: nextMeta }).catch(() => undefined)
+        void client.api.session.switchModel({ sessionID, model: nextRef }).catch(() => undefined)
+      }
+      const variants = local.model.execution.variant.list()
+      if (variants.length > 0) {
+        dialog.replace(() => <DialogVariant mode="both" />)
+        return
+      }
+      toast.show({ message: `Plan & Execution model: ${providerID}/${modelID}`, variant: "info", duration: 2500 })
+      dialog.clear()
+      return
+    }
+
     if (mode() === "plan") {
       local.model.plan.set({ providerID, modelID }, { recent: true })
       const planVariant = local.model.plan.variant.current()
@@ -311,7 +338,11 @@ function DialogConnectedModels(props: {
     () =>
       (props.integrationID &&
         data.location.integration.list(location.ref)?.find((item) => item.id === props.integrationID)?.name) ||
-      (props.mode === "plan" ? "Select plan model" : "Select execution model"),
+      (props.mode === "both"
+        ? "Select model (Plan + Execution)"
+        : props.mode === "plan"
+          ? "Select plan model"
+          : "Select execution model"),
   )
 
   const currentHighlighted = createMemo(() =>

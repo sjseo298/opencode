@@ -47,6 +47,12 @@ export function Composer(props: {
   const params = useParams()
   const data = useData()
 
+  const bothSelection = createRoleModelSelection({
+    role: "both",
+    base: props.model.model.selection,
+    sessionID: () => params.id,
+  })
+
   const planSelection = createRoleModelSelection({
     role: "plan",
     base: props.model.model.selection,
@@ -222,6 +228,7 @@ export function Composer(props: {
             planLabel={planModelLabel()}
             executionSelection={executionSelection}
             executionLabel={execModelLabel()}
+            bothSelection={bothSelection}
             compactionSelection={compactionSelection}
             compactionLabel={compactionModelLabel()}
             canCompact={Boolean(params.id)}
@@ -249,6 +256,7 @@ function ComposerRoleModelsControl(props: {
   planLabel: ComposerModelLabel
   executionSelection: ComposerModel["model"]["selection"]
   executionLabel: ComposerModelLabel
+  bothSelection: ComposerModel["model"]["selection"]
   compactionSelection: ReturnType<typeof createCompactionModelSelection>
   compactionLabel: ComposerModelLabel
   canCompact: boolean
@@ -440,8 +448,16 @@ function ComposerRoleModelsControl(props: {
               props.onClose()
             }}
           >
-            <div class="border-b border-v2-border-border-muted px-3 py-2 text-12-medium text-v2-text-text-faint">
-              {language.t("composer.model.rolesTitle")}
+            <div class="flex items-center justify-between gap-2 border-b border-v2-border-border-muted px-3 py-2">
+              <span class="text-12-medium text-v2-text-text-faint">{language.t("composer.model.rolesTitle")}</span>
+              <button
+                type="button"
+                data-action="composer-model-set-both"
+                class="rounded px-1.5 py-0.5 text-11-medium text-v2-text-text-muted transition-colors hover:bg-v2-background-bg-layer-02 hover:text-v2-text-text-strong"
+                onClick={() => openRoleDialog(props.bothSelection, language.t("command.model.both"))}
+              >
+                {language.t("composer.model.setBoth")}
+              </button>
             </div>
             <div class="flex flex-col divide-y divide-v2-border-border-muted">
               <RoleModelRow

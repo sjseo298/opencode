@@ -939,11 +939,21 @@ function App() {
         },
       },
       {
+        name: "model.both",
+        title: "Switch model (Plan + Execution)",
+        suggested: true,
+        category: "Agent",
+        slash: { name: "model" },
+        run: () => {
+          dialog.replace(() => <DialogModel mode="both" />)
+        },
+      },
+      {
         name: "model.execution",
         title: "Switch execution model",
         suggested: true,
         category: "Agent",
-        slash: { name: "modelsExecution", aliases: ["model"] },
+        slash: { name: "modelsExecution" },
         run: () => {
           dialog.replace(() => <DialogModel mode="execution" />)
         },

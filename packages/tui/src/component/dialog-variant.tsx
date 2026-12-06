@@ -20,18 +20,42 @@ export function DialogVariant(props: { mode?: ModelDialogMode }) {
 
   const variantList = createMemo(() => {
     if (mode() === "plan") return local.model.plan.variant.list()
-    if (mode() === "execution") return local.model.execution.variant.list()
+    if (mode() === "execution" || mode() === "both") return local.model.execution.variant.list()
     return local.model.variant.list()
   })
 
   const currentVariant = createMemo(() => {
     if (mode() === "plan") return local.model.plan.variant.current()
-    if (mode() === "execution") return local.model.execution.variant.current()
+    if (mode() === "execution" || mode() === "both") return local.model.execution.variant.current()
     return local.model.variant.current()
   })
 
   function applyVariant(variant: string | undefined) {
     dialog.clear()
+    if (mode() === "both") {
+      local.model.plan.variant.set(variant)
+      local.model.execution.variant.set(variant)
+      local.model.variant.set(variant)
+      const current = local.model.execution.current() ?? local.model.plan.current()
+      if (route.data.type === "session" && current) {
+        const sessionID = route.data.sessionID
+        const session = data.session.get(sessionID)
+        const nextRef = {
+          providerID: current.providerID,
+          id: current.modelID,
+          ...(variant ? { variant } : {}),
+        }
+        void client.api.session
+          .update({
+            sessionID,
+            metadata: { ...(session?.metadata ?? {}), planModel: nextRef, executionModel: nextRef },
+          })
+          .catch(() => undefined)
+        void client.api.session.switchModel({ sessionID, model: nextRef }).catch(() => undefined)
+      }
+      return
+    }
+
     if (mode() === "plan") {
       local.model.plan.variant.set(variant)
       const current = local.model.plan.current()
@@ -104,6 +128,7 @@ export function DialogVariant(props: { mode?: ModelDialogMode }) {
   ])
 
   const title = createMemo(() => {
+    if (mode() === "both") return "Select plan & execution thinking"
     if (mode() === "plan") return "Select plan thinking"
     if (mode() === "execution") return "Select execution thinking"
     return "Select variant"

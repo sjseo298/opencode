@@ -84,7 +84,7 @@ export function setExecutionModelDefault(next: StoredRoleModel | undefined) {
 }
 
 export function createRoleModelSelection(input: {
-  role: "plan" | "execution"
+  role: "plan" | "execution" | "both"
   base: ModelSelection
   sessionID?: () => string | undefined
 }): ModelSelection {
@@ -98,6 +98,28 @@ export function createRoleModelSelection(input: {
     const sid = input.sessionID?.()
     const session = sid ? data.session.get(sid) : undefined
     const roles = readSessionRoleModels(session?.metadata)
+
+    if (input.role === "both") {
+      const preferred = isObjectivesExecutionPhase(session?.metadata)
+        ? (roles.executionModel ?? roles.planModel)
+        : (roles.planModel ?? roles.executionModel)
+
+      if (preferred) {
+        const match = findInList(preferred.providerID, preferred.id)
+
+        if (match) return match
+      }
+
+      const fallback = planModelDefault() ?? execModelDefault()
+
+      if (fallback) {
+        const match = findInList(fallback.providerID, fallback.modelID)
+
+        if (match) return match
+      }
+
+      return input.base.current()
+    }
 
     if (input.role === "plan") {
       if (roles.planModel) {
@@ -139,6 +161,20 @@ export function createRoleModelSelection(input: {
     const session = sid ? data.session.get(sid) : undefined
     const roles = readSessionRoleModels(session?.metadata)
 
+    if (input.role === "both") {
+      const preferred = isObjectivesExecutionPhase(session?.metadata)
+        ? (roles.executionModel ?? roles.planModel)
+        : (roles.planModel ?? roles.executionModel)
+
+      if (preferred) return preferred.variant
+
+      const stored = planModelDefault() ?? execModelDefault()
+
+      if (stored) return stored.variant
+
+      return input.base.variant.current()
+    }
+
     if (input.role === "plan") {
       if (roles.planModel) return roles.planModel.variant
 
@@ -168,6 +204,32 @@ export function createRoleModelSelection(input: {
     const normalized = value && value !== "default" ? value : undefined
     const sid = input.sessionID?.()
     const session = sid ? data.session.get(sid) : undefined
+
+    if (input.role === "both") {
+      setPlanModelDefault({ providerID: cur.provider.id, modelID: cur.id, variant: normalized })
+      setExecutionModelDefault({ providerID: cur.provider.id, modelID: cur.id, variant: normalized })
+
+      if (sid) {
+        const nextRef = toSessionModelMetadata({ providerID: cur.provider.id, id: cur.id, variant: normalized })
+
+        void sdk.api.session
+          .update({
+            sessionID: sid,
+            metadata: { ...(session?.metadata ?? {}), planModel: nextRef, executionModel: nextRef },
+          })
+          .catch(() => undefined)
+        void sdk.api.session
+          .switchModel({
+            sessionID: sid,
+            model: { providerID: cur.provider.id, id: cur.id, variant: normalized },
+          })
+          .catch(() => undefined)
+      }
+
+      input.base.variant.set(normalized)
+
+      return
+    }
 
     if (input.role === "plan") {
       setPlanModelDefault({ providerID: cur.provider.id, modelID: cur.id, variant: normalized })
@@ -269,6 +331,14 @@ export function createRoleModelSelection(input: {
     },
     set: (next, options) => {
       if (!next) {
+        if (input.role === "both") {
+          setPlanModelDefault(undefined)
+          setExecutionModelDefault(undefined)
+          input.base.set(next, options)
+
+          return
+        }
+
         if (input.role === "plan") {
           setPlanModelDefault(undefined)
 
@@ -283,6 +353,34 @@ export function createRoleModelSelection(input: {
 
       const sid = input.sessionID?.()
       const session = sid ? data.session.get(sid) : undefined
+
+      if (input.role === "both") {
+        const prev = planModelDefault() ?? execModelDefault()
+        const same = prev?.providerID === next.providerID && prev?.modelID === next.modelID
+        const variant = same ? prev?.variant : undefined
+
+        setPlanModelDefault({ providerID: next.providerID, modelID: next.modelID, variant })
+        setExecutionModelDefault({ providerID: next.providerID, modelID: next.modelID, variant })
+
+        if (sid) {
+          const nextRef = toSessionModelMetadata({ providerID: next.providerID, id: next.modelID, variant })
+
+          const nextMeta = {
+            ...(session?.metadata ?? {}),
+            planModel: nextRef,
+            executionModel: nextRef,
+          }
+
+          void sdk.api.session.update({ sessionID: sid, metadata: nextMeta }).catch(() => undefined)
+          void sdk.api.session
+            .switchModel({ sessionID: sid, model: { providerID: next.providerID, id: next.modelID, variant } })
+            .catch(() => undefined)
+        }
+
+        input.base.set(next, options)
+
+        return
+      }
 
       if (input.role === "plan") {
         const prev = planModelDefault()
