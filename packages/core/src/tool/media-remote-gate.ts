@@ -254,7 +254,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     {
       key: "size",
       title: "Resolución (WxH)",
-      description: "Elige una resolución o escribe una personalizada (ej. 768x1024). Vacío usa el valor por defecto del modelo.",
+      description:
+        "Elige una resolución o escribe WxH en múltiplos de 16 (ej. 512x512 rápido ~1 min, 768x1024 retrato ~2–3 min, 1024x1024 alta ~4–5 min). Vacío = default del modelo.",
       type: "string" as const,
       required: false,
       custom: true,
@@ -264,7 +265,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     {
       key: "negative_prompt",
       title: "Negative prompt (opcional)",
-      description: "Elementos, estilos o artefactos a evitar (deja vacío para omitir):",
+      description:
+        "Qué evitar en la imagen (ej. blurry, low quality, deformed hands, watermark, text). Deja vacío para omitir.",
       type: "string" as const,
       required: false,
       ...(input.negative_prompt !== undefined ? { default: input.negative_prompt } : {}),
@@ -272,7 +274,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     {
       key: "seed",
       title: "Seed (opcional)",
-      description: "Entero >= 0 para reproducir o variar determinísticamente; deja vacío para semilla aleatoria nueva.",
+      description:
+        "Entero >= 0 (ej. 42, 12345). Repetir el mismo seed mantiene la composición; déjalo vacío para una variación aleatoria nueva cada vez.",
       type: "integer" as const,
       required: false,
       minimum: 0,
@@ -281,7 +284,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     {
       key: "cfg_scale",
       title: "CFG Scale / creatividad (opcional)",
-      description: "Equivalente a temperatura en difusión (menor = más libre/creativo, mayor = más fiel al prompt).",
+      description:
+        "Equivalente a temperatura en difusión: 1.0 para modelos Turbo/Flux (recomendado), 3.5–7.5 para modelos estándar (menor = más creativo/libre, mayor = más fiel al prompt). Vacío = default.",
       type: "number" as const,
       required: false,
       minimum: 0,
@@ -290,7 +294,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     {
       key: "steps",
       title: "Steps (opcional)",
-      description: "Número de pasos de difusión (deja vacío para usar el valor por defecto del modelo).",
+      description:
+        "Pasos de refinamiento: 4–8 para modelos Turbo (ej. Qwen-Image-2.1 Turbo), 15–25 para modelos estándar (ej. FLUX Klein). Vacío = default del modelo.",
       type: "integer" as const,
       required: false,
       minimum: 1,
@@ -301,7 +306,8 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
           {
             key: "strength",
             title: "Denoising strength (opcional, 0.0–1.0)",
-            description: "Cuánto modificar la imagen original (0.3 = cambio sutil, 0.8 = variación fuerte).",
+            description:
+              "Intensidad de cambio sobre la imagen original: 0.3–0.4 cambios sutiles, 0.5–0.7 edición equilibrada, 0.8–0.95 transformación fuerte.",
             type: "number" as const,
             required: false,
             minimum: 0,
