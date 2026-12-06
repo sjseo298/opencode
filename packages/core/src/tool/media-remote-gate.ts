@@ -112,6 +112,289 @@ export interface ConfirmModelInput {
   readonly tool: { readonly messageID: SessionMessage.ID; readonly id: Tool.CallID }
 }
 
+export interface ImageReviewInput {
+  readonly model: Model.Info
+  readonly variant?: Model.VariantID
+  readonly available: readonly Model.Info[]
+  readonly compatible?: (model: Model.Info) => boolean
+  readonly operation: "create" | "edit"
+  readonly prompt: string
+  readonly width?: number
+  readonly height?: number
+  readonly seed?: number
+  readonly cfg_scale?: number
+  readonly steps?: number
+  readonly negative_prompt?: string
+  readonly strength?: number
+  readonly sampler_name?: string
+  readonly sessionID: SessionSchema.ID
+  readonly tool: { readonly messageID: SessionMessage.ID; readonly id: Tool.CallID }
+}
+
+export interface ImageReviewResult {
+  readonly model: Model.Info
+  readonly variant?: Model.VariantID
+  readonly prompt: string
+  readonly width?: number
+  readonly height?: number
+  readonly seed?: number
+  readonly cfg_scale?: number
+  readonly steps?: number
+  readonly negative_prompt?: string
+  readonly strength?: number
+  readonly sampler_name?: string
+  readonly note?: string
+}
+
+const SIZE_PRESETS = ["512x512", "768x768", "768x1024", "1024x768", "1024x1024"] as const
+
+function parseWxH(raw: unknown): { readonly width: number; readonly height: number } | undefined {
+  if (typeof raw !== "string") return undefined
+  const match = raw.trim().toLowerCase().match(/^(\d+)\s*x\s*(\d+)$/)
+  if (!match) return undefined
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return undefined
+  return { width, height }
+}
+
+/**
+ * Always opens an interactive review form before image generation in user-driven sessions
+ * (skipped in unattended mode or programmatic calls with no user message), letting the user
+ * choose the exact image model and optionally adjust the prompt, size, negative prompt, seed,
+ * cfg_scale, steps, and edit strength.
+ */
+export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGeneration")(function* (
+  input: ImageReviewInput,
+  services: Pick<EnforceServices, "forms" | "providers" | "sessions">,
+): Effect.fn.Return<ImageReviewResult, ToolFailure> {
+  const passthrough: ImageReviewResult = {
+    model: input.model,
+    variant: input.variant,
+    prompt: input.prompt,
+    width: input.width,
+    height: input.height,
+    seed: input.seed,
+    cfg_scale: input.cfg_scale,
+    steps: input.steps,
+    negative_prompt: input.negative_prompt,
+    strength: input.strength,
+    sampler_name: input.sampler_name,
+  }
+
+  const unattended = yield* Permission.Unattended
+  if (unattended !== undefined) return passthrough
+
+  const latestUserText = yield* readLatestUserText(services.sessions, input.sessionID)
+  if (!latestUserText) return passthrough
+
+  const pool = input.compatible ? input.available.filter(input.compatible) : [...input.available]
+  const candidates = pool.length > 0 ? pool : [input.model]
+  const proposedRef = formatRef(input.model, input.variant)
+
+  const tagged = yield* Effect.forEach(candidates, (candidate) =>
+    Effect.gen(function* () {
+      const local = yield* isLocalProvider(services.providers, candidate.providerID)
+      const ref = `${candidate.providerID}/${candidate.id}`
+      const role = MediaGate.isEditImageModel(candidate) ? ", edit" : ", create"
+      const isProposed = candidate.providerID === input.model.providerID && candidate.id === input.model.id
+      return {
+        local,
+        isProposed,
+        ref,
+        model: candidate,
+        label: `${ref} [${local ? "local" : "remote"}${role}]${isProposed ? " (sugerido)" : ""}`,
+        description: candidate.name && candidate.name !== candidate.id ? candidate.name : ref,
+      }
+    }),
+  )
+  const ordered = [
+    ...tagged.filter((item) => item.local),
+    ...tagged.filter((item) => !item.local),
+  ]
+
+  const defaultSize =
+    input.width !== undefined && input.height !== undefined ? `${input.width}x${input.height}` : undefined
+  const sizeOptions = [
+    ...(defaultSize && !SIZE_PRESETS.includes(defaultSize as (typeof SIZE_PRESETS)[number])
+      ? [{ value: defaultSize, label: `${defaultSize} (sugerido)` }]
+      : []),
+    ...SIZE_PRESETS.map((preset) => ({
+      value: preset,
+      label: preset === defaultSize ? `${preset} (sugerido)` : preset,
+    })),
+  ]
+
+  const fields: [Form.Field, ...Form.Field[]] = [
+    {
+      key: "model",
+      title: "Modelo de imagen",
+      description:
+        input.operation === "edit"
+          ? "Selecciona el modelo para editar la imagen (locales primero):"
+          : "Selecciona el modelo para generar la imagen (locales primero):",
+      type: "string" as const,
+      required: true,
+      custom: false,
+      default: `${input.model.providerID}/${input.model.id}`,
+      options: ordered.map((item) => ({
+        value: item.ref,
+        label: item.label,
+        description: item.description,
+      })),
+    },
+    {
+      key: "prompt",
+      title: "Prompt de generación",
+      description: "Revisa o ajusta el prompt que se enviará al modelo de imágenes:",
+      type: "string" as const,
+      required: true,
+      default: input.prompt,
+    },
+    {
+      key: "size",
+      title: "Resolución (WxH)",
+      description: "Elige una resolución o escribe una personalizada (ej. 768x1024). Vacío usa el valor por defecto del modelo.",
+      type: "string" as const,
+      required: false,
+      custom: true,
+      ...(defaultSize ? { default: defaultSize } : {}),
+      options: sizeOptions,
+    },
+    {
+      key: "negative_prompt",
+      title: "Negative prompt (opcional)",
+      description: "Elementos, estilos o artefactos a evitar (deja vacío para omitir):",
+      type: "string" as const,
+      required: false,
+      ...(input.negative_prompt !== undefined ? { default: input.negative_prompt } : {}),
+    },
+    {
+      key: "seed",
+      title: "Seed (opcional)",
+      description: "Entero >= 0 para reproducir o variar determinísticamente; deja vacío para semilla aleatoria nueva.",
+      type: "integer" as const,
+      required: false,
+      minimum: 0,
+      ...(input.seed !== undefined ? { default: input.seed } : {}),
+    },
+    {
+      key: "cfg_scale",
+      title: "CFG Scale / creatividad (opcional)",
+      description: "Equivalente a temperatura en difusión (menor = más libre/creativo, mayor = más fiel al prompt).",
+      type: "number" as const,
+      required: false,
+      minimum: 0,
+      ...(input.cfg_scale !== undefined ? { default: input.cfg_scale } : {}),
+    },
+    {
+      key: "steps",
+      title: "Steps (opcional)",
+      description: "Número de pasos de difusión (deja vacío para usar el valor por defecto del modelo).",
+      type: "integer" as const,
+      required: false,
+      minimum: 1,
+      ...(input.steps !== undefined ? { default: input.steps } : {}),
+    },
+    ...(input.operation === "edit"
+      ? [
+          {
+            key: "strength",
+            title: "Denoising strength (opcional, 0.0–1.0)",
+            description: "Cuánto modificar la imagen original (0.3 = cambio sutil, 0.8 = variación fuerte).",
+            type: "number" as const,
+            required: false,
+            minimum: 0,
+            maximum: 1,
+            ...(input.strength !== undefined ? { default: input.strength } : {}),
+          },
+        ]
+      : []),
+  ]
+
+  const state = yield* services.forms
+    .ask({
+      sessionID: input.sessionID,
+      title: input.operation === "edit" ? "Configurar edición de imagen" : "Configurar generación de imagen",
+      metadata: {
+        kind: "question",
+        gate: "configure_image_generation",
+        [MediaGate.AUTO_APPROVE_ANSWER_KEY]: {
+          model: `${input.model.providerID}/${input.model.id}`,
+          prompt: input.prompt,
+          ...(defaultSize ? { size: defaultSize } : {}),
+          ...(input.negative_prompt !== undefined ? { negative_prompt: input.negative_prompt } : {}),
+          ...(input.seed !== undefined ? { seed: input.seed } : {}),
+          ...(input.cfg_scale !== undefined ? { cfg_scale: input.cfg_scale } : {}),
+          ...(input.steps !== undefined ? { steps: input.steps } : {}),
+          ...(input.operation === "edit" && input.strength !== undefined ? { strength: input.strength } : {}),
+        },
+        tool: input.tool,
+      },
+      fields,
+    })
+    .pipe(Effect.orDie)
+
+  if (state.status === "cancelled") {
+    if (state.message !== undefined) return yield* new ToolFailure({ message: state.message })
+    return yield* Effect.die(new QuestionTool.CancelledError())
+  }
+
+  const chosenRef = typeof state.answer.model === "string" ? state.answer.model : undefined
+  const chosen = ordered.find((item) => item.ref === chosenRef)
+  if (!chosen) {
+    return yield* new ToolFailure({ message: `Invalid model selection "${chosenRef ?? ""}".` })
+  }
+
+  const chosenVariant = chosen.isProposed ? input.variant : undefined
+  const finalRef = formatRef(chosen.model, chosenVariant)
+  const editedPrompt =
+    typeof state.answer.prompt === "string" && state.answer.prompt.trim().length > 0
+      ? state.answer.prompt.trim()
+      : input.prompt
+  const parsedSize = parseWxH(state.answer.size)
+  const editedNegative =
+    typeof state.answer.negative_prompt === "string" && state.answer.negative_prompt.trim().length > 0
+      ? state.answer.negative_prompt.trim()
+      : undefined
+  const editedSeed =
+    typeof state.answer.seed === "number" && Number.isInteger(state.answer.seed) && state.answer.seed >= 0
+      ? state.answer.seed
+      : undefined
+  const editedCfg =
+    typeof state.answer.cfg_scale === "number" && Number.isFinite(state.answer.cfg_scale) && state.answer.cfg_scale >= 0
+      ? state.answer.cfg_scale
+      : undefined
+  const editedSteps =
+    typeof state.answer.steps === "number" && Number.isInteger(state.answer.steps) && state.answer.steps > 0
+      ? state.answer.steps
+      : undefined
+  const editedStrength =
+    typeof state.answer.strength === "number" &&
+    Number.isFinite(state.answer.strength) &&
+    state.answer.strength >= 0 &&
+    state.answer.strength <= 1
+      ? state.answer.strength
+      : input.strength
+
+  return {
+    model: chosen.model,
+    variant: chosenVariant,
+    prompt: editedPrompt,
+    width: parsedSize ? parsedSize.width : state.answer.size === undefined ? input.width : undefined,
+    height: parsedSize ? parsedSize.height : state.answer.size === undefined ? input.height : undefined,
+    seed: editedSeed,
+    cfg_scale: editedCfg,
+    steps: editedSteps,
+    negative_prompt: editedNegative,
+    strength: editedStrength,
+    sampler_name: input.sampler_name,
+    ...(chosen.ref !== `${input.model.providerID}/${input.model.id}`
+      ? { note: ` User selected ${finalRef} instead of ${proposedRef}.` }
+      : {}),
+  }
+})
+
 /**
  * Mechanically prompts the user to choose which image/video model to use when:
  * - the latest user message asks to try/switch to another model/LLM without naming a specific model, OR

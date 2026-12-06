@@ -352,15 +352,22 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Set width and height together (e.g. both 512 for 512x512)." })
               const isEdit = input.images !== undefined
               const resolved = yield* resolveModel(input.model, context.sessionID, isEdit)
-              const selected = yield* MediaRemoteGate.confirmModelSelection(
+              const reviewed = yield* MediaRemoteGate.reviewImageGeneration(
                 {
-                  kind: "image",
                   model: resolved.model,
                   variant: resolved.variant,
                   available: resolved.available,
                   compatible: (candidate) => !isEdit || acceptsImages(candidate),
                   operation: isEdit ? "edit" : "create",
                   prompt: input.prompt,
+                  width: input.width,
+                  height: input.height,
+                  seed: input.seed,
+                  cfg_scale: input.cfg_scale,
+                  steps: input.steps,
+                  negative_prompt: input.negative_prompt,
+                  strength: input.strength,
+                  sampler_name: input.sampler_name,
                   sessionID: context.sessionID,
                   tool: { messageID: context.messageID, id: context.id },
                 },
@@ -369,15 +376,15 @@ export const Plugin = {
               const gated = yield* MediaRemoteGate.enforce(
                 {
                   kind: "image",
-                  model: selected.model,
-                  variant: selected.variant,
+                  model: reviewed.model,
+                  variant: reviewed.variant,
                   available: resolved.available,
                   compatibleLocal: (candidate) => !isEdit || acceptsImages(candidate),
                   preferLocal: (candidate) =>
                     isEdit ? MediaGate.isEditImageModel(candidate) : !MediaGate.isEditImageModel(candidate),
                   operation: isEdit ? "edit" : "create",
                   sourceImages: input.images,
-                  prompt: input.prompt,
+                  prompt: reviewed.prompt,
                   sessionID: context.sessionID,
                   tool: { messageID: context.messageID, id: context.id },
                 },
@@ -385,7 +392,8 @@ export const Plugin = {
               )
               const model = gated.model
               const variant = gated.variant
-              const note = `${resolved.note ?? ""}${selected.note ?? ""}${gated.note ?? ""}`
+              const effectivePrompt = reviewed.prompt
+              const note = `${resolved.note ?? ""}${reviewed.note ?? ""}${gated.note ?? ""}`
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const id = `image_${Identifier.create(false)}`
               const notificationID = SessionMessage.ID.create()
@@ -398,7 +406,7 @@ export const Plugin = {
                   )
                 : path.join(
                     MediaRemoteGate.defaultMediaOutputDir(location.directory),
-                    MediaRemoteGate.defaultMediaFilename(input.prompt, id),
+                    MediaRemoteGate.defaultMediaFilename(effectivePrompt, id),
                   )
               const base = target ? FileAccess.parent(target) : undefined
               const stemProbe =
@@ -409,7 +417,7 @@ export const Plugin = {
                 action: name,
                 resources: [ref],
                 save: ["*"],
-                metadata: { ...input, model: ref },
+                metadata: { ...input, prompt: effectivePrompt, model: ref },
                 ...Permission.invocation(context),
               })
               if (target && stemProbe) {
@@ -465,7 +473,7 @@ export const Plugin = {
                     if (parts.length === 0) return Effect.void
                     return jobs.updateProgress!({
                       id,
-                      title: `${input.prompt} (${parts.join(" · ")})`,
+                      title: `${effectivePrompt} (${parts.join(" · ")})`,
                       metadata: { progress: p },
                     })
                   }),
@@ -477,15 +485,15 @@ export const Plugin = {
               // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
               const run = Effect.gen(function* () {
                 const providerOptions: Record<string, unknown> = {
-                  ...(input.width !== undefined && input.height !== undefined
-                    ? { size: `${input.width}x${input.height}` }
+                  ...(reviewed.width !== undefined && reviewed.height !== undefined
+                    ? { size: `${reviewed.width}x${reviewed.height}` }
                     : {}),
-                  ...(input.seed !== undefined ? { seed: input.seed } : {}),
-                  ...(input.cfg_scale !== undefined ? { cfg_scale: input.cfg_scale } : {}),
-                  ...(input.steps !== undefined ? { steps: input.steps } : {}),
-                  ...(input.negative_prompt !== undefined ? { negative_prompt: input.negative_prompt } : {}),
-                  ...(input.strength !== undefined ? { denoising_strength: input.strength } : {}),
-                  ...(input.sampler_name !== undefined ? { sampler_name: input.sampler_name } : {}),
+                  ...(reviewed.seed !== undefined ? { seed: reviewed.seed } : {}),
+                  ...(reviewed.cfg_scale !== undefined ? { cfg_scale: reviewed.cfg_scale } : {}),
+                  ...(reviewed.steps !== undefined ? { steps: reviewed.steps } : {}),
+                  ...(reviewed.negative_prompt !== undefined ? { negative_prompt: reviewed.negative_prompt } : {}),
+                  ...(reviewed.strength !== undefined ? { denoising_strength: reviewed.strength } : {}),
+                  ...(reviewed.sampler_name !== undefined ? { sampler_name: reviewed.sampler_name } : {}),
                 }
                 const progressFiber = yield* Effect.forkDetach(pollLocalProgress)
                 const result = yield* generate
@@ -495,7 +503,7 @@ export const Plugin = {
                       id: model.id,
                       ...(variant ? { variant } : {}),
                     }),
-                    prompt: input.prompt,
+                    prompt: effectivePrompt,
                     n: 1,
                     ...(images ? { images } : {}),
                     ...(Object.keys(providerOptions).length > 0 ? { providerOptions } : {}),

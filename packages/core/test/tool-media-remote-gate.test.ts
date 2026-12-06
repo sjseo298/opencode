@@ -504,4 +504,99 @@ describe("MediaRemoteGate", () => {
       expect(`${picked.model.providerID}/${picked.model.id}`).toBe("llamacpp/sd/qwen-image-21-turbo-uncensored.json")
     }),
   )
+
+  it.live("always opens interactive image review form in user sessions and applies user overrides (skipped in unattended)", () =>
+    Effect.gen(function* () {
+      yield* addModel("llamacpp", "sd/flux3-klein-uncensored.json", "image")
+      yield* addModel("llamacpp", "sd/qwen-image-21-turbo-uncensored.json", "image")
+      const { session, sessions } = yield* setup("llamacpp")
+      const bus = yield* Bus.Service
+      const forms = yield* Form.Service
+      const models = yield* Model.Service
+      const providers = yield* Provider.Service
+      const available = yield* models.available(["image"])
+      const flux = available.find((item) => item.id === "sd/flux3-klein-uncensored.json")!
+      const seen: Form.Info[] = []
+
+      const userSessions = {
+        get: sessions.get,
+        setMetadata: sessions.setMetadata,
+        messages: () =>
+          Effect.succeed([
+            {
+              id: toolIdentity.messageID,
+              type: "user",
+              text: "genera una imagen de un paisaje futurista",
+            } as never,
+          ]),
+      }
+
+      yield* bus.subscribe(Form.Event.Created).pipe(
+        Stream.take(1),
+        Stream.runForEach((event) => {
+          seen.push(event.data.form)
+          return forms.reply({
+            id: event.data.form.id,
+            answer: {
+              model: "llamacpp/sd/qwen-image-21-turbo-uncensored.json",
+              prompt: "paisaje futurista al atardecer con lluvia neon",
+              size: "768x1024",
+              negative_prompt: "blurry, watermark",
+              seed: 777,
+              cfg_scale: 4.0,
+              steps: 10,
+            },
+          })
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const reviewed = yield* MediaRemoteGate.reviewImageGeneration(
+        {
+          model: flux,
+          available,
+          operation: "create",
+          prompt: "paisaje futurista",
+          width: 512,
+          height: 512,
+          sessionID: session.id,
+          tool: { messageID: toolIdentity.messageID, id: Tool.CallID.make("call-review") },
+        },
+        { forms, providers, sessions: userSessions },
+      )
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]?.metadata?.gate).toBe("configure_image_generation")
+      expect(`${reviewed.model.providerID}/${reviewed.model.id}`).toBe("llamacpp/sd/qwen-image-21-turbo-uncensored.json")
+      expect(reviewed.prompt).toBe("paisaje futurista al atardecer con lluvia neon")
+      expect(reviewed.width).toBe(768)
+      expect(reviewed.height).toBe(1024)
+      expect(reviewed.negative_prompt).toBe("blurry, watermark")
+      expect(reviewed.seed).toBe(777)
+      expect(reviewed.cfg_scale).toBe(4.0)
+      expect(reviewed.steps).toBe(10)
+
+      // In unattended mode, skips the interactive form and passes agent params through
+      const unattendedReviewed = yield* MediaRemoteGate.reviewImageGeneration(
+        {
+          model: flux,
+          available,
+          operation: "create",
+          prompt: "paisaje futurista",
+          width: 512,
+          height: 512,
+          sessionID: session.id,
+          tool: { messageID: toolIdentity.messageID, id: Tool.CallID.make("call-review-headless") },
+        },
+        { forms, providers, sessions: userSessions },
+      ).pipe(Effect.provideService(Permission.Unattended, []))
+
+      expect(`${unattendedReviewed.model.providerID}/${unattendedReviewed.model.id}`).toBe(
+        "llamacpp/sd/flux3-klein-uncensored.json",
+      )
+      expect(unattendedReviewed.prompt).toBe("paisaje futurista")
+      expect(unattendedReviewed.width).toBe(512)
+      expect(unattendedReviewed.height).toBe(512)
+    }),
+  )
 })
