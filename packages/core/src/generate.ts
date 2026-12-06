@@ -19,14 +19,17 @@ import type {
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
-import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
+import { absurd, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
+import { Config } from "./config.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
+import { Provider } from "./provider.js"
+import { MediaRemoteGate } from "./tool/media-remote-gate.js"
 
 export interface TextInput {
   readonly prompt: string
@@ -141,6 +144,18 @@ export const layer = Layer.effect(
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
     const executor = yield* RequestExecutor.Service
+    const configOption = yield* Effect.serviceOption(Config.Service)
+    const providersOption = yield* Effect.serviceOption(Provider.Service)
+
+    const assertNotBlockedByLocalOnly = Effect.fnUntraced(function* (ref: Model.Ref, kind: "image" | "video") {
+      if (Option.isNone(configOption) || Option.isNone(providersOption)) return
+      if (MediaRemoteGate.configRemotePolicy(yield* configOption.value.entries(), kind) !== "local_only") return
+      if (yield* MediaRemoteGate.isLocalProvider(providersOption.value, ref.providerID)) return
+      return yield* new InvalidRequestError({
+        message: `Remote ${kind} generation (${ref.providerID}/${ref.id}) is blocked by experimental.${kind}_generate.remote_policy: "local_only".`,
+        field: "model",
+      })
+    })
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -185,6 +200,7 @@ export const layer = Layer.effect(
     })
 
     const image = Effect.fn("Generate.image")(function* (input: ImageRequest) {
+      yield* assertNotBlockedByLocalOnly(input.model, "image")
       const model = yield* resolver
         .resolveImage(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
@@ -306,7 +322,12 @@ export const layer = Layer.effect(
       decisions: (input) => credentials(decisions(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
-        start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
+        start: (input) =>
+          credentials(
+            assertNotBlockedByLocalOnly(input.model, "video").pipe(
+              Effect.andThen(video(input.model, (model) => ai.video.start({ ...input, model }))),
+            ),
+          ),
         status: (model, id) => credentials(video(model, (resolved) => ai.video.status(resolved, id))),
         result: (model, id) => credentials(videoResult(model, id)),
         cancel: (model, id) => credentials(video(model, (resolved) => ai.video.cancel(resolved, id))),
@@ -378,5 +399,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
+  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor, Config.node, Provider.node],
 })

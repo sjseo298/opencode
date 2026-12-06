@@ -97,13 +97,22 @@ const setup = () =>
     const session = yield* sessions.create({
       location: Location.Ref.make({ directory: location.directory }),
       model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("chat") }),
+      metadata: { imageGenerationPolicy: "allow_remote", videoGenerationPolicy: "allow_remote" },
     })
     const registry = yield* Tool.Service
     const run = (name: string, input: Record<string, unknown>) =>
       executeTool(registry, {
         sessionID: session.id,
         ...toolIdentity,
-        call: { type: "tool-call", id: `call-${name}-${JSON.stringify(input)}`, name, input },
+        call: {
+          type: "tool-call",
+          id: `call-${name}-${JSON.stringify(input)}`,
+          name,
+          input:
+            "model" in input
+              ? input
+              : { model: name === ImageGenerateTool.name ? "test/painter" : "test/director", ...input },
+        },
       })
     const notices: { text: string; metadata?: Record<string, unknown> }[] = []
     const bus = yield* Bus.Service

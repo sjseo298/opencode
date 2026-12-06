@@ -15,13 +15,13 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Tool } from "@opencode/core/tool"
+import { MediaRemoteGate } from "@opencode/core/tool/media-remote-gate"
 import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
 import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { ImageRequest, ImageResult } from "@opencode/schema/generate"
-import { Global } from "@opencode/util/global"
 import { Deferred, Effect, Layer, Schedule, Stream } from "effect"
 import { makeWorker } from "./fixture/machine-worker"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -121,13 +121,19 @@ const setup = (providerID = "test") =>
     const session = yield* sessions.create({
       location: Location.Ref.make({ directory: location.directory }),
       model: Model.Ref.make({ providerID: Provider.ID.make(providerID), id: Model.ID.make("chat") }),
+      metadata: { imageGenerationPolicy: "allow_remote" },
     })
     const registry = yield* Tool.Service
     const run = (input: Record<string, unknown>) =>
       executeTool(registry, {
         sessionID: session.id,
         ...toolIdentity,
-        call: { type: "tool-call", id: `call-${JSON.stringify(input)}`, name: ImageGenerateTool.name, input },
+        call: {
+          type: "tool-call",
+          id: `call-${JSON.stringify(input)}`,
+          name: ImageGenerateTool.name,
+          input: "model" in input ? input : { model: "test/painter", ...input },
+        },
       })
     // Completion notices arrive as synthetic messages posted by the background job.
     const notices: { text: string; metadata?: Record<string, unknown> }[] = []
@@ -162,11 +168,6 @@ const configure = (image_generate: ConfigExperimental.Info["image_generate"], ma
     const bus = yield* Bus.Service
     yield* bus.publish(Event.Updated, {})
   })
-
-const configuredModel = (providerID: string, model: string) => ({
-  providerID: Provider.ID.make(providerID),
-  model: Model.ID.make(model),
-})
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
   Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === true)),
@@ -212,7 +213,7 @@ describe("generate_image", () => {
     }),
   )
 
-  it.live("uses the configured model unless the agent picks one, and falls back with a note", () =>
+  it.live("requires an explicit model selection and rejects omitting model", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter", (model) => {
         model.capabilities.input = ["text", "image"]
@@ -220,25 +221,17 @@ describe("generate_image", () => {
       yield* imageModel("other", "text-only", (model) => {
         model.capabilities.input = ["text"]
       })
-      yield* configure({ model: configuredModel("other", "text-only") })
-      const { run, directory } = yield* setup()
-      yield* Effect.promise(() => fs.writeFile(path.join(directory, "in.png"), Buffer.from(PNG, "base64")))
+      const { run } = yield* setup()
 
-      // The configured model beats the session's provider, and an explicit model beats both.
-      const configured = yield* run({ prompt: "x" })
-      expect(configured.metadata).toMatchObject({ model: "other/text-only" })
-      expect(configured.output).not.toContain("used")
+      // Omitting `model` is rejected by schema validation so the agent must pick consciously.
+      const missingModel = yield* run({ prompt: "x", model: undefined })
+      expect(missingModel.status).toBe("error")
+
+      // Explicit models work directly.
+      expect((yield* run({ prompt: "x", model: "other/text-only" })).metadata).toMatchObject({
+        model: "other/text-only",
+      })
       expect((yield* run({ prompt: "x", model: "test/painter" })).metadata).toMatchObject({ model: "test/painter" })
-
-      // A configured model that can't serve the call is skipped, and the result says why.
-      const edit = yield* run({ prompt: "x", images: ["in.png"] })
-      expect(edit.metadata).toMatchObject({ model: "test/painter" })
-      expect(edit.output).toContain("other/text-only doesn't accept input images; used test/painter.")
-
-      yield* configure({ model: configuredModel("gone", "model") })
-      const missing = yield* run({ prompt: "x" })
-      expect(missing.metadata).toMatchObject({ model: "test/painter" })
-      expect(missing.output).toContain("gone/model isn't available; used test/painter.")
     }),
   )
 
@@ -296,14 +289,13 @@ describe("generate_image", () => {
   it.live("saves with the extension of the image's real format", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
-      const { run, notice, session, directory } = yield* setup()
-      const global = yield* Global.Service
+      const { run, notice, directory } = yield* setup()
       fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
 
-      // The default path lives in the session temp folder and takes the real extension.
+      // The default path uses OPENCODE_MEDIA_DIR / Downloads / repository dir and takes the real extension.
       const result = yield* run({ prompt: "a cat" })
       const stem = String(result.metadata?.path)
-      expect(path.dirname(stem)).toBe(path.join(global.tmp, "images", session.id))
+      expect(path.dirname(stem)).toBe(MediaRemoteGate.defaultMediaOutputDir(directory))
       const saved = `${stem}.jpg`
       expect(yield* notice(result)).toContain(
         `Image request finished. Saved image: ${saved} (test/painter).\nUse the read tool on this path to view the image.`,
@@ -481,8 +473,8 @@ describe("generate_image", () => {
       expect(failure(yield* run({ prompt: "x", model: "test/text-only", images: ["in.png"] }))).toBe(
         'Model "test/text-only" does not accept input images. Image models that do: other/editor.',
       )
-      // Without an explicit model, input images steer the default to a model that accepts them.
-      const steered = yield* run({ prompt: "x", images: ["in.png"] })
+      // Explicit edit-capable model succeeds with input images, and text-only model succeeds without them.
+      const steered = yield* run({ prompt: "x", model: "other/editor", images: ["in.png"] })
       expect(steered.metadata).toMatchObject({ model: "other/editor" })
       const explicit = yield* run({ prompt: "x", model: "test/text-only" })
       expect(explicit.metadata).toMatchObject({ model: "test/text-only" })
@@ -492,7 +484,7 @@ describe("generate_image", () => {
     }),
   )
 
-  it.live("passes a model variant through, from the input or from config", () =>
+  it.live("passes a model variant through from the input and validates unknown variants", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter", (model) => {
         model.variants = [{ id: Model.VariantID.make("hd"), settings: { quality: "high" } }]
@@ -516,30 +508,6 @@ describe("generate_image", () => {
       expect(failure(yield* run({ prompt: "x", model: "test/plain#hd" }))).toBe(
         'Model "test/plain" has no variants. Omit the variant.',
       )
-
-      yield* configure({
-        model: {
-          providerID: Provider.ID.make("test"),
-          model: Model.ID.make("painter"),
-          variant: Model.VariantID.make("hd"),
-        },
-      })
-      const configured = yield* run({ prompt: "x" })
-      expect(configured.metadata).toMatchObject({ model: "test/painter#hd" })
-      yield* notice(configured)
-      expect(fixture.requests.at(-1)?.model.variant).toBe(Model.VariantID.make("hd"))
-
-      yield* configure({
-        model: {
-          providerID: Provider.ID.make("test"),
-          model: Model.ID.make("painter"),
-          variant: Model.VariantID.make("bogus"),
-        },
-      })
-      const fallback = yield* run({ prompt: "x" })
-      expect(text(fallback)).toContain('test/painter#bogus has no variant "bogus"; used ')
-      yield* notice(fallback)
-      expect(fixture.requests.at(-1)?.model.variant).toBeUndefined()
     }),
   )
 

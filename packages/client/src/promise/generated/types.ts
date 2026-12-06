@@ -444,6 +444,8 @@ export type ConfigModelReasoning =
   | { supported: false }
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
 
+export type MediaGateRemotePolicy = "ask" | "local_only" | "allow"
+
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
 
 export type LocationPublicRef = { directory: AbsolutePath }
@@ -2908,11 +2910,17 @@ export type ConfigEntry =
           rich_media?: boolean
           video_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | {
+                model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
+                remote_policy?: MediaGateRemotePolicy
+              }
           part_rows?: boolean
           image_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | {
+                model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
+                remote_policy?: MediaGateRemotePolicy
+              }
           subagent_depth?: number
           location_idle_timeout?: string | false
           machine_relays?: Array<string> | false
@@ -5485,6 +5493,12 @@ export type ExperimentalConfigUpdateInput = {
     | undefined
   readonly alibaba?:
     | { readonly usage_poll_minutes?: number | null; readonly footer_indicator?: boolean | null }
+    | undefined
+  readonly experimental?:
+    | {
+        readonly image_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
+        readonly video_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
+      }
     | undefined
 }
 

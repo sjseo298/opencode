@@ -5,16 +5,19 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
-import { Global } from "@opencode/util/global"
+import { MediaGate } from "@opencode/schema/media-gate"
 import { Duration, Effect, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
+import { MediaRemoteGate } from "../media-remote-gate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { Form } from "../../form.js"
 import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
+import { Location } from "../../location.js"
 import { Mime } from "../../mime.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
@@ -45,8 +48,11 @@ const EXTENSIONS: Record<string, string> = {
 
 export const description = [
   "Generates a new image, or edits existing ones.",
+  "Contract — Create vs. Edit:",
+  "- Create a new image: OMIT `images` (routes to /images/generations) and choose a generation model.",
+  "- Edit an existing image (or use style/subject references): PASS `images` with 1-8 local file paths or http(s) URLs (routes to /images/edits) and choose an edit-capable/edit model (e.g. an `*-edit*` model on llamacpp).",
+  "You MUST always pass `model` explicitly (`providerID/modelID` or `providerID/modelID#variant`) so you consciously know which local or remote AI model you are invoking. Look up available models first with the models tool using type: \"image\".",
   "Only call this when the user asks you to create or edit an image. If you think an image would help but the user didn't ask for one, ask them first instead of generating it.",
-  "Images you pass are used as the source to edit, or as references for style and subject.",
   "Each call makes one image. For several images, call it once per image.",
   "Set width and height together (e.g. both 512) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omit both to use the model's default size.",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
@@ -63,15 +69,15 @@ export const Input = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
   ).annotate({
     description:
-      "Images to edit, or to use as references for style and subject when creating a new image, in order. Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+      "Omit to create a new image. Pass 1-8 local file paths (relative to the session directory or absolute) or http(s) URLs to edit an existing image or guide style/subject.",
   }),
-  model: Schema.optionalKey(Schema.String).annotate({
+  model: Schema.String.check(Schema.isMinLength(1)).annotate({
     description:
-      'NEVER set this unless the user explicitly asks for a particular image model or variant. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant. Do not guess the ID: look it up with the models tool using type: "image", filtering to your own provider first.',
+      'REQUIRED. Exact image model to use as "providerID/modelID" or "providerID/modelID#variant". Never guess: look it up with the models tool using type: "image". Prefer local providers (e.g. llamacpp) unless remote is requested, and choose an edit model when passing `images` vs. a creation model when generating a new image.',
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's temp folder.",
+      "Where to save the image, relative to the session repository or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to OPENCODE_MEDIA_DIR (if set), otherwise the machine's Downloads folder (XDG_DOWNLOAD_DIR or ~/Downloads), or the current repository directory.",
   }),
   width: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
     description:
@@ -91,10 +97,11 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const environment = yield* Environment.Service
     const generate = yield* Generate.Service
-    const global = yield* Global.Service
     const http = yield* HttpClient.HttpClient
     const config = yield* Config.Service
+    const forms = yield* Form.Service
     const jobs = yield* Job.Service
+    const location = yield* Location.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -120,7 +127,7 @@ export const Plugin = {
           preferred !== undefined &&
           !preferred.variants.some((variant) => variant.id === configured.variant)
         if (preferred && !variantMissing && (!images || acceptsImages(preferred)))
-          return { model: preferred, variant: configured?.variant }
+          return { model: preferred, variant: configured?.variant, available }
         const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
         const model = defaultModel(available, { providerID, images })
         if (!model)
@@ -129,14 +136,14 @@ export const Plugin = {
               ? "None of the available image models accept input images."
               : "No image model is available.",
           })
-        if (!configured) return { model }
+        if (!configured) return { model, available }
         const ref = `${configured.providerID}/${configured.model}${configured.variant ? `#${configured.variant}` : ""}`
         const reason = !preferred
           ? "isn't available"
           : variantMissing
             ? `has no variant "${configured.variant}"`
             : "doesn't accept input images"
-        return { model, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
+        return { model, available, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
       }
       const ref = yield* Effect.try({
         try: () => Model.Ref.parse(input),
@@ -166,7 +173,7 @@ export const Plugin = {
               : `Model "${ref.providerID}/${ref.id}" does not accept input images. Image models that do: ${capable.map((model) => `${model.providerID}/${model.id}`).join(", ")}.`,
         })
       }
-      return { model, variant: ref.variant }
+      return { model, variant: ref.variant, available }
     })
 
     const readImage = Effect.fn("ImageGenerateTool.readImage")(function* (
@@ -284,9 +291,28 @@ export const Plugin = {
             Effect.gen(function* () {
               if ((input.width === undefined) !== (input.height === undefined))
                 return yield* new ToolFailure({ message: "Set width and height together (e.g. both 512 for 512x512)." })
-              const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
-              const model = resolved.model
-              const variant = resolved.variant
+              const isEdit = input.images !== undefined
+              const resolved = yield* resolveModel(input.model, context.sessionID, isEdit)
+              const gated = yield* MediaRemoteGate.enforce(
+                {
+                  kind: "image",
+                  model: resolved.model,
+                  variant: resolved.variant,
+                  available: resolved.available,
+                  compatibleLocal: (candidate) => !isEdit || acceptsImages(candidate),
+                  preferLocal: (candidate) =>
+                    isEdit ? MediaGate.isEditImageModel(candidate) : !MediaGate.isEditImageModel(candidate),
+                  operation: isEdit ? "edit" : "create",
+                  sourceImages: input.images,
+                  prompt: input.prompt,
+                  sessionID: context.sessionID,
+                  tool: { messageID: context.messageID, id: context.id },
+                },
+                { config, forms, providers, sessions },
+              )
+              const model = gated.model
+              const variant = gated.variant
+              const note = `${resolved.note ?? ""}${gated.note ?? ""}`
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
@@ -295,7 +321,10 @@ export const Plugin = {
                     0,
                     target.absolute.length - target.environment.path.extname(target.absolute).length,
                   )
-                : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
+                : path.join(
+                    MediaRemoteGate.defaultMediaOutputDir(location.directory),
+                    `image_${Identifier.create(false)}`,
+                  )
               const base = target ? FileAccess.parent(target) : undefined
               const stemProbe =
                 target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
@@ -420,7 +449,7 @@ export const Plugin = {
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
                 output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",
@@ -434,13 +463,20 @@ export const Plugin = {
   }),
 }
 
-/** The newest image model from the session's provider, otherwise the newest available one. */
+/** The newest image model from the session's provider, preferring edit vs. create models to match the operation. */
 export function defaultModel(
   available: readonly Model.Info[],
   input: { readonly providerID?: string; readonly images: boolean },
 ) {
   const candidates = input.images ? available.filter(acceptsImages) : available
-  return candidates.find((model) => model.providerID === input.providerID) ?? candidates[0]
+  const matchesMode = (model: Model.Info) =>
+    input.images ? MediaGate.isEditImageModel(model) : !MediaGate.isEditImageModel(model)
+  return (
+    candidates.find((model) => model.providerID === input.providerID && matchesMode(model)) ??
+    candidates.find((model) => model.providerID === input.providerID) ??
+    candidates.find(matchesMode) ??
+    candidates[0]
+  )
 }
 
 // Read per field so a later config that sets other experimental options doesn't hide this one.

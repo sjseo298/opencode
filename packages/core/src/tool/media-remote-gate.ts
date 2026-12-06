@@ -1,0 +1,320 @@
+export * as MediaRemoteGate from "./media-remote-gate.js"
+
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { ToolFailure } from "@opencode/ai/effect"
+import type { Document, Entry } from "@opencode/schema/config"
+import { MediaGate } from "@opencode/schema/media-gate"
+import type { Tool } from "@opencode/schema/tool"
+import { Effect, Semaphore } from "effect"
+import type { Config } from "../config.js"
+import type { Form } from "../form.js"
+import type { Model } from "../model.js"
+import { Permission } from "../permission.js"
+import type { Provider } from "../provider.js"
+import type { Session } from "../session.js"
+import type { SessionMessage } from "../session/message.js"
+import type { SessionSchema } from "../session/schema.js"
+import { QuestionTool } from "./plugin/question.js"
+
+const gateLock = Semaphore.makeUnsafe(1)
+
+export interface EnforceServices {
+  readonly config: Config.Interface
+  readonly forms: Form.Interface
+  readonly providers: Provider.Interface
+  readonly sessions: Pick<Session.Interface, "get" | "setMetadata">
+}
+
+export interface EnforceInput {
+  readonly kind: MediaGate.MediaKind
+  readonly model: Model.Info
+  readonly variant?: Model.VariantID
+  readonly available: readonly Model.Info[]
+  readonly compatibleLocal?: (model: Model.Info) => boolean
+  readonly preferLocal?: (model: Model.Info) => boolean
+  readonly operation?: "create" | "edit"
+  readonly sourceImages?: readonly string[]
+  readonly prompt: string
+  readonly sessionID: SessionSchema.ID
+  readonly tool: { readonly messageID: SessionMessage.ID; readonly id: Tool.CallID }
+}
+
+/**
+ * Resolves the default directory for generated media when `path` is omitted:
+ * 1. `OPENCODE_MEDIA_DIR` (cross-platform env var for Windows, Linux and macOS)
+ * 2. User's `Downloads` folder (`XDG_DOWNLOAD_DIR` or `path.join(os.homedir(), "Downloads")`, if it exists)
+ * 3. `fallbackDir` (the session's current repository/workspace directory)
+ */
+export function defaultMediaOutputDir(fallbackDir: string, env: Record<string, string | undefined> = process.env): string {
+  const configured = env.OPENCODE_MEDIA_DIR?.trim()
+  if (configured) return path.resolve(configured)
+  const xdgDownloads = env.XDG_DOWNLOAD_DIR?.trim()
+  if (xdgDownloads && isExistingDirectory(xdgDownloads)) return path.resolve(xdgDownloads)
+  const downloads = path.join(os.homedir(), "Downloads")
+  if (isExistingDirectory(downloads)) return downloads
+  return fallbackDir
+}
+
+function isExistingDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export interface EnforceResult {
+  readonly model: Model.Info
+  readonly variant?: Model.VariantID
+  readonly note?: string
+}
+
+/** Reads `experimental.{image,video}_generate.remote_policy` from config entries; defaults to `"ask"`. */
+export function configRemotePolicy(entries: readonly Entry[], kind: MediaGate.MediaKind): MediaGate.RemotePolicy {
+  const key = kind === "image" ? "image_generate" : "video_generate"
+  const value = entries.findLast(
+    (entry): entry is Document => entry.type === "document" && entry.info.experimental?.[key] !== undefined,
+  )?.info.experimental?.[key]
+  return typeof value === "object" && value.remote_policy !== undefined ? value.remote_policy : "ask"
+}
+
+/** True when `providerID` (or its configured `baseURL`) points to a local inference host. */
+export const isLocalProvider = Effect.fn("MediaRemoteGate.isLocalProvider")(function* (
+  providers: Pick<Provider.Interface, "get">,
+  providerID: Provider.ID,
+) {
+  if (MediaGate.isLocalMediaProvider(providerID)) return true
+  const provider = yield* providers.get(providerID)
+  const baseURL = typeof provider?.settings?.baseURL === "string" ? provider.settings.baseURL : undefined
+  return MediaGate.isLocalMediaProvider(providerID, baseURL)
+})
+
+/**
+ * Mechanical gate for remote image/video generation APIs.
+ * - Local models always pass with zero friction.
+ * - `local_only` (session or config) always forces local redirection (preserved even in YOLO mode).
+ * - `ask` (default) redirects to local in unattended mode, or prompts via Form.Service interactively
+ *   (carrying `autoApproveAnswer` so YOLO clients auto-approve `approve_remote_once`).
+ */
+export const enforce = Effect.fn("MediaRemoteGate.enforce")(function* (
+  input: EnforceInput,
+  services: EnforceServices,
+): Effect.fn.Return<EnforceResult, ToolFailure> {
+  if (yield* isLocalProvider(services.providers, input.model.providerID)) {
+    return { model: input.model, variant: input.variant }
+  }
+
+  const remoteRef = formatRef(input.model, input.variant)
+
+  const resolveEffectivePolicy = Effect.gen(function* () {
+    const sessionPolicy = yield* resolveSessionPolicy(services.sessions, input.sessionID, input.kind)
+    if (sessionPolicy === "local_only") return "local_only" as const
+    if (sessionPolicy === "allow_remote") return "allow" as const
+    return configRemotePolicy(yield* services.config.entries(), input.kind)
+  })
+
+  const findLocalCandidate = Effect.gen(function* () {
+    const filter = input.compatibleLocal
+    const prefer = input.preferLocal
+    let fallback: Model.Info | undefined
+    for (const candidate of input.available) {
+      if (filter && !filter(candidate)) continue
+      if (!(yield* isLocalProvider(services.providers, candidate.providerID))) continue
+      if (!prefer || prefer(candidate)) return candidate
+      fallback ??= candidate
+    }
+    return fallback
+  })
+
+  const redirectToLocal = (reason: string) =>
+    Effect.gen(function* () {
+      const local = yield* findLocalCandidate
+      if (!local) {
+        return yield* new ToolFailure({
+          message: `Remote ${input.kind} generation (${remoteRef}) was blocked (${reason}), and no compatible local ${input.kind} model is available.`,
+        })
+      }
+      const localRef = formatRef(local)
+      return {
+        model: local,
+        variant: undefined,
+        note: ` Remote ${input.kind} model ${remoteRef} blocked (${reason}); used local ${localRef}.`,
+      } satisfies EnforceResult
+    })
+
+  const initialPolicy = yield* resolveEffectivePolicy
+  if (initialPolicy === "allow") return { model: input.model, variant: input.variant }
+  if (initialPolicy === "local_only") return yield* redirectToLocal("local-only policy")
+
+  const unattended = yield* Permission.Unattended
+  if (unattended !== undefined) return yield* redirectToLocal("unattended mode")
+
+  // Serialize interactive prompts so parallel media tool calls in one step see any session/global
+  // policy chosen on the first prompt without opening duplicate forms.
+  return yield* gateLock.withPermit(
+    Effect.gen(function* () {
+      const currentPolicy = yield* resolveEffectivePolicy
+      if (currentPolicy === "allow") return { model: input.model, variant: input.variant }
+      if (currentPolicy === "local_only") return yield* redirectToLocal("local-only policy")
+
+      const local = yield* findLocalCandidate
+      const localRef = local ? formatRef(local) : undefined
+      const kindLabel = input.kind === "image" ? "imágenes" : "videos"
+      const kindSingular = input.kind === "image" ? "imagen" : "video"
+      const preview = summarizePrompt(input.prompt)
+
+      const options: Array<{ readonly value: MediaGate.Decision; readonly label: string; readonly description: string }> =
+        []
+      if (localRef) {
+        options.push({
+          value: "use_local_once",
+          label: `Usar modelo local esta vez (${localRef})`,
+          description: `Redirige esta generación a ${localRef} sin usar la API remota ${remoteRef}.`,
+        })
+      }
+      options.push(
+        {
+          value: "local_only_session",
+          label: "Usar solo opción local (esta sesión)",
+          description: localRef
+            ? `Bloquea APIs remotas de ${kindLabel} en esta sesión (y subagentes) y usa ${localRef}.`
+            : `Bloquea APIs remotas de ${kindLabel} en esta sesión (y subagentes). No hay modelo local disponible ahora.`,
+        },
+        {
+          value: "local_only_always",
+          label: "Usar solo opción local (siempre)",
+          description: `Guarda remote_policy: "local_only" en la configuración global y exige modelos locales de ${kindLabel}.`,
+        },
+        {
+          value: "approve_remote_once",
+          label: `Aprobar API remota esta vez (${remoteRef})`,
+          description: "Permite únicamente esta invocación a la API remota.",
+        },
+        {
+          value: "approve_remote_session",
+          label: "Aprobar API remota en esta sesión",
+          description: `Permite invocaciones remotas de ${kindLabel} durante el resto de esta sesión.`,
+        },
+      )
+
+      const modeLine =
+        input.kind === "image"
+          ? input.operation === "edit"
+            ? `Operación: **Edición de imagen existente** (${input.sourceImages?.join(", ") ?? "con imágenes de entrada"}).`
+            : "Operación: **Creación de nueva imagen**."
+          : "Operación: **Generación de video**."
+
+      const details = [
+        `El agente intenta generar un${input.kind === "image" ? "a" : ""} ${kindSingular} usando la API remota **${remoteRef}**.`,
+        modeLine,
+        localRef
+          ? `Opción 100% local disponible: **${localRef}**.`
+          : `No hay ningún modelo local compatible de ${kindLabel} disponible en este momento.`,
+        `Prompt: "${preview}"`,
+      ].join("\n")
+
+      const state = yield* services.forms
+        .ask({
+          sessionID: input.sessionID,
+          title: `Aprobación requerida: generación de ${kindSingular} remota`,
+          metadata: {
+            kind: "question",
+            gate: `remote_${input.kind}_generation`,
+            [MediaGate.AUTO_APPROVE_ANSWER_KEY]: { decision: "approve_remote_once" },
+            tool: input.tool,
+          },
+          fields: [
+            {
+              key: "decision",
+              title: `API remota de ${kindLabel}`,
+              description: details,
+              type: "string",
+              required: true,
+              custom: false,
+              options,
+            },
+          ],
+        })
+        .pipe(Effect.orDie)
+
+      if (state.status === "cancelled") {
+        if (state.message !== undefined) return yield* new ToolFailure({ message: state.message })
+        return yield* Effect.die(new QuestionTool.CancelledError())
+      }
+
+      const decision = state.answer.decision
+      if (decision === "approve_remote_once") return { model: input.model, variant: input.variant }
+      if (decision === "approve_remote_session") {
+        yield* saveSessionPolicy(services.sessions, input.sessionID, input.kind, "allow_remote")
+        return { model: input.model, variant: input.variant }
+      }
+      if (decision === "use_local_once") return yield* redirectToLocal("user chose local")
+      if (decision === "local_only_session") {
+        yield* saveSessionPolicy(services.sessions, input.sessionID, input.kind, "local_only")
+        return yield* redirectToLocal("local-only session policy")
+      }
+      if (decision === "local_only_always") {
+        yield* saveSessionPolicy(services.sessions, input.sessionID, input.kind, "local_only")
+        if (services.config.update) {
+          const patch =
+            input.kind === "image"
+              ? { experimental: { image_generate: { remote_policy: "local_only" as const } } }
+              : { experimental: { video_generate: { remote_policy: "local_only" as const } } }
+          yield* services.config.update(patch).pipe(Effect.ignore)
+        }
+        return yield* redirectToLocal("local-only global policy")
+      }
+      return yield* new ToolFailure({ message: `Unexpected remote ${input.kind} approval decision.` })
+    }),
+  )
+})
+
+const resolveSessionPolicy = Effect.fnUntraced(function* (
+  sessions: Pick<Session.Interface, "get">,
+  sessionID: SessionSchema.ID,
+  kind: MediaGate.MediaKind,
+) {
+  const visited = new Set<string>()
+  let current: SessionSchema.ID | undefined = sessionID
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const session: SessionSchema.Info | undefined = yield* sessions
+      .get(current)
+      .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+    if (!session) return undefined
+    const policy = MediaGate.readSessionPolicy(session.metadata, kind)
+    if (policy) return policy
+    current = session.parentID
+  }
+  return undefined
+})
+
+const saveSessionPolicy = Effect.fnUntraced(function* (
+  sessions: Pick<Session.Interface, "get" | "setMetadata">,
+  sessionID: SessionSchema.ID,
+  kind: MediaGate.MediaKind,
+  policy: MediaGate.SessionPolicy,
+) {
+  const session = yield* sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+  if (!session) return
+  yield* sessions
+    .setMetadata({
+      sessionID,
+      metadata: {
+        ...(session.metadata ?? {}),
+        [MediaGate.SESSION_METADATA_KEY[kind]]: policy,
+      },
+    })
+    .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+})
+
+function formatRef(model: Pick<Model.Info, "providerID" | "id">, variant?: Model.VariantID) {
+  return `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
+}
+
+function summarizePrompt(prompt: string) {
+  const singleLine = prompt.replace(/\s+/g, " ").trim()
+  return singleLine.length > 140 ? `${singleLine.slice(0, 139)}…` : singleLine
+}

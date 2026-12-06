@@ -2,6 +2,7 @@ export * as Config from "./config.js"
 
 import { Schema } from "effect"
 import { ephemeral, inventory } from "./event.js"
+import { MediaGate } from "./media-gate.js"
 import { Permission } from "./permission.js"
 import { AbsolutePath, optional } from "./schema.js"
 import { ConfigAgent } from "./config/agent.js"
@@ -141,6 +142,14 @@ export const Patch = Schema.Struct({
   }).pipe(optional),
   objectives: ConfigObjectives.Patch.pipe(optional),
   alibaba: ConfigAlibaba.Patch.pipe(optional),
+  experimental: Schema.Struct({
+    image_generate: Schema.Struct({
+      remote_policy: Schema.NullOr(MediaGate.RemotePolicy).pipe(optional),
+    }).pipe(optional),
+    video_generate: Schema.Struct({
+      remote_policy: Schema.NullOr(MediaGate.RemotePolicy).pipe(optional),
+    }).pipe(optional),
+  }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

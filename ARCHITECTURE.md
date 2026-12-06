@@ -212,6 +212,22 @@ Para alinear el Protocolo de Objetivos entre TUI y Web/Desktop desde la pantalla
 - **Entrada en Home y barra inferior (`packages/tui/src/{app.tsx,context/local.tsx,component/dialog-model.tsx,component/prompt/metadata.tsx,component/prompt/index.tsx}`, `packages/app/src/{providers/models/role-models.ts,composer/composer.tsx,composer/commands.tsx,new-session/composer-adapter.ts}`)**: la barra inferior muestra ambos roles explícitamente (`Plan: <modelo> · Exec: <modelo>` en TUI; dos chips clicables en Web). Al crear una sesión nueva desde Home/New Session, arranca con `planModel` y persiste `{ planModel, executionModel }` en `session.metadata`; el modal de aprobación pre-selecciona `executionModel` y preserva ambos roles en handoffs a sesión fresca.
 - **Protección anti-OOM en cambios de modelos locales (`packages/core/src/session/local-model-guard.ts`, `packages/core/src/plugin/builtin/llamacpp-context.ts`)**: `LocalModelGuard.guardLocalModelTransition` intercepta todas las transiciones `model.request` en proveedores locales (`llamacpp`, `mlx`, `ollama`, `lmstudio`, `localhost`/`127.0.0.1`; 0 ms de impacto en cloud) aplicando 4 capas: (1) detección de proveedor local, (2) *cooldown* de descarga VRAM/RAM (`objectives.local_model_switch_delay_ms`, default 5 s), (3) sondeo activo `/health` → `/props` con backoff (`objectives.local_model_ready_timeout_ms`, default 90 s) y (4) mutex estricto por endpoint local para evitar cargas simultáneas entre sesiones o subagentes.
 
+### 6.3 Bloqueo mecánico de generación remota de medios (`generate_image` y `generate_video`)
+
+Para evitar invocaciones involuntarias a APIs pagas/remotas cuando existe generación 100% local (`llamacpp` / `sd` / loopback) y garantizar que el agente elija conscientemente el modelo y el modo de operación:
+
+- **Contrato compartido (`packages/schema/src/media-gate.ts`, `packages/schema/src/config/experimental.ts`, `packages/schema/src/config.ts`)**:
+  - `MediaGate.RemotePolicy` (`"ask" | "local_only" | "allow"`, default `"ask"`) configurado bajo `experimental.image_generate.remote_policy` y `experimental.video_generate.remote_policy`, persistible vía `Config.Patch`.
+  - Overrides durables por sesión en `session.metadata.{imageGenerationPolicy,videoGenerationPolicy}` (`"local_only" | "allow_remote"`), heredados por subagentes al recorrer la cadena `parentID`.
+  - Helpers puros compartidos: `isLocalMediaProvider` (reutiliza `isLocalModelProvider`), `isEditImageModel` (distingue modelos dedicados a edición vs. creación nueva) y `readAutoApproveAnswer` (contrato opt-in para YOLO en formularios de bloqueo).
+- **Bloqueo mecánico, creación vs. edición y ruta de salida (`packages/core/src/tool/media-remote-gate.ts`, `packages/core/src/tool/plugin/{image-generate,video-generate}.ts`, `packages/core/src/generate.ts`)**:
+  - `model` es **obligatorio** en `generate_image` y `generate_video` para que el agente inspeccione y seleccione explícitamente el proveedor/modelo.
+  - En `generate_image`, omitir `images` = creación nueva (`/images/generations`, priorizando modelos locales de creación) y pasar `images` = edición (`/images/edits`, priorizando modelos locales de edición).
+  - Modelos locales pasan con 0 fricción; si `local_only` está activo (sesión o config), redirige mecánicamente a un modelo local compatible **incluso con YOLO encendido** (y `Generate.Service` aplica defensa en profundidad). En modo desatendido (`Permission.Unattended`) con `remote_policy: "ask"`, redirige automáticamente a local (o falla si no hay uno compatible).
+  - La ruta de salida por defecto cuando se omite `path` usa `defaultMediaOutputDir`: `OPENCODE_MEDIA_DIR` (cross-platform Windows/Linux/macOS) → `Downloads` (`XDG_DOWNLOAD_DIR` o `~/Downloads`) → directorio del repositorio actual.
+- **Paridad YOLO en TUI y Web/Desktop (`packages/tui/src/routes/session/index.tsx`, `packages/app/src/session/requests/{auto-approve.ts,model.ts}`)**:
+  - En modo interactivo (`remote_policy: "ask"`), el bloqueo usa `Form.Service` (`kind: "question"`) con `metadata.autoApproveAnswer: { decision: "approve_remote_once" }`. Cuando YOLO está activo, TUI y Web auto-aprueban ese formulario sin bloquear, manteniendo intactas las preguntas normales de `QuestionTool`.
+
 ---
 
 ## 7. Build, checks y tests
@@ -246,6 +262,7 @@ Para alinear el Protocolo de Objetivos entre TUI y Web/Desktop desde la pantalla
 | ¿Un paso = una llamada al modelo? | `packages/core/src/session/runner/step.ts:107` (`llm.stream`) |
 | ¿Dónde está la extensión por plugins/MCP? | `packages/plugin/src/*`; `core/src/{plugin.ts,tool/,agent.ts,mcp/}` |
 | ¿Cómo funciona la cuota de Alibaba Token Plan en footer? | `packages/schema/src/{alibaba-usage.ts,config/alibaba.ts}`; `packages/core/src/plugin/builtin/alibaba-usage.ts`; `packages/tui/src/feature-plugins/prompt/footer.tsx`; `packages/app/src/composer/status-footer.tsx` |
+| ¿Cómo funciona el bloqueo mecánico de imágenes/videos remotos? | `packages/schema/src/media-gate.ts`; `packages/core/src/tool/media-remote-gate.ts`; `packages/core/src/tool/plugin/{image-generate,video-generate}.ts`; `packages/tui/src/routes/session/index.tsx`; `packages/app/src/session/requests/auto-approve.ts` |
 | ¿Orden de builds y tareas CI? | `turbo.json`; scripts en `package.json` raíz |
 
 ---

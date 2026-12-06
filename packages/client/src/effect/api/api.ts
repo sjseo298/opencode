@@ -3240,6 +3240,16 @@ export type ExperimentalConfigUpdateInput = {
         readonly footer_indicator?: boolean | null | undefined
       }
     | undefined
+  readonly experimental?:
+    | {
+        readonly image_generate?:
+          | { readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined }
+          | undefined
+        readonly video_generate?:
+          | { readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined }
+          | undefined
+      }
+    | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (

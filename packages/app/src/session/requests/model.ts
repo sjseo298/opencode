@@ -5,6 +5,7 @@ import {
   type JobInfo,
   type PermissionRequest,
 } from "@opencode/client/promise"
+import { MediaGate } from "@opencode/schema/media-gate"
 import { abort } from "@opencode/util/abort"
 import { useParams } from "@solidjs/router"
 import { showToast } from "@/shell/notifications/toast"
@@ -124,7 +125,16 @@ export function createSessionRequestModel() {
     if (websearch.request()) return
     const form = formRequest()
 
-    return form?.metadata?.kind === "question" ? form : undefined
+    if (form?.metadata?.kind !== "question") return
+    const id = params.id
+
+    const enabled = settings.permissions.autoApproves(
+      projectSettingsKey(serverSDK.scope, id ? data.session.get(id)?.projectID : undefined),
+    )
+
+    if (enabled && MediaGate.readAutoApproveAnswer(form.metadata)) return
+
+    return form
   })
 
   const elicitationRequest = createMemo(() => {

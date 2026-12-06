@@ -633,11 +633,37 @@ function applyPatch(text: string, patch: Patch) {
         if (val === undefined) return acc
         return editConfigJson(acc, ["objectives", key], val ?? undefined)
       }, withCompaction)
-  if (!patch.alibaba) return withObjectives
-  return Object.entries(patch.alibaba).reduce((acc, [key, val]) => {
-    if (val === undefined) return acc
-    return editConfigJson(acc, ["alibaba", key], val ?? undefined)
-  }, withObjectives)
+  const withAlibaba = !patch.alibaba
+    ? withObjectives
+    : Object.entries(patch.alibaba).reduce((acc, [key, val]) => {
+        if (val === undefined) return acc
+        return editConfigJson(acc, ["alibaba", key], val ?? undefined)
+      }, withObjectives)
+  const withImagePolicy =
+    patch.experimental?.image_generate?.remote_policy === undefined
+      ? withAlibaba
+      : applyExperimentalMediaPolicyPatch(withAlibaba, "image_generate", patch.experimental.image_generate.remote_policy)
+  if (patch.experimental?.video_generate?.remote_policy === undefined) return withImagePolicy
+  return applyExperimentalMediaPolicyPatch(
+    withImagePolicy,
+    "video_generate",
+    patch.experimental.video_generate.remote_policy,
+  )
+}
+
+function applyExperimentalMediaPolicyPatch(
+  text: string,
+  key: "image_generate" | "video_generate",
+  policy: string | null,
+) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  const current = isRecord(parsed) && isRecord(parsed.experimental) ? parsed.experimental[key] : undefined
+  // When the user previously set `experimental.<key>: true`, replace the boolean with an object so the nested path succeeds.
+  if (typeof current === "boolean") {
+    if (policy === null) return text
+    return editConfigJson(text, ["experimental", key], { remote_policy: policy })
+  }
+  return editConfigJson(text, ["experimental", key, "remote_policy"], policy ?? undefined)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {

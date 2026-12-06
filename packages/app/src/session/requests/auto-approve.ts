@@ -1,7 +1,8 @@
 import { createEffect, onCleanup, untrack } from "solid-js"
 import { createStore, produce } from "solid-js/store"
-import type { PermissionRequest } from "@opencode/client/promise"
+import type { FormInfo, PermissionRequest } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
+import { MediaGate } from "@opencode/schema/media-gate"
 import { abort } from "@opencode/util/abort"
 import { uuid } from "@opencode/util/uuid"
 import type { ServerSDK } from "@/runtime/server/client"
@@ -33,6 +34,7 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
   const [requests, setRequests] = createStore<Record<string, AutoApproveState | undefined>>({})
   const replyTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const retries = new Map<string, ReturnType<typeof setTimeout>>()
+  const autoApprovedForms = new Set<string>()
   const scope = new AbortController()
   let sweepState = INITIAL_AUTO_APPROVE_SWEEP_STATE
   let sweepRun: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | undefined
@@ -43,6 +45,11 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
       if (enabled()) consider(event.data, scope.signal)
     }),
     input.sdk.event.on("permission.replied", (event) => dispatch(event.data.requestID, { type: "resolved" })),
+    input.sdk.event.on("form.created", (event) => {
+      if (enabled()) considerForm(event.data.form, scope.signal)
+    }),
+    input.sdk.event.on("form.replied", (event) => autoApprovedForms.delete(event.data.id)),
+    input.sdk.event.on("form.cancelled", (event) => autoApprovedForms.delete(event.data.id)),
   ]
 
   onCleanup(() => {
@@ -72,6 +79,8 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
 
     for (const session of input.data.session.list()) {
       for (const request of input.data.session.permission.list(session.id) ?? []) approve(request)
+
+      for (const form of input.data.session.form.list(session.id) ?? []) approveForm(form)
     }
   })
 
@@ -267,6 +276,28 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
   function approve(permission: PermissionRequest, projectID = input.data.session.get(permission.sessionID)?.projectID) {
     if (permission.metadata?.required === true || !covers(projectID)) return
     dispatch(permission.id, { type: "approve", sessionID: permission.sessionID, projectID, runId: uuid() })
+  }
+
+  function considerForm(form: FormInfo, signal: AbortSignal) {
+    if (!MediaGate.readAutoApproveAnswer(form.metadata) || form.sessionID === "global") return
+
+    if (covers(undefined) || input.data.session.get(form.sessionID)) return approveForm(form)
+    void input.sdk.api.session
+      .get({ sessionID: form.sessionID }, { signal })
+      .then((session) => {
+        if (!signal.aborted) approveForm(form, session.projectID)
+      })
+      .catch(() => undefined)
+  }
+
+  function approveForm(form: FormInfo, projectID = input.data.session.get(form.sessionID)?.projectID) {
+    const answer = MediaGate.readAutoApproveAnswer(form.metadata)
+
+    if (!answer || form.sessionID === "global" || !covers(projectID) || autoApprovedForms.has(form.id)) return
+    autoApprovedForms.add(form.id)
+    void input.data.session.form.reply({ sessionID: form.sessionID, formID: form.id, answer }).catch(() => {
+      autoApprovedForms.delete(form.id)
+    })
   }
 
   return {

@@ -2,6 +2,7 @@ export * as ConfigExperimental from "./experimental.js"
 
 import { Record, Schema } from "effect"
 import { Machine } from "../machine.js"
+import { MediaGate } from "../media-gate.js"
 import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
@@ -33,6 +34,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
         description:
           "Default model for the generate_video tool when the agent doesn't choose one, as providerID/modelID. Falls back to automatic selection when it isn't available.",
       }),
+      remote_policy: MediaGate.RemotePolicy.pipe(optional).annotate({
+        description:
+          'Policy for remote video generation APIs: "ask" (default, prompt for approval or local fallback), "local_only" (always force local models), or "allow".',
+      }),
     }),
   ])
     .pipe(optional)
@@ -50,6 +55,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       model: ConfigModel.Selection.pipe(optional).annotate({
         description:
           "Default model for the generate_image tool when the agent doesn't choose one, as providerID/modelID. Falls back to automatic selection when it isn't available.",
+      }),
+      remote_policy: MediaGate.RemotePolicy.pipe(optional).annotate({
+        description:
+          'Policy for remote image generation APIs: "ask" (default, prompt for approval or local fallback), "local_only" (always force local models), or "allow".',
       }),
     }),
   ])

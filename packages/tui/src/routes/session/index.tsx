@@ -15,6 +15,7 @@ import {
 import path from "node:path"
 import { EOL, tmpdir } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
+import { MediaGate } from "@opencode/schema/media-gate"
 import { useRoute, useRouteData } from "../../context/route"
 import { createStore, reconcile } from "solid-js/store"
 import { useData } from "../../context/data"
@@ -240,13 +241,18 @@ export function Session(props: {
     const requests = promptedPermissions()
     return requests.find((request) => request.id === previous?.id) ?? requests[0]
   })
-  const forms = createMemo(() => {
+  const allForms = createMemo(() => {
     const global = data.session.form.list("global", location()) ?? []
     if (session()?.parentID) return global
     return [route.sessionID, ...descendantSessionIDs()]
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
+  const forms = createMemo(() =>
+    local.permission.mode === "autoaccept"
+      ? allForms().filter((form) => !MediaGate.readAutoApproveAnswer(form.metadata))
+      : allForms(),
+  )
   const pendingUsers = createMemo(() =>
     data.session.pending.list(route.sessionID).flatMap((item) => (item.type === "user" ? [item] : [])),
   )
@@ -309,6 +315,7 @@ export function Session(props: {
   const toast = useToast()
   const restorePrompt = usePromptRestore()
   const autoApproved = new Set<string>()
+  const autoApprovedForms = new Set<string>()
   createEffect(() => {
     if (local.permission.mode !== "autoaccept") return
     permissions().forEach((request) => {
@@ -322,6 +329,17 @@ export function Session(props: {
         })
         .catch((error) => {
           autoApproved.delete(request.id)
+          toast.error(error)
+        })
+    })
+    allForms().forEach((form) => {
+      const answer = MediaGate.readAutoApproveAnswer(form.metadata)
+      if (!answer || autoApprovedForms.has(form.id)) return
+      autoApprovedForms.add(form.id)
+      void data.session.form
+        .reply({ sessionID: form.sessionID, formID: form.id, answer }, form.location)
+        .catch((error) => {
+          autoApprovedForms.delete(form.id)
           toast.error(error)
         })
     })

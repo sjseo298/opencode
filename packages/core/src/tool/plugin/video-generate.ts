@@ -5,17 +5,20 @@ import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import type { VideoID } from "@opencode/schema/generate"
-import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
+import { MediaRemoteGate } from "../media-remote-gate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { Form } from "../../form.js"
 import { BlobStore } from "../../blob-store.js"
 import { Job } from "../../job.js"
+import { Location } from "../../location.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
+import { Provider } from "../../provider.js"
 import { ProviderRefresh } from "../../plugin/provider/refresh.js"
 import { Session } from "../../session.js"
 import { BackgroundResult } from "../../session/background-result.js"
@@ -38,6 +41,7 @@ const URL_TYPES: Record<string, string> = {
 
 export const description = [
   "Generates a video from a prompt, optionally starting or ending on given images and guided by reference images, videos or audio.",
+  "You MUST always pass `model` explicitly (`providerID/modelID`) so you consciously know which local or remote AI model you are invoking. Look up available models first with the models tool using type: \"video\".",
   "Only call this when the user asks for a video: videos are slow and expensive.",
   "It runs in the background, and you are notified with every saved file when it finishes. Never poll, sleep, or check for the file while you wait.",
   "Local video providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows with resolution and duration; tell the user a local job may take a long time.",
@@ -73,13 +77,13 @@ export const Input = Schema.Struct({
   sound: Schema.optionalKey(Schema.Boolean).annotate({
     description: "Whether the video has generated sound. Unset uses the model's default.",
   }),
-  model: Schema.optionalKey(Schema.String).annotate({
+  model: Schema.String.check(Schema.isMinLength(1)).annotate({
     description:
-      'NEVER set this unless the user explicitly asks for a particular video model. The value is written as "providerID/modelID". Do not guess the ID: look it up with the models tool using type: "video", filtering to your own provider first.',
+      'REQUIRED. Exact video model to use as "providerID/modelID". Never guess: look it up with the models tool using type: "video", preferring local providers (e.g. llamacpp) unless remote is requested.',
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the video, relative to the session directory or absolute, usually ending in .mp4. An existing file is overwritten. Further videos from the same job go next to it with -1, -2, … before the extension. Defaults to a new file in the session's temp folder.",
+      "Where to save the video, relative to the session repository or absolute, usually ending in .mp4. An existing file is overwritten. Further videos from the same job go next to it with -1, -2, … before the extension. Defaults to OPENCODE_MEDIA_DIR (if set), otherwise the machine's Downloads folder (XDG_DOWNLOAD_DIR or ~/Downloads), or the current repository directory.",
   }),
 })
 
@@ -229,13 +233,15 @@ export const Plugin = {
     const environment = yield* Environment.Service
     const videos = yield* VideoGeneration.Service
     const blobs = yield* BlobStore.Service
-    const global = yield* Global.Service
     const jobs = yield* Job.Service
+    const location = yield* Location.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
+    const providers = yield* Provider.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
+    const forms = yield* Form.Service
 
     const resolveModel = Effect.fn("VideoGenerateTool.resolveModel")(function* (
       input: string | undefined,
@@ -254,7 +260,7 @@ export const Plugin = {
           available.find((model) => model.providerID === providerID) ??
           available[0]
         if (!model) return yield* new ToolFailure({ message: "No video model is available." })
-        return model
+        return { model, available }
       }
       const ref = yield* Effect.try({
         try: () => Model.Ref.parse(input),
@@ -265,7 +271,7 @@ export const Plugin = {
         return yield* new ToolFailure({
           message: `Model "${ref.providerID}/${ref.id}" is not an available video model. Use the models tool with type: "video" to see what is available.`,
         })
-      return model
+      return { model, available }
     })
 
     // URLs go to the provider as they are, which most video APIs prefer; local files are read and sent inline.
@@ -351,7 +357,19 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const model = yield* resolveModel(input.model, context.sessionID)
+              const resolved = yield* resolveModel(input.model, context.sessionID)
+              const gated = yield* MediaRemoteGate.enforce(
+                {
+                  kind: "video",
+                  model: resolved.model,
+                  available: resolved.available,
+                  prompt: input.prompt,
+                  sessionID: context.sessionID,
+                  tool: { messageID: context.messageID, id: context.id },
+                },
+                { config, forms, providers, sessions },
+              )
+              const model = gated.model
               const ref = `${model.providerID}/${model.id}`
               if (input.aspect !== undefined && !Schema.is(VideoAspectRatio)(input.aspect))
                 return yield* new ToolFailure({
@@ -413,7 +431,8 @@ export const Plugin = {
                 },
               )
               const id = started.id
-              const file = target?.absolute ?? path.join(global.tmp, "videos", context.sessionID, `${id}.mp4`)
+              const file =
+                target?.absolute ?? path.join(MediaRemoteGate.defaultMediaOutputDir(location.directory), `${id}.mp4`)
               yield* track({
                 jobs,
                 sessions,
@@ -440,8 +459,7 @@ export const Plugin = {
               })
               return {
                 output: [
-                  // The model is named only when the tool picked it.
-                  `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
+                  `Video job ${id} started in the background with ${ref}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.${gated.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",

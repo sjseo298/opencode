@@ -39,7 +39,7 @@ export const make = createLocalProviderPlugin({
     // The sd engine (stable-diffusion.cpp) generates and edits images; the proxy routes both
     // /v1/images/generations and /v1/images/edits, taking a single source image for edits.
     if (!encoderChat && (item.engine === "sd" || item.output_modalities?.includes("image")))
-      return { id: item.id, name: item.name || item.id, type: "image", vision: true }
+      return { id: item.id, name: item.name || item.id, type: "image", vision: item.has_vision ?? true }
     // Decision-only models answer through /v1/systemone; granite-switch hybrids stay chat.
     const modalities = item.output_modalities ?? []
     const decision = modalities.includes("decisions") && !modalities.includes("text")

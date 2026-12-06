@@ -2255,6 +2255,7 @@ export function make(options: ClientOptions) {
                 compaction: input?.["compaction"],
                 objectives: input?.["objectives"],
                 alibaba: input?.["alibaba"],
+                experimental: input?.["experimental"],
               },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
