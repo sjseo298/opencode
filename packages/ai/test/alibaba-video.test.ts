@@ -1,15 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Auth, Media, VideoClient, ai } from "../src/effect.js"
-import { AlibabaVideo } from "../src/protocols/alibaba-video.js"
+import { AI, Media, ai } from "../src/effect.js"
+import { Alibaba } from "../src/providers/alibaba.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const configure = (id: string) =>
-  AlibabaVideo.model({ id, auth: Auth.bearer("test"), baseURL: "https://dashscope.test" })
+const alibaba = Alibaba.alibaba({ apiKey: "test", baseURL: "https://dashscope.test" })
+const configure = (id: string) => alibaba.video(id)
 const t2v = configure("happyhorse-1.1-t2v")
 const i2v = configure("happyhorse-1.1-i2v")
 const r2v = configure("happyhorse-1.1-r2v")
@@ -46,13 +46,12 @@ describe("Alibaba Video / start", () => {
         .start({
           model: t2v,
           prompt: "Make the water crash down",
-          duration: "5 seconds",
+          duration: 5,
           aspect: "16:9",
           resolution: "720p",
           sound: true,
-          providerOptions: { watermark: false, seed: 42, future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          native: { watermark: false, seed: 42, future_option: true },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(
@@ -97,7 +96,7 @@ describe("Alibaba Video / start", () => {
           start: Media.fromDataUrl("data:image/png;base64,AQID"),
           aspect: "auto",
           resolution: "720p",
-          duration: "5 seconds",
+          duration: 5,
         },
       ])
       expect(requests[0].body).toEqual({
@@ -141,7 +140,7 @@ describe("Alibaba Video / start", () => {
   it.effect("merges the http body overlay into parameters", () =>
     Effect.gen(function* () {
       const requests = yield* sent([
-        { model: t2v, providerOptions: { watermark: false }, http: { body: { parameters: { watermark: true } } } },
+        { model: t2v, native: { watermark: false }, http: { body: { parameters: { watermark: true } } } },
       ])
       expect(requests[0].body.parameters).toEqual({ watermark: true })
     }),
@@ -284,7 +283,7 @@ describe("Alibaba Video / status, result and cancel", () => {
   it.effect("reads statuses from a JSON round-tripped token and keeps unknown ones running", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const raw: unknown = id
+      const raw = id
       const statuses = yield* Effect.forEach(
         ["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELED", "UNKNOWN", "SOMETHING_NEW"],
         (task_status) =>
@@ -317,15 +316,15 @@ describe("Alibaba Video / status, result and cancel", () => {
   it.effect("returns the finished video with a 24-hour URL, usage and metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(t2v, id)
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "url",
         url: "https://cdn.dashscope.test/out.mp4",
         mediaType: "video/mp4",
         expiresAt: 24 * 60 * 60 * 1000,
       })
-      expect(response.video.info).toEqual({ durationSeconds: 5 })
-      expect(response.usage).toEqual({ type: "seconds", seconds: 5 })
-      expect(response.providerMetadata?.alibaba).toMatchObject({
+      expect(response.videos[0].info).toEqual({ durationSeconds: 5 })
+      expect(response.usage).toEqual({ video: { output: { seconds: 5 } } })
+      expect(response.native?.alibaba).toMatchObject({
         taskID: "task_1",
         requestID: "req_1",
         output: { task_status: "SUCCEEDED", video_url: "https://cdn.dashscope.test/out.mp4" },
@@ -338,7 +337,7 @@ describe("Alibaba Video / status, result and cancel", () => {
     Effect.gen(function* () {
       const response = yield* ai.video.result(t2v, id)
       expect(response.usage).toBeUndefined()
-      expect(response.video.info).toBeUndefined()
+      expect(response.videos[0].info).toBeUndefined()
     }).pipe(
       Effect.provide(
         layer((input) =>

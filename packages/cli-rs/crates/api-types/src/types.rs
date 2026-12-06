@@ -11090,6 +11090,7 @@ string_type!(BlobListCursor, "`Blob.ListCursor`");
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalBlobListInput {
     pub session_id: Option<SessionID>,
+    pub mime: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<BlobListCursor>,
 }
@@ -11475,6 +11476,8 @@ pub struct AutomationInfo {
     pub last_outcome: Option<AutomationOutcome>,
     #[serde(rename = "lastOutput", default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,
     pub time: BlobImageTime,
@@ -12005,10 +12008,27 @@ pub struct MachineUpdateResult {
 /// Output of `Client::experimental_machine_update`.
 pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
 
+/// Input of `Client::experimental_machine_file_ticket`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileTicketInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineFileTicket {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_file_ticket`.
+pub type ExperimentalMachineFileTicketOutput = MachineFileTicket;
+
 /// Input of `Client::experimental_machine_file_read`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalMachineFileReadInput {
     pub path: String,
+    pub ticket: Option<String>,
 }
 
 /// Input of `Client::experimental_machine_file_list`.
@@ -13758,6 +13778,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_repl: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_agents: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machines: Option<bool>,
@@ -13777,6 +13799,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub google_ai_plan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,18 +1,17 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schedule } from "effect"
-import { Auth, VideoClient, ai, type VideoModel, type VideoStatus } from "../../src/effect.js"
-import { AlibabaVideo } from "../../src/protocols/alibaba-video.js"
+import { AI, ai, type VideoModel, type VideoStatus } from "../../src/effect.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = (id: string) =>
-  AlibabaVideo.model({
-    id,
-    auth: Auth.bearer(process.env.DASHSCOPE_API_KEY ?? "fixture"),
-    baseURL: "https://dashscope-intl.aliyuncs.com",
-  })
+const alibaba = Alibaba.alibaba({
+  apiKey: process.env.DASHSCOPE_API_KEY ?? "fixture",
+  baseURL: "https://dashscope-intl.aliyuncs.com",
+})
+const model = (id: string) => alibaba.video(id)
 
 const recorded = recordedTests({
   prefix: "alibaba-video",
@@ -45,18 +44,18 @@ describe("Alibaba Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "4 seconds",
-          providerOptions: { watermark: false },
+          duration: 4,
+          native: { watermark: false },
         })
         const observed = yield* settle(t2v, job.id)
         expect(observed.map((status) => status.status)).toEqual(["running", "running", "completed"])
 
         const response = yield* ai.video.result(t2v, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source).toMatchObject({ type: "url", mediaType: "video/mp4" })
-        expect(response.video.expiresAt).toBeGreaterThan(0)
-        expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
-        expect(response.providerMetadata?.alibaba).toMatchObject({ taskID: job.id })
+        expect(response.videos[0].source).toMatchObject({ type: "url", mediaType: "video/mp4" })
+        expect(response.videos[0].expiresAt).toBeGreaterThan(0)
+        expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
+        expect(response.native?.alibaba).toMatchObject({ taskID: job.id })
       }),
     { timeout: 15 * 60 * 1000 },
   )
@@ -72,16 +71,16 @@ describe("Alibaba Video recorded", () => {
           prompt: "The tiger slowly turns its head and looks at the camera.",
           start: "https://dashscope.oss-cn-beijing.aliyuncs.com/images/tiger.png",
           resolution: "720p",
-          duration: "5 seconds",
+          duration: 5,
         })
         const observed = yield* settle(i2v, job.id)
         expect(observed.at(-1)?.status).toBe("completed")
 
         const response = yield* ai.video.result(i2v, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.usage).toEqual({ type: "seconds", seconds: 5 })
-        expect(response.providerMetadata?.alibaba).toMatchObject({ taskID: job.id })
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.usage).toEqual({ video: { output: { seconds: 5 } } })
+        expect(response.native?.alibaba).toMatchObject({ taskID: job.id })
       }),
     { timeout: 15 * 60 * 1000 },
   )
@@ -101,16 +100,16 @@ describe("Alibaba Video recorded", () => {
           ],
           aspect: "16:9",
           resolution: "720p",
-          duration: "5 seconds",
+          duration: 5,
         })
         const observed = yield* settle(r2v, job.id)
         expect(observed.at(-1)?.status).toBe("completed")
 
         const response = yield* ai.video.result(r2v, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.usage).toEqual({ type: "seconds", seconds: 5 })
-        expect(response.providerMetadata?.alibaba).toMatchObject({ taskID: job.id })
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.usage).toEqual({ video: { output: { seconds: 5 } } })
+        expect(response.native?.alibaba).toMatchObject({ taskID: job.id })
       }),
     { timeout: 15 * 60 * 1000 },
   )
@@ -154,7 +153,7 @@ describe("Alibaba Video recorded", () => {
 })
 
 describe("Alibaba Video rejections", () => {
-  const offline = VideoClient.layer.pipe(
+  const offline = AI.layer.pipe(
     Layer.provideMerge(dynamicResponse(() => Effect.die("an unsupported request reached the network"))),
   )
 

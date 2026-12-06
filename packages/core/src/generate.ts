@@ -198,7 +198,7 @@ export const layer = Layer.effect(
           n: input.n,
           aspect: input.aspect,
           resolution: input.resolution,
-          providerOptions: input.providerOptions,
+          native: input.providerOptions,
         })
         .pipe(
           Effect.provideService(AI.Service, llm),
@@ -222,7 +222,7 @@ export const layer = Layer.effect(
         ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
           : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.providerMetadata ? { native: plainJson(response.providerMetadata) } : {}),
+        ...(response.native ? { native: plainJson(response.native) } : {}),
       } satisfies ImageResult
     })
 
@@ -249,11 +249,11 @@ export const layer = Layer.effect(
       const usage = response.usage
       return {
         answers: response.answers,
-        ...(usage?.cost === undefined ? {} : { cost: Money.USD.make(usage.cost) }),
+        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
         ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
           ? {}
           : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.providerMetadata ? { native: plainJson(response.providerMetadata) } : {}),
+        ...(response.native ? { native: plainJson(response.native) } : {}),
       } satisfies DecisionResult
     })
 

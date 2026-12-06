@@ -1,10 +1,10 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { Usage, mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 // HappyHorse 1.1 runs one queued API: submit a synthesis job, then poll the task by its ID.
@@ -159,7 +159,7 @@ const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Re
             ratio: request.aspect === undefined || request.aspect === "auto" ? undefined : request.aspect,
             duration: request.duration,
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,
@@ -180,17 +180,16 @@ const decodeStart = Effect.fn("AlibabaVideo.decodeStart")(function* (
   if (code !== undefined) return yield* failed(output, code, output.value.message ?? undefined)
   const taskID = output.value.output?.task_id ?? ""
   if (taskID === "") return yield* output.invalid(`${route.name} returned no task_id`)
-  return { token: taskID, status: { id: taskID, status: "running" as const } }
+  return { token: taskID, status: { status: "running" as const } }
 })
 
 const decodeTask = route.decodeJson(TaskResponse)
 
 const decodeStatus = Effect.fn("AlibabaVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTask(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.output.task_status ?? "") }
+  return MediaProtocol.status(STATUS, output.value.output.task_status ?? "")
 })
 
 const decodeResult = Effect.fn("AlibabaVideo.decodeResult")(function* (
@@ -216,7 +215,7 @@ const decodeResult = Effect.fn("AlibabaVideo.decodeResult")(function* (
       }),
     ],
     usage: total === undefined ? undefined : new Usage({ video: { output: { seconds: total } } }),
-    providerMetadata: {
+    native: {
       alibaba: {
         taskID: context.token,
         requestID: output.value.request_id ?? undefined,
@@ -242,17 +241,15 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   // Model Studio documents no cancel call; VideoClient reports UnsupportedOperation.
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  VideoModel.fromRoute<AlibabaVideoOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: PATH,
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "alibaba-video",
+  kind: "video",
+  protocol,
+  path: PATH,
+})
 
 export const AlibabaVideo = {
   protocol,
-  model,
+  api,
 } as const
