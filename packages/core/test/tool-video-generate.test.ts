@@ -169,7 +169,7 @@ const configure = (video_generate: ConfigExperimental.Info["video_generate"], ma
   })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === VideoGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) => tools.some((tool) => tool.name === VideoGenerateTool.name && tool.options?.codemode === false)),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>

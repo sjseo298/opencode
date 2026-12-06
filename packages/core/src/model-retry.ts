@@ -88,6 +88,8 @@ export const policy = Effect.gen(function* () {
     })
 })
 
+const NON_RETRYABLE_PROVIDER_ERROR = /image input is not supported|need to provide the mmproj|vision.*not supported/i
+
 /** Retry a buffered model call from scratch; failed attempts never contribute to its returned output. */
 export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
   Effect.gen(function* () {
@@ -95,7 +97,10 @@ export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
     while (true) {
       const result = yield* Effect.result(effect)
       if (result._tag === "Success") return result.success
-      const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable })
+      const nonRetryable =
+        result.failure.reason._tag === "ProviderInternal" &&
+        NON_RETRYABLE_PROVIDER_ERROR.test(result.failure.reason.message)
+      const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable && !nonRetryable })
       if (!decision?.retry) return yield* result.failure
       yield* Effect.sleep(Duration.millis(decision.delay))
     }

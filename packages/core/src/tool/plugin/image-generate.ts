@@ -6,7 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { MediaGate } from "@opencode/schema/media-gate"
-import { Duration, Effect, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Fiber, Schedule, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { MediaRemoteGate } from "../media-remote-gate.js"
@@ -54,7 +54,7 @@ export const description = [
   "You MUST always pass `model` explicitly (`providerID/modelID` or `providerID/modelID#variant`) so you consciously know which local or remote AI model you are invoking. Look up available models first with the models tool using type: \"image\".",
   "Only call this when the user asks you to create or edit an image. If you think an image would help but the user didn't ask for one, ask them first instead of generating it.",
   "Each call makes one image. For several images, call it once per image.",
-  "Set width and height together (e.g. both 512) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omit both to use the model's default size.",
+  "Set width and height together (e.g. both 512 or 768) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omitting both defaults to 1024x1024, which takes ~5-6 minutes on local SD — prefer 512x512 or 768x768 for faster local iterations unless the user asks for high resolution.",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
   "Local image providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. If the user later asks for a status update on a running local job, you can check its progress and ETA with experimental_image_progress — do not call it right after starting the job.",
   "Don't repeat a request unless the user asks.",
@@ -145,23 +145,38 @@ export const Plugin = {
             : "doesn't accept input images"
         return { model, available, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
       }
+      const formatPool = (pool: readonly Model.Info[]) =>
+        MediaRemoteGate.formatAvailableModels(pool.slice(0, 10), providers, "image").pipe(
+          Effect.map((listed) => {
+            const more = pool.length - Math.min(pool.length, 10)
+            return listed
+              ? ` Available (prefer local): ${listed}${more > 0 ? ` (+${more} more; use the models tool with type: "image")` : ""}.`
+              : ' Use the models tool with type: "image" to see what is available.'
+          }),
+        )
+
       const ref = yield* Effect.try({
         try: () => Model.Ref.parse(input),
-        catch: () =>
-          new ToolFailure({
-            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-          }),
-      })
+        catch: () => undefined,
+      }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.flatMap((parsed) =>
+          parsed
+            ? Effect.succeed(parsed)
+            : formatPool(images ? available.filter(acceptsImages) : available).pipe(
+                Effect.flatMap(
+                  (hint) =>
+                    new ToolFailure({
+                      message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".${hint}`,
+                    }),
+                ),
+              ),
+        ),
+      )
       const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
       if (model === undefined) {
         const candidates = images ? available.filter(acceptsImages) : available
-        const pool = candidates.length > 0 ? candidates : available
-        const listed = pool.slice(0, 10).map((item) => `${item.providerID}/${item.id}`)
-        const more = pool.length - listed.length
-        const hint =
-          listed.length > 0
-            ? ` Available: ${listed.join(", ")}${more > 0 ? ` (+${more} more; use the models tool with type: "image")` : ""}.`
-            : ' Use the models tool with type: "image" to see what is available.'
+        const hint = yield* formatPool(candidates.length > 0 ? candidates : available)
         return yield* new ToolFailure({
           message: `Model "${ref.providerID}/${ref.id}" is not an available image model.${hint}`,
         })
@@ -181,6 +196,17 @@ export const Plugin = {
               ? `Model "${ref.providerID}/${ref.id}" does not accept input images, and no available image model does.`
               : `Model "${ref.providerID}/${ref.id}" does not accept input images. Image models that do: ${capable.map((model) => `${model.providerID}/${model.id}`).join(", ")}.`,
         })
+      }
+      if (images && !MediaGate.isEditImageModel(model) && (yield* MediaRemoteGate.isLocalProvider(providers, model.providerID))) {
+        const editModels = available.filter(
+          (candidate) =>
+            candidate.providerID === model.providerID && acceptsImages(candidate) && MediaGate.isEditImageModel(candidate),
+        )
+        if (editModels.length > 0) {
+          return yield* new ToolFailure({
+            message: `Model "${ref.providerID}/${ref.id}" is a creation model, not an image-editing model. For editing existing images on ${model.providerID}, use: ${editModels.map((item) => `${item.providerID}/${item.id}`).join(", ")}.`,
+          })
+        }
       }
       return { model, variant: ref.variant, available }
     })
@@ -292,7 +318,7 @@ export const Plugin = {
         if (!enabled || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: false },
           description,
           input: Input,
           output: Output,
@@ -323,6 +349,8 @@ export const Plugin = {
               const variant = gated.variant
               const note = `${resolved.note ?? ""}${gated.note ?? ""}`
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
+              const id = `image_${Identifier.create(false)}`
+              const notificationID = SessionMessage.ID.create()
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
               const stem = target
@@ -332,7 +360,7 @@ export const Plugin = {
                   )
                 : path.join(
                     MediaRemoteGate.defaultMediaOutputDir(location.directory),
-                    `image_${Identifier.create(false)}`,
+                    MediaRemoteGate.defaultMediaFilename(input.prompt, id),
                   )
               const base = target ? FileAccess.parent(target) : undefined
               const stemProbe =
@@ -368,8 +396,49 @@ export const Plugin = {
                 yield* http.execute(HttpClientRequest.post(`${baseURL.replace(/\/+$/, "")}/images/cancel`))
               }).pipe(Effect.ignore)
 
+              const pollLocalProgress = Effect.gen(function* () {
+                if (model.providerID !== "llamacpp" || !jobs.updateProgress) return
+                const provider = yield* providers.get(Provider.ID.make("llamacpp"))
+                const baseURL = typeof provider?.settings?.baseURL === "string" ? provider.settings.baseURL : undefined
+                if (!baseURL) return
+                const url = `${baseURL.replace(/\/+$/, "")}/images/progress`
+                const ProgressBody = Schema.Struct({
+                  active: Schema.Boolean,
+                  progress: Schema.optional(
+                    Schema.Struct({
+                      step: Schema.optional(Schema.Number),
+                      total_steps: Schema.optional(Schema.Number),
+                      fraction: Schema.optional(Schema.Number),
+                      eta_s: Schema.optional(Schema.Number),
+                    }),
+                  ),
+                })
+                const tick = http.execute(HttpClientRequest.get(url)).pipe(
+                  Effect.flatMap(HttpClientResponse.filterStatusOk),
+                  Effect.flatMap(HttpClientResponse.schemaBodyJson(ProgressBody)),
+                  Effect.flatMap((body) => {
+                    if (!body.active || !body.progress) return Effect.void
+                    const p = body.progress
+                    const parts = [
+                      p.step !== undefined && p.total_steps !== undefined ? `step ${p.step}/${p.total_steps}` : "",
+                      p.fraction !== undefined ? `${Math.round(p.fraction * 100)}%` : "",
+                      p.eta_s !== undefined ? `ETA ~${Math.round(p.eta_s)}s` : "",
+                    ].filter(Boolean)
+                    if (parts.length === 0) return Effect.void
+                    return jobs.updateProgress!({
+                      id,
+                      title: `${input.prompt} (${parts.join(" · ")})`,
+                      metadata: { progress: p },
+                    })
+                  }),
+                  Effect.ignore,
+                )
+                yield* tick.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(8))))
+              })
+
               // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
               const run = Effect.gen(function* () {
+                const progressFiber = yield* Effect.forkDetach(pollLocalProgress)
                 const result = yield* generate
                   .image({
                     model: Model.Ref.make({
@@ -392,6 +461,7 @@ export const Plugin = {
                           Effect.andThen(Effect.fail(new Error("Image generation timed out after 30 minutes."))),
                         ),
                     }),
+                    Effect.ensuring(Fiber.interrupt(progressFiber)),
                   )
                 const image = result.images[0]
                 if (!image) return yield* Effect.fail(new Error(`${ref} returned no image.`))
@@ -439,14 +509,24 @@ export const Plugin = {
                   sd?.duration_s !== undefined
                     ? ` Took ${Math.round(sd.duration_s)}s${sd.steps !== undefined ? `, ${sd.steps} steps` : ""}${sd.seconds_per_step !== undefined ? ` (${sd.seconds_per_step.toFixed(1)}s/step)` : ""}.`
                     : ""
-                return `Image request finished. Saved image: ${saved} (${ref}).${timing}\nUse the read tool on this path to view the image.`
+                const sessionInfo = yield* sessions
+                  .get(context.sessionID)
+                  .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
+                const chatModel = sessionInfo?.model
+                  ? (yield* models.available(["chat"])).find(
+                      (item) => item.providerID === sessionInfo.model?.providerID && item.id === sessionInfo.model?.id,
+                    )
+                  : undefined
+                const viewHint =
+                  chatModel && !acceptsImages(chatModel)
+                    ? "Share this file path with the user so they can open it. Do NOT call the read tool on this image because your active chat model does not support image input."
+                    : "Use the read tool on this path to view the image."
+                return `Image request finished. Saved image: ${saved} (${ref}).${timing}\n${viewHint}`
               }).pipe(
                 Effect.onInterrupt(() => cancelLocalBackend),
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
               )
-              const id = `image_${Identifier.create(false)}`
-              const notificationID = SessionMessage.ID.create()
               yield* jobs.start({
                 id,
                 notificationID,

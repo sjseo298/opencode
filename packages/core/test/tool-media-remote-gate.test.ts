@@ -267,6 +267,36 @@ describe("MediaRemoteGate", () => {
       expect(MediaRemoteGate.defaultMediaOutputDir(repoDir, { OPENCODE_MEDIA_DIR: "/tmp/custom-media" })).toBe(
         path.resolve("/tmp/custom-media"),
       )
+      const filename = MediaRemoteGate.defaultMediaFilename(
+        "Neon cyberpunk sunset over mountains!",
+        "image_abcdef123456",
+        new Date(2026, 11, 6, 8, 51, 33),
+      )
+      expect(filename).toBe("20261206-085133-neon-cyberpunk-sunset-over-mountains-123456")
+    }),
+  )
+
+  it.live("lists local models first on invalid model errors and rejects local creation model when editing", () =>
+    Effect.gen(function* () {
+      yield* addModel("openai", "gpt-image-1", "image", { acceptsImages: true })
+      yield* addModel("llamacpp", "sd/flux3-klein-uncensored.json", "image", { acceptsImages: true })
+      yield* addModel("llamacpp", "sd/qwen-image-edit-2511-uncensored.json", "image", { acceptsImages: true })
+      const { run, location } = yield* setup("llamacpp")
+      yield* Effect.promise(() => fs.writeFile(path.join(location.directory, "src.png"), Buffer.from(PNG, "base64")))
+
+      const invalid = yield* run(ImageGenerateTool.name, { prompt: "a cat", model: "llamacpp" })
+      expect(invalid.status).toBe("error")
+      expect(invalid.error?.message).toContain(
+        "Available (prefer local): llamacpp/sd/flux3-klein-uncensored.json [local, create], llamacpp/sd/qwen-image-edit-2511-uncensored.json [local, edit], openai/gpt-image-1 [remote, create].",
+      )
+
+      const wrongMode = yield* run(ImageGenerateTool.name, {
+        prompt: "edit sky",
+        images: ["src.png"],
+        model: "llamacpp/sd/flux3-klein-uncensored.json",
+      })
+      expect(wrongMode.status).toBe("error")
+      expect(wrongMode.error?.message).toContain("llamacpp/sd/qwen-image-edit-2511-uncensored.json")
     }),
   )
 

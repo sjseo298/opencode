@@ -172,6 +172,11 @@ export type BackgroundAllInput = {
 export interface Interface {
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
+  readonly updateProgress?: (input: {
+    readonly id: string
+    readonly title?: string
+    readonly metadata?: Record<string, unknown>
+  }) => Effect.Effect<void>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
   readonly background: (id: string) => Effect.Effect<Info | undefined>
@@ -806,9 +811,28 @@ export const make = Effect.gen(function* () {
     db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie, Effect.asVoid),
   )
 
+  const updateProgress: NonNullable<Interface["updateProgress"]> = Effect.fn("Job.updateProgress")(
+    function* (input) {
+      const nextItem = yield* SynchronizedRef.modify(state.jobs, (jobs) => {
+        const current = jobs.get(input.id)
+        if (!current || current.info.status !== "running") return [undefined, jobs]
+        const info: Info = {
+          ...current.info,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.metadata !== undefined
+            ? { metadata: { ...(current.info.metadata ?? {}), ...input.metadata } }
+            : {}),
+        }
+        return [listed(info, current.recovery), new Map(jobs).set(input.id, { ...current, info })]
+      })
+      if (nextItem) yield* updated(nextItem)
+    },
+  )
+
   return Service.of({
     get,
     start,
+    updateProgress,
     wait,
     block,
     background,

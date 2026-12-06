@@ -262,15 +262,36 @@ export const Plugin = {
         if (!model) return yield* new ToolFailure({ message: "No video model is available." })
         return { model, available }
       }
+      const formatPool = (pool: readonly Model.Info[]) =>
+        MediaRemoteGate.formatAvailableModels(pool.slice(0, 10), providers, "video").pipe(
+          Effect.map((listed) =>
+            listed
+              ? ` Available (prefer local): ${listed}.`
+              : ' Use the models tool with type: "video" to see what is available.',
+          ),
+        )
       const ref = yield* Effect.try({
         try: () => Model.Ref.parse(input),
-        catch: () => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".` }),
-      })
+        catch: () => undefined,
+      }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.flatMap((parsed) =>
+          parsed
+            ? Effect.succeed(parsed)
+            : formatPool(available).pipe(
+                Effect.flatMap(
+                  (hint) => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".${hint}` }),
+                ),
+              ),
+        ),
+      )
       const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
+      if (model === undefined) {
+        const hint = yield* formatPool(available)
         return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available video model. Use the models tool with type: "video" to see what is available.`,
+          message: `Model "${ref.providerID}/${ref.id}" is not an available video model.${hint}`,
         })
+      }
       return { model, available }
     })
 
@@ -351,7 +372,7 @@ export const Plugin = {
         if (!enabled || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: false },
           description,
           input: Input,
           output: Output,
@@ -432,7 +453,11 @@ export const Plugin = {
               )
               const id = started.id
               const file =
-                target?.absolute ?? path.join(MediaRemoteGate.defaultMediaOutputDir(location.directory), `${id}.mp4`)
+                target?.absolute ??
+                path.join(
+                  MediaRemoteGate.defaultMediaOutputDir(location.directory),
+                  `${MediaRemoteGate.defaultMediaFilename(input.prompt, id)}.mp4`,
+                )
               yield* track({
                 jobs,
                 sessions,

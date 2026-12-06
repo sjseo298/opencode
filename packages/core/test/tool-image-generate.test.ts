@@ -170,7 +170,7 @@ const configure = (image_generate: ConfigExperimental.Info["image_generate"], ma
   })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === false)),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>
@@ -468,7 +468,10 @@ describe("generate_image", () => {
       yield* Effect.promise(() => fs.writeFile(path.join(directory, "in.png"), Buffer.from(PNG, "base64")))
 
       expect(failure(yield* run({ prompt: "x", model: "test/missing" }))).toBe(
-        'Model "test/missing" is not an available image model. Use the models tool with type: "image" to see what is available.',
+        'Model "test/missing" is not an available image model. Available (prefer local): test/text-only [remote, create], other/editor [remote, create].',
+      )
+      expect(failure(yield* run({ prompt: "x", model: "test/missing", images: ["in.png"] }))).toBe(
+        'Model "test/missing" is not an available image model. Available (prefer local): other/editor [remote, create].',
       )
       expect(failure(yield* run({ prompt: "x", model: "test/text-only", images: ["in.png"] }))).toBe(
         'Model "test/text-only" does not accept input images. Image models that do: other/editor.',

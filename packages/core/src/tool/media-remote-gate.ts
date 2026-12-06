@@ -65,6 +65,41 @@ function isExistingDirectory(dir: string): boolean {
   }
 }
 
+/** Builds a readable filename stem like `20261206-085133-bulma-cyberpunk-a1b2c3` when `path` is omitted. */
+export function defaultMediaFilename(prompt: string, fallbackID: string, now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0")
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  const slug = prompt
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36)
+    .replace(/-+$/g, "")
+  const shortID = fallbackID.replace(/[^a-zA-Z0-9]/g, "").slice(-6) || "media"
+  return slug ? `${stamp}-${slug}-${shortID}` : `${stamp}-${shortID}`
+}
+
+/** Formats available media models with local providers first and explicit `[local]`/`[remote]` + `[create]`/`[edit]` tags. */
+export const formatAvailableModels = Effect.fn("MediaRemoteGate.formatAvailableModels")(function* (
+  available: readonly Model.Info[],
+  providers: Pick<Provider.Interface, "get">,
+  kind: MediaGate.MediaKind,
+) {
+  const tagged = yield* Effect.forEach(available, (model) =>
+    Effect.gen(function* () {
+      const local = yield* isLocalProvider(providers, model.providerID)
+      const ref = `${model.providerID}/${model.id}`
+      const role = kind === "image" ? (MediaGate.isEditImageModel(model) ? ", edit" : ", create") : ""
+      return { local, text: `${ref} [${local ? "local" : "remote"}${role}]` }
+    }),
+  )
+  return [...tagged.filter((item) => item.local), ...tagged.filter((item) => !item.local)]
+    .map((item) => item.text)
+    .join(", ")
+})
+
 export interface EnforceResult {
   readonly model: Model.Info
   readonly variant?: Model.VariantID

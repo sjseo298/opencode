@@ -328,7 +328,11 @@ export const layer = Layer.effect(
         start: (input) =>
           credentials(
             assertNotBlockedByLocalOnly(input.model, "video").pipe(
-              Effect.andThen(video(input.model, (model) => ai.video.start({ ...input, model }))),
+              Effect.andThen(
+                video(input.model, (model) =>
+                  ai.video.start({ ...input, model, http: { timeout: { headers: 1_800_000, total: 1_800_000 } } }),
+                ),
+              ),
             ),
           ),
         status: (model, id) => credentials(video(model, (resolved) => ai.video.status(resolved, id))),
