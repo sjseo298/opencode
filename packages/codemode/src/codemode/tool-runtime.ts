@@ -196,6 +196,7 @@ export type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
+  readonly directTools?: ReadonlySet<string>
 }
 
 export type SearchEntry = {
@@ -516,12 +517,13 @@ const toSearchEntry = <R>(visible: VisibleTool<R>, position: number): SearchEntr
   }
 }
 
-export const prepare = <R>(tools: Tools<R>): Prepared<R> => {
+export const prepare = <R>(tools: Tools<R>, directTools?: ReadonlySet<string>): Prepared<R> => {
   const root = toolTrie(tools)
   let searchIndex: ReadonlyArray<SearchEntry> | undefined
   let catalog: ReadonlyArray<ToolDescription> | undefined
   return {
     root,
+    ...(directTools === undefined ? {} : { directTools }),
     get catalog() {
       return (catalog ??= this.searchIndex.map((entry) => entry.description))
     },
@@ -552,11 +554,19 @@ const resolve = <R>(
   root: ToolNode<R>,
   path: ReadonlyArray<string>,
   index: ReadonlyArray<SearchEntry>,
+  directTools?: ReadonlySet<string>,
 ): Tool<R> | HostFailure => {
   const segments = canonicalSegments(path)
   const node = lookup(root, segments)
   if (node === undefined) {
     const name = segments.join(".")
+    if (directTools?.has(name)) {
+      return toolRuntimeError(
+        "UnknownTool",
+        `Tool '${name}' is a direct tool, not a Code Mode tool.`,
+        [`Call '${name}' directly as a normal tool call, outside execute.`],
+      )
+    }
     const ns = segments.length > 1 && root.children.has(segments[0]) ? segments[0] : undefined
     const closest = rank(
       ns ? index.filter((entry) => entry.description.path.startsWith(`${ns}.`)) : index,
@@ -903,7 +913,7 @@ export const globals = <R>(
         if (segments.length === 1 && segments[0] === "search" && lookup(root, segments) === undefined) {
           return searchAlias as Host.Fn<R>
         }
-        const found = resolve(root, path, prepared.searchIndex)
+        const found = resolve(root, path, prepared.searchIndex, prepared.directTools)
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
         return found instanceof HostFailure
           ? Host.fn(() => Effect.fail(found), { type: "async" })

@@ -30,7 +30,6 @@ export const Plugin = {
     yield* ctx.tool.transform((editor) => {
       editor.add({
         name,
-        options: { codemode: false },
         description,
         input: Schema.Struct({}),
         output: Progress,

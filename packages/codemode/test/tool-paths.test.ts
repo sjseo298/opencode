@@ -531,3 +531,56 @@ describe("unknown tool calls reject their promise", () => {
     ])
   })
 })
+
+describe("direct tool and bare identifier hints", () => {
+  const runtime = CodeMode.make({
+    tools: {
+      generate_image: Tool.make({
+        description: "Generate an image",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      }),
+      shop: {
+        list: Tool.make({
+          description: "List items",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.succeed("ok"),
+        }),
+      },
+    },
+    directTools: new Set(["shell", "objective_manage"]),
+  })
+
+  test("calling a direct tool on tools.* explains to call it outside execute", async () => {
+    const diagnostic = await failure(runtime, `return await tools.shell({})`)
+    expect(diagnostic.kind).toBe("UnknownTool")
+    expect(diagnostic.message).toContain("Tool 'shell' is a direct tool, not a Code Mode tool.")
+    expect(diagnostic.suggestions).toEqual(["Call 'shell' directly as a normal tool call, outside execute."])
+  })
+
+  test("calling a bare Code Mode tool suggests tools.<name>(...)", async () => {
+    const diagnostic = await failure(runtime, `return await generate_image({})`)
+    expect(diagnostic.message).toContain("ReferenceError: Unknown identifier 'generate_image'.")
+    expect(diagnostic.suggestions).toContain(
+      "Did you mean tools.generate_image(...)? Code Mode tools must be called on the `tools` object.",
+    )
+  })
+
+  test("referencing a bare Code Mode namespace suggests tools.<namespace>", async () => {
+    const diagnostic = await failure(runtime, `return await shop.list({})`)
+    expect(diagnostic.message).toContain("ReferenceError: Unknown identifier 'shop'.")
+    expect(diagnostic.suggestions).toContain(
+      "Did you mean tools.shop? Code Mode tool namespaces live on the `tools` object.",
+    )
+  })
+
+  test("calling a bare direct tool explains to call it outside execute", async () => {
+    const diagnostic = await failure(runtime, `return await objective_manage({})`)
+    expect(diagnostic.message).toContain("ReferenceError: Unknown identifier 'objective_manage'.")
+    expect(diagnostic.suggestions).toContain(
+      "'objective_manage' is a direct tool, not a Code Mode tool. Call it directly as a normal tool call, outside execute.",
+    )
+  })
+})

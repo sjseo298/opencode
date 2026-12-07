@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { diagnostic } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
-import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
+import { type Services, type ToolDescription, toolExpression, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
   formatLocation,
@@ -136,6 +136,8 @@ export type Session<R = never> = {
 export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
+  /** Names of direct (non-Code Mode) tools, used for actionable errors when called inside execute. */
+  directTools?: ReadonlySet<string>
   /** Hooks around every tool and extension call the program makes; see `Hooks`. */
   hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions>>
   /** Host functions and values exposed as globals, also importable by Node module name; see `Extension.make`. */
@@ -308,7 +310,7 @@ export function make<
   const Extensions extends ReadonlyArray<Extension> = [],
 >(options: Options<Provided, Extensions> = {}): Runtime<Environment<Provided, Extensions>> {
   type R = Environment<Provided, Extensions>
-  const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
+  const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>, options.directTools)
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
@@ -356,7 +358,7 @@ export function make<
     return made
   }
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
-    reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
+    reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }), prepared)
   return {
     get catalog() {
       return prepared.catalog
@@ -373,7 +375,7 @@ export function make<
         }),
       ),
     program,
-    resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state)),
+    resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state), prepared),
     experimental: {
       session: (bindings, sessionOptions) =>
         reportedSession(
@@ -382,18 +384,19 @@ export function make<
             runId: sessionOptions?.runId,
             store: sessionOptions?.store,
           }),
+          prepared,
         ),
       restore: (state, restoreOptions) =>
         Effect.map(
           runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
-          reportedSession,
+          (session) => reportedSession(session, prepared),
         ),
       resume: (state, restoreOptions) =>
         Effect.map(
           runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
           (resumed) => ({
-            session: reportedSession(resumed.session),
-            program: reported(resumed.program, restoreOptions?.runId),
+            session: reportedSession(resumed.session, prepared),
+            program: reported(resumed.program, prepared, restoreOptions?.runId),
           }),
         ),
     },
@@ -528,32 +531,57 @@ const extensionPlain = (value: Function): Host.Fn<unknown> => {
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>, runId?: string): Program<R, E> => ({
-  run: () => Effect.map(program.run(), (ended) => outcome(ended, runId)).pipe(Effect.scoped),
-  suspend: (options) => Effect.map(program.suspend(options), (ended) => outcome(ended, runId)),
+const reported = <R, E>(
+  program: Language.Program<R, E>,
+  prepared: ToolRuntime.Prepared<R>,
+  runId?: string,
+): Program<R, E> => ({
+  run: () => Effect.map(program.run(), (ended) => outcome(ended, prepared, runId)).pipe(Effect.scoped),
+  suspend: (options) => Effect.map(program.suspend(options), (ended) => outcome(ended, prepared, runId)),
 })
 
 // A run's outcome as Code Mode reports it: the tool calls in place of its metadata.
-const reportedSession = <R>(session: Language.Session<R>): Session<R> => ({
+const reportedSession = <R>(session: Language.Session<R>, prepared: ToolRuntime.Prepared<R>): Session<R> => ({
   eval: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    return Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(Effect.scoped)
+    return Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, prepared, runId)).pipe(
+      Effect.scoped,
+    )
   },
   program: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    return reported(session.program(code, { bindings, runId }), runId)
+    return reported(session.program(code, { bindings, runId }), prepared, runId)
   },
   unload: (names) => session.unload(names),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
 })
 
-const outcome = (ended: Language.Outcome, runId?: string): Outcome =>
-  ended.ok === "suspended" ? ended : resultOf(ended, runId)
-const resultOf = (ended: Language.Result, runId?: string): Result => {
+const outcome = <R>(ended: Language.Outcome, prepared: ToolRuntime.Prepared<R>, runId?: string): Outcome =>
+  ended.ok === "suspended" ? ended : resultOf(ended, prepared, runId)
+const resultOf = <R>(ended: Language.Result, prepared: ToolRuntime.Prepared<R>, runId?: string): Result => {
   const { metadata, ...result } = ended
   const toolCalls = ToolRuntime.toolCalls(metadata, runId)
-  if (!result.ok) return { ...result, error: diagnostic(result.error), toolCalls }
+  if (!result.ok) return { ...result, error: enrichDiagnostic(diagnostic(result.error), prepared), toolCalls }
   const { warnings, ...value } = result
   return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }
+}
+
+const UNKNOWN_IDENTIFIER = /^ReferenceError: Unknown identifier '([^']+)'/
+
+const enrichDiagnostic = <R>(error: Diagnostic, prepared: ToolRuntime.Prepared<R>): Diagnostic => {
+  const match = UNKNOWN_IDENTIFIER.exec(error.message)
+  if (!match) return error
+  const name = match[1]
+  const node = prepared.root.children.get(name)
+  const hint =
+    node?.tool !== undefined
+      ? `Did you mean ${toolExpression(name)}(...)? Code Mode tools must be called on the \`tools\` object.`
+      : node !== undefined
+        ? `Did you mean ${toolExpression(name)}? Code Mode tool namespaces live on the \`tools\` object.`
+        : prepared.directTools?.has(name)
+          ? `'${name}' is a direct tool, not a Code Mode tool. Call it directly as a normal tool call, outside execute.`
+          : undefined
+  if (hint === undefined) return error
+  return { ...error, suggestions: [...(error.suggestions ?? []), hint] }
 }

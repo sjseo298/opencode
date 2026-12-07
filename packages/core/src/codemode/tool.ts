@@ -181,6 +181,8 @@ export type Inventory = {
   readonly namespaces?: ReadonlyMap<string, ToolNamespace>
   /** Each tool's registered direct definition, by registry ID. */
   readonly definitions?: ReadonlyMap<string, ToolDefinition>
+  /** Names of direct (non-Code Mode) tools visible alongside execute. */
+  readonly direct?: ReadonlySet<string>
 }
 
 /** With the `codemode_agents` flag, the session's agent() and llm(): see `CodeModeAgents`. */
@@ -1149,7 +1151,12 @@ const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 function runtime(inventory: Inventory) {
   const cached = runtimes.get(inventory)
   if (cached) return cached
-  const created = CodeMode.make({ tools: inventoryTools(inventory), extensions, hooks: runHooks })
+  const created = CodeMode.make({
+    tools: inventoryTools(inventory),
+    directTools: inventory.direct,
+    extensions,
+    hooks: runHooks,
+  })
   runtimes.set(inventory, created)
   return created
 }
