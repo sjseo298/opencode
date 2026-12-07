@@ -1,4 +1,4 @@
-import { Component, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { Component, For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -11,6 +11,7 @@ import {
 import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { DEFAULT_ANTIGRAVITY_SETTINGS } from "@opencode/schema/antigravity"
+import { formatHomeMemoryBytes } from "@opencode/schema/home-memory"
 import { Icon } from "@opencode/ui/icon"
 import { TimelineDetailControl } from "@/settings/timeline-detail"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -964,6 +965,41 @@ export const MediaGenerationSettingsSection: Component<{
   controller: MediaGenerationSettingsController
 }> = (props) => {
   const language = useLanguage()
+  const [selectedFile, setSelectedFile] = createSignal<string | undefined>(undefined)
+  const [previewContent, setPreviewContent] = createSignal("")
+
+  const status = () => props.controller.homeMemoryStatus()
+  const fileCount = () => status()?.files.length ?? 0
+
+  const filesDescription = () => {
+    const current = status()
+
+    if (!current) return language.t("settings.homeMemory.row.files.loading")
+
+    if (current.files.length === 0) return language.t("settings.homeMemory.row.files.empty")
+
+    return `${current.files.length} file${current.files.length === 1 ? "" : "s"} (${formatHomeMemoryBytes(current.totalBytes)}) · ${current.directory}`
+  }
+
+  const openFile = async (filePath: string) => {
+    if (selectedFile() === filePath) {
+      setSelectedFile(undefined)
+      setPreviewContent("")
+
+      return
+    }
+
+    setSelectedFile(filePath)
+    const content = await props.controller.readHomeMemoryFile(filePath)
+
+    if (selectedFile() === filePath) setPreviewContent(content)
+  }
+
+  const clearFiles = async () => {
+    setSelectedFile(undefined)
+    setPreviewContent("")
+    await props.controller.clearHomeMemoryFiles()
+  }
 
   return (
     <section class="settings-section" aria-label={language.t("settings.mediaGeneration.section.title")}>
@@ -991,6 +1027,51 @@ export const MediaGenerationSettingsSection: Component<{
             />
           </div>
         </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.homeMemory.row.enabled.title")}
+          description={language.t("settings.homeMemory.row.enabled.description")}
+        >
+          <div data-action="settings-home-memory-enabled">
+            <Switch
+              checked={props.controller.current().home_memory}
+              onChange={(checked) => props.controller.update("home_memory", checked)}
+            />
+          </div>
+        </SettingsRow>
+        <SettingsRow title={language.t("settings.homeMemory.row.files.title")} description={filesDescription()}>
+          <div data-action="settings-home-memory-clear">
+            <Button
+              size="small"
+              variant="outline"
+              disabled={fileCount() === 0 || props.controller.homeMemoryBusy()}
+              onClick={() => void clearFiles()}
+            >
+              {language.t("settings.homeMemory.row.files.clear")}
+            </Button>
+          </div>
+        </SettingsRow>
+        <Show when={fileCount() > 0}>
+          <div class="flex flex-col gap-2 py-2">
+            <div class="flex flex-wrap gap-1.5">
+              <For each={status()?.files ?? []}>
+                {(file) => (
+                  <Button
+                    size="small"
+                    variant={selectedFile() === file.path ? "contrast" : "ghost"}
+                    onClick={() => void openFile(file.path)}
+                  >
+                    {file.path} ({formatHomeMemoryBytes(file.size)})
+                  </Button>
+                )}
+              </For>
+            </div>
+            <Show when={selectedFile()}>
+              <pre class="max-h-64 overflow-auto rounded-md bg-surface-base p-3 text-12-regular text-text-base whitespace-pre-wrap">
+                {previewContent() || "(empty file)"}
+              </pre>
+            </Show>
+          </div>
+        </Show>
       </SettingsList>
     </section>
   )

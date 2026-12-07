@@ -274,6 +274,9 @@ Every upstream sync MUST preserve all fork capabilities listed below (see [`UPST
    - Single-source contracts in `packages/schema/src/{dynamic-context.ts,objectives.ts,surface-parity.ts}`, machine host badge in Web titlebar/tab title, and automated enforcement via `bun script/check-surface-parity.ts`.
 7. **Fork Tooling & Build Scripts**:
    - `build.sh`, `scripts/opencodeplus` (`opencodeplus.py`, including auto-starting local `browse` relay in web mode), `scripts/resolve-conflicts.py`, `scripts/llm_monitor.py`, `scripts/update-sync-guide.sh`, `scripts/config/opencode.jsonc`, and `UPSTREAM_SYNC.md`.
+8. **`home_memory` (Memory maintenance) Opt-In & Settings Toggle (SYNC WATCHPOINT)**:
+   - Upstream enables `home_memory` by default in `dev`/local builds, which spawns a hidden daily background `"Memory maintenance"` session that unexpectedly occupies a local `llama-server` slot on startup/recovery.
+   - **MUST BE PRESERVED ON EVERY UPSTREAM SYNC**: keep `"home_memory"` in `optInOnly` inside `packages/schema/src/config/flag.ts` (disabled by default in all builds unless explicitly opted in), keep `experimental.home_memory` in `Config.Patch` (`packages/schema/src/config.ts` + `packages/core/src/config.ts`) and `SHARED_SERVER_SETTINGS` (`packages/schema/src/surface-parity.ts`), and keep its toggle exposed in both TUI Settings (`packages/tui/src/component/dialog-config.tsx`) and Web/Desktop Settings (`packages/app/src/settings/general/{controllers.ts,general.tsx}`).
 
 ### Upstream Sync Procedure (Mandatory for Any Agent)
 

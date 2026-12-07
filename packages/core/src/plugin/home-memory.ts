@@ -1,12 +1,14 @@
 export * as HomeMemoryPlugin from "./home-memory.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
+import { HomeMemoryRpc } from "@opencode/schema/home-memory"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
+import fs from "fs/promises"
 import path from "path"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
@@ -63,14 +65,43 @@ ${transcripts}
 export const Plugin = define({
   id: "opencode.home-memory",
   effect: Effect.fn("HomeMemoryPlugin")(function* (ctx) {
-    if (!(yield* Flag.enabled("home_memory"))) return
     const environment = yield* Effect.serviceOption(Environment.Service)
     if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
-    const fs = yield* FSUtil.Service
+    const fsUtil = yield* FSUtil.Service
     const directory = path.join(global.data, "files")
     const skills = path.join(global.config, "skills")
     const lock = lockFor(directory)
+
+    // Register inspection & cleanup RPC regardless of whether `home_memory` is enabled so users can
+    // inspect or delete previously collected files from Settings even after turning the feature off.
+    yield* ctx.rpc.register(HomeMemoryRpc, {
+      status: () =>
+        Effect.promise(async () => {
+          const files = await listWorkspaceFiles(directory)
+          const totalBytes = files.reduce((sum, item) => sum + item.size, 0)
+          return { directory, files, totalBytes }
+        }),
+      read: ({ path: relPath }) =>
+        Effect.promise(async () => {
+          const resolved = resolveInside(directory, relPath)
+          if (!resolved) return { path: relPath, content: "" }
+          const content = await Bun.file(resolved)
+            .text()
+            .catch(() => "")
+          return { path: relPath, content }
+        }),
+      clear: () =>
+        lock.withPermit(
+          Effect.gen(function* () {
+            const deleted = yield* Effect.promise(() => clearWorkspaceFiles(directory))
+            yield* ctx.storage.remove(STATE).pipe(Effect.ignore)
+            return { deleted }
+          }),
+        ),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to register home-memory RPC", { cause })))
+
+    if (!(yield* Flag.enabled("home_memory"))) return
 
     yield* lock
       .withPermit(
@@ -83,7 +114,7 @@ export const Plugin = define({
               path.join(directory, "scripts"),
               skills,
             ],
-            (target) => fs.ensureDir(target),
+            (target) => fsUtil.ensureDir(target),
             { discard: true },
           )
         }),
@@ -179,4 +210,46 @@ function transcript(title: string, directory: string, messages: readonly Session
 
 function cut(text: string) {
   return text.length > MESSAGE_LIMIT ? `${text.slice(0, MESSAGE_LIMIT)} [cut]` : text
+}
+
+function resolveInside(root: string, relPath: string): string | undefined {
+  const normalizedRoot = path.resolve(root)
+  const resolved = path.resolve(normalizedRoot, relPath)
+  if (resolved === normalizedRoot || !resolved.startsWith(`${normalizedRoot}${path.sep}`)) return undefined
+  return resolved
+}
+
+async function listWorkspaceFiles(
+  root: string,
+): Promise<Array<{ path: string; size: number; modifiedAt: number }>> {
+  const results: Array<{ path: string; size: number; modifiedAt: number }> = []
+  const walk = async (dir: string) => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(full)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const stat = await fs.stat(full).catch(() => undefined)
+      if (!stat) continue
+      results.push({
+        path: path.relative(root, full).split(path.sep).join("/"),
+        size: stat.size,
+        modifiedAt: stat.mtimeMs,
+      })
+    }
+  }
+  await walk(root)
+  return results.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+async function clearWorkspaceFiles(root: string): Promise<number> {
+  const files = await listWorkspaceFiles(root)
+  const entries = await fs.readdir(root).catch(() => [])
+  await Promise.all(
+    entries.map((entry) => fs.rm(path.join(root, entry), { recursive: true, force: true }).catch(() => {})),
+  )
+  return files.length
 }

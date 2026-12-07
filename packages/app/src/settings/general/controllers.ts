@@ -9,6 +9,7 @@ import {
   DEFAULT_ANTIGRAVITY_SETTINGS,
   type AntigravitySettings,
 } from "@opencode/schema/antigravity"
+import { HomeMemoryRpc, type HomeMemoryStatus } from "@opencode/schema/home-memory"
 import {
   monoDefault,
   monoFontFamily,
@@ -735,30 +736,57 @@ export function createServerAntigravityController(server: Accessor<ServerConnect
 }
 
 export type MediaGenerationSettingsValues = {
+  home_memory: boolean
   image_local_only: boolean
   video_local_only: boolean
 }
 
 type MediaGenerationPatch = {
+  home_memory?: boolean
   image_generate?: { remote_policy: "local_only" | "ask" }
   video_generate?: { remote_policy: "local_only" | "ask" }
 }
 
 export const DEFAULT_MEDIA_GENERATION_UI_CONFIG: MediaGenerationSettingsValues = {
+  home_memory: false,
   image_local_only: false,
   video_local_only: false,
 }
 
 export function createServerMediaGenerationController(server: Accessor<ServerConnection.Any | undefined>) {
   const language = useLanguage()
+  const serverCtx = useServerCtx(server)
   let lastSynced: MediaGenerationSettingsValues = { ...DEFAULT_MEDIA_GENERATION_UI_CONFIG }
+  const [homeMemoryStatus, setHomeMemoryStatus] = createSignal<HomeMemoryStatus | undefined>(undefined)
+  const [homeMemoryBusy, setHomeMemoryBusy] = createSignal(false)
+
+  const refreshHomeMemory = async () => {
+    const context = serverCtx()
+
+    if (!context) return
+
+    const status = await context.sdk.api
+      .rpc(HomeMemoryRpc)
+      .status({})
+      .catch(() => undefined)
+
+    setHomeMemoryStatus(status)
+  }
 
   const setting = createOptimisticSetting({
-    source: useServerCtx(server),
+    source: serverCtx,
     initial: DEFAULT_MEDIA_GENERATION_UI_CONFIG,
     initialMeta: Array.of<unknown>(),
     load: async (context) => {
-      const entries = await context.sdk.api.config.get().catch(() => [])
+      const [entries, status] = await Promise.all([
+        context.sdk.api.config.get().catch(() => []),
+        context.sdk.api
+          .rpc(HomeMemoryRpc)
+          .status({})
+          .catch(() => undefined),
+      ])
+
+      setHomeMemoryStatus(status)
 
       const merged: MediaGenerationSettingsValues = { ...DEFAULT_MEDIA_GENERATION_UI_CONFIG }
 
@@ -774,6 +802,10 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
 
         if (vid && vid !== true && vid.remote_policy !== undefined) {
           merged.video_local_only = vid.remote_policy === "local_only"
+        }
+
+        if (entry.info.experimental.home_memory !== undefined) {
+          merged.home_memory = entry.info.experimental.home_memory === true
         }
       }
 
@@ -795,6 +827,10 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
         experimental.video_generate = { remote_policy: value.video_local_only ? "local_only" : "ask" }
       }
 
+      if (value.home_memory !== lastSynced.home_memory) {
+        experimental.home_memory = value.home_memory
+      }
+
       if (Object.keys(experimental).length === 0) return
 
       await context.sdk.api.experimental.config.update({ experimental })
@@ -813,6 +849,40 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
 
   return {
     current: setting.value,
+    homeMemoryStatus,
+    homeMemoryBusy,
+    readHomeMemoryFile: async (filePath: string) => {
+      const context = serverCtx()
+
+      if (!context) return ""
+
+      const res = await context.sdk.api
+        .rpc(HomeMemoryRpc)
+        .read({ path: filePath })
+        .catch(() => ({ path: filePath, content: "" }))
+
+      return res.content
+    },
+    clearHomeMemoryFiles: async () => {
+      const context = serverCtx()
+
+      if (!context || homeMemoryBusy()) return
+
+      setHomeMemoryBusy(true)
+
+      try {
+        await context.sdk.api.rpc(HomeMemoryRpc).clear({})
+        await refreshHomeMemory()
+      } catch (error) {
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: error instanceof Error ? error.message : language.t("common.requestFailed"),
+        })
+      } finally {
+        setHomeMemoryBusy(false)
+      }
+    },
     update: <K extends keyof MediaGenerationSettingsValues>(key: K, value: MediaGenerationSettingsValues[K]) => {
       setting.select({ ...setting.value(), [key]: value })
     },

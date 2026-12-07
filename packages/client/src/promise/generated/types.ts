@@ -5496,6 +5496,7 @@ export type ExperimentalConfigUpdateInput = {
     | undefined
   readonly experimental?:
     | {
+        readonly home_memory?: boolean | null
         readonly image_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
         readonly video_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
       }

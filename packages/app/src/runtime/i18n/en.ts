@@ -2228,6 +2228,13 @@ export const dict = {
   "settings.mediaGeneration.row.videoLocalOnly.title": "Local-only video generation",
   "settings.mediaGeneration.row.videoLocalOnly.description":
     "Permanently force local-only video models and block remote video APIs (default: off — ask per session)",
+  "settings.homeMemory.row.enabled.title": "Daily memory maintenance (home_memory)",
+  "settings.homeMemory.row.enabled.description":
+    "Enable the daily background Memory maintenance session that summarizes recent conversations into ~/.local/share/opencode/files/memory/ (default: off — opt-in to avoid unexpected local LLM slot usage)",
+  "settings.homeMemory.row.files.title": "Collected memory files",
+  "settings.homeMemory.row.files.loading": "Checking ~/.local/share/opencode/files...",
+  "settings.homeMemory.row.files.empty": "No files collected in ~/.local/share/opencode/files",
+  "settings.homeMemory.row.files.clear": "Clear files",
 }
 
 export default dict

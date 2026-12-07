@@ -643,12 +643,16 @@ function applyPatch(text: string, patch: Patch) {
     patch.experimental?.image_generate?.remote_policy === undefined
       ? withAlibaba
       : applyExperimentalMediaPolicyPatch(withAlibaba, "image_generate", patch.experimental.image_generate.remote_policy)
-  if (patch.experimental?.video_generate?.remote_policy === undefined) return withImagePolicy
-  return applyExperimentalMediaPolicyPatch(
-    withImagePolicy,
-    "video_generate",
-    patch.experimental.video_generate.remote_policy,
-  )
+  const withVideoPolicy =
+    patch.experimental?.video_generate?.remote_policy === undefined
+      ? withImagePolicy
+      : applyExperimentalMediaPolicyPatch(
+          withImagePolicy,
+          "video_generate",
+          patch.experimental.video_generate.remote_policy,
+        )
+  if (patch.experimental?.home_memory === undefined) return withVideoPolicy
+  return editConfigJson(withVideoPolicy, ["experimental", "home_memory"], patch.experimental.home_memory ?? undefined)
 }
 
 function applyExperimentalMediaPolicyPatch(

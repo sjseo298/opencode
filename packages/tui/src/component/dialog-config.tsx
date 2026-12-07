@@ -12,6 +12,7 @@ import { useToast } from "../ui/toast"
 import { DialogThemeList } from "./dialog-theme-list"
 import { errorMessage } from "../util/error"
 import { AntigravityAccountsRpc, type AntigravitySettings } from "@opencode/schema/antigravity"
+import { HomeMemoryRpc, formatHomeMemoryBytes } from "@opencode/schema/home-memory"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { readSessionRoleModels } from "@opencode/schema/objectives"
 
@@ -743,6 +744,40 @@ export const settings: Setting[] = [
     keywords: ["alibaba", "token-plan", "quota", "indicator", "footer", "footer_indicator"],
   },
   {
+    title: "Daily memory maintenance",
+    category: "Memory",
+    path: ["experimental", "home_memory"],
+    description:
+      "Enable the daily background Memory maintenance session that summarizes recent conversations into ~/.local/share/opencode/files/memory/ (default: off — opt-in to avoid unexpected local LLM slot usage)",
+    default: false,
+    values: [false, true],
+    labels: ["off (def)", "on"],
+    keywords: ["memory", "home_memory", "maintenance", "daily", "workspace", "files"],
+  },
+  {
+    title: "Collected memory files",
+    category: "Memory",
+    path: ["memory", "files_inspect"],
+    description:
+      "Inspect documents collected by daily memory maintenance in ~/.local/share/opencode/files/ (press Enter to view files)",
+    default: "0 files",
+    values: ["0 files"],
+    keywords: ["memory", "home_memory", "files", "view", "inspect", "documents"],
+    open: (dialog) => {
+      dialog.replace(() => <DialogHomeMemoryFiles />)
+    },
+  },
+  {
+    title: "Clear collected memory files",
+    category: "Memory",
+    path: ["memory", "files_clear"],
+    description:
+      "Delete all files collected by daily memory maintenance in ~/.local/share/opencode/files/ (press Enter to clear)",
+    default: "empty",
+    values: ["empty"],
+    keywords: ["memory", "home_memory", "files", "clear", "delete", "remove", "clean"],
+  },
+  {
     title: "Local-only image generation",
     category: "Media Generation",
     path: ["experimental", "image_generate", "remote_policy"],
@@ -909,14 +944,16 @@ export function DialogConfig(props: { current?: string }) {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     let image = false
     let video = false
+    let homeMemory = false
     for (const entry of entries) {
       if (entry.type !== "document" || !entry.info.experimental) continue
       const img = entry.info.experimental.image_generate
       if (typeof img === "object" && img.remote_policy !== undefined) image = img.remote_policy === "local_only"
       const vid = entry.info.experimental.video_generate
       if (typeof vid === "object" && vid.remote_policy !== undefined) video = vid.remote_policy === "local_only"
+      if (entry.info.experimental.home_memory !== undefined) homeMemory = entry.info.experimental.home_memory === true
     }
-    return { image_generate: image, video_generate: video }
+    return { image_generate: image, video_generate: video, home_memory: homeMemory }
   })
 
   const [localAntigravity, setLocalAntigravity] = createSignal<Partial<AntigravitySettings>>({
@@ -935,6 +972,15 @@ export function DialogConfig(props: { current?: string }) {
         setLocalAntigravity((prev) => ({ ...prev, ...result }))
       }
       return result
+    } catch {
+      return null
+    }
+  })
+
+  const [homeMemoryStatus, { refetch: refetchHomeMemoryStatus }] = createResource(async () => {
+    if (!client || !location) return null
+    try {
+      return await client.api.rpc(HomeMemoryRpc).status({}, { location: location.ref })
     } catch {
       return null
     }
@@ -963,6 +1009,21 @@ export function DialogConfig(props: { current?: string }) {
     }
     if (setting.path[0] === "alibaba" && setting.path[1]) {
       return serverAlibabaConfig()[setting.path[1]] ?? setting.default
+    }
+    if (setting.path.join(".") === "experimental.home_memory") {
+      return serverMediaLocalOnly().home_memory
+    }
+    if (setting.path.join(".") === "memory.files_inspect") {
+      const status = homeMemoryStatus()
+      if (!status) return "loading..."
+      if (status.files.length === 0) return "0 files (empty)"
+      return `${status.files.length} file${status.files.length === 1 ? "" : "s"} (${formatHomeMemoryBytes(status.totalBytes)})`
+    }
+    if (setting.path.join(".") === "memory.files_clear") {
+      const status = homeMemoryStatus()
+      if (!status) return "loading..."
+      if (status.files.length === 0) return "empty"
+      return `delete ${status.files.length} file${status.files.length === 1 ? "" : "s"}`
     }
     if (
       setting.path[0] === "experimental" &&
@@ -1026,6 +1087,7 @@ export function DialogConfig(props: { current?: string }) {
     const isCompactionContextWindow = setting.path.join(".") === "compaction.context_window"
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
     const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
+    const isHomeMemorySetting = setting.path.join(".") === "experimental.home_memory"
     const isMediaLocalOnlySetting =
       setting.path[0] === "experimental" &&
       (setting.path[1] === "image_generate" || setting.path[1] === "video_generate") &&
@@ -1091,6 +1153,15 @@ export function DialogConfig(props: { current?: string }) {
             }),
           ]
         : []),
+      ...(isHomeMemorySetting && client
+        ? [
+            client.api.experimental.config.update({
+              experimental: {
+                home_memory: next === true,
+              },
+            }),
+          ]
+        : []),
       ...(isMediaLocalOnlySetting && client
         ? [
             client.api.experimental.config.update({
@@ -1122,11 +1193,35 @@ export function DialogConfig(props: { current?: string }) {
         const setting = settings[option.value]
         const open = setting.open
         const id = settingID(setting)
+        if (id === "memory.files_clear") {
+          if (!client || !location) return
+          const count = homeMemoryStatus()?.files.length ?? 0
+          if (count === 0) {
+            toast.show({ message: "No collected memory files to delete.", variant: "info", duration: 3000 })
+            return
+          }
+          setSaving(true)
+          void client.api
+            .rpc(HomeMemoryRpc)
+            .clear({}, { location: location.ref })
+            .then((res) => {
+              void refetchHomeMemoryStatus()
+              toast.show({
+                message: `Deleted ${res.deleted} memory file${res.deleted === 1 ? "" : "s"}.`,
+                variant: "success",
+                duration: 4000,
+              })
+            })
+            .catch((err) => toast.show({ message: errorMessage(err), variant: "error", duration: 5000 }))
+            .finally(() => setSaving(false))
+          return
+        }
         if (
           (newDesigns() ||
             id === "compaction.model" ||
             id === "objectives.subagent_model" ||
-            id === "objectives.llamacpp_slot_save_path") &&
+            id === "objectives.llamacpp_slot_save_path" ||
+            id === "memory.files_inspect") &&
           open
         )
           return open(dialog)
@@ -1444,6 +1539,112 @@ function DialogSlotSavePath(props: { onClose?: () => void }) {
         ])
           .catch(toast.error)
           .finally(finish)
+      }}
+    />
+  )
+}
+
+function DialogHomeMemoryFiles() {
+  const dialog = useDialog()
+  const client = useClient()
+  const location = useLocation()
+  const toast = useToast()
+
+  const [status, { refetch }] = createResource(async () => {
+    if (!client || !location) return null
+    try {
+      return await client.api.rpc(HomeMemoryRpc).status({}, { location: location.ref })
+    } catch {
+      return null
+    }
+  })
+
+  const [preview, setPreview] = createSignal<{ path: string; lines: string[] } | undefined>(undefined)
+
+  const options = createMemo(() => {
+    const activePreview = preview()
+    if (activePreview) {
+      return [
+        {
+          title: "← Back to collected files",
+          value: "__back__",
+          category: activePreview.path,
+        },
+        ...activePreview.lines.map((line, index) => ({
+          title: line.length > 0 ? line : " ",
+          value: `line:${index}`,
+          category: activePreview.path,
+        })),
+      ]
+    }
+    const current = status()
+    if (!current) {
+      return [{ title: "Loading...", value: "__noop__", disabled: true }]
+    }
+    if (current.files.length === 0) {
+      return [
+        {
+          title: "No files collected yet",
+          description: current.directory,
+          value: "__back_settings__",
+          category: "Memory",
+        },
+      ]
+    }
+    return [
+      {
+        title: `Clear all ${current.files.length} file${current.files.length === 1 ? "" : "s"} (${formatHomeMemoryBytes(current.totalBytes)})`,
+        description: `Deletes everything inside ${current.directory}`,
+        value: "__clear__",
+        category: "Actions",
+      },
+      ...current.files.map((file) => ({
+        title: file.path,
+        value: file.path,
+        footer: formatHomeMemoryBytes(file.size),
+        category: "Collected files",
+      })),
+    ]
+  })
+
+  return (
+    <DialogSelect
+      title={preview() ? preview()!.path : "Collected Memory Files"}
+      options={options()}
+      onSelect={(option) => {
+        if (option.value === "__back__") {
+          setPreview(undefined)
+          return
+        }
+        if (option.value === "__back_settings__" || option.value === "__noop__") {
+          dialog.replace(() => <DialogConfig />)
+          return
+        }
+        if (option.value === "__clear__") {
+          if (!client || !location) return
+          void client.api
+            .rpc(HomeMemoryRpc)
+            .clear({}, { location: location.ref })
+            .then((res) => {
+              void refetch()
+              toast.show({
+                message: `Deleted ${res.deleted} memory file${res.deleted === 1 ? "" : "s"}.`,
+                variant: "success",
+                duration: 4000,
+              })
+            })
+            .catch((err) => toast.show({ message: errorMessage(err), variant: "error", duration: 5000 }))
+          return
+        }
+        if (option.value.startsWith("line:") || !client || !location) return
+        void client.api
+          .rpc(HomeMemoryRpc)
+          .read({ path: option.value }, { location: location.ref })
+          .then((res) => {
+            const lines = (res.content || "(empty file)").split(/\r?\n/)
+            setPreview({ path: res.path, lines })
+          })
+          .catch((err) => toast.show({ message: errorMessage(err), variant: "error", duration: 5000 }))
       }}
     />
   )
