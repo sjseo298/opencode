@@ -2155,6 +2155,38 @@ describe("hierarchical-objectives plugin", () => {
       delete process.env.OPENCODE_OBJECTIVES_EMBEDDINGS
     })
 
+    test("discoverLmStudioEmbeddingModel prioritizes llamacpp proxy embedding catalog entries (0.6B)", async () => {
+      using server = Bun.serve({
+        port: 0,
+        fetch(req) {
+          const url = new URL(req.url)
+          if (url.pathname === "/v1/models") {
+            return Response.json({
+              data: [
+                { id: "gguf/unsloth/Qwen4-35B-A3B-UD-IQ4_XS.gguf", engine: "gguf", output_modalities: ["text"] },
+                { id: "embedding/Qwen3-Embedding-8B-Q4_K_M.gguf", engine: "embedding", capabilities: ["embeddings"], output_modalities: ["embedding"] },
+                { id: "embedding/Qwen3-Embedding-0.6B-Q8_0.gguf", engine: "embedding", capabilities: ["embeddings"], output_modalities: ["embedding"] },
+              ],
+            })
+          }
+          if (url.pathname === "/v1/embeddings") {
+            return Response.json({
+              data: [{ embedding: [0.25, 0.5, 0.75] }],
+            })
+          }
+          return new Response("not found", { status: 404 })
+        },
+      })
+
+      const { discoverLmStudioEmbeddingModel, fetchEmbedding } = await import(
+        "../../../src/plugin/builtin/objectives-embeddings.js"
+      )
+      const model = await discoverLmStudioEmbeddingModel(server.url.origin)
+      expect(model).toBe("embedding/Qwen3-Embedding-0.6B-Q8_0.gguf")
+      const vec = await fetchEmbedding("llamacpp isolated embedding test", { baseUrl: server.url.origin })
+      expect(vec).toEqual([0.25, 0.5, 0.75])
+    })
+
     // ---------- Cross-session persistence (F-1) ----------
 
     describe("persistence round-trip", () => {

@@ -30,7 +30,15 @@ export const make = createLocalProviderPlugin({
   discover: (client) =>
     Effect.gen(function* () {
       const response = yield* client.getJson("/v1/models", Response)
-      return response.data.filter((model) => model.id.length > 0).toSorted((a, b) => a.id.localeCompare(b.id))
+      return response.data
+        .filter(
+          (model) =>
+            model.id.length > 0 &&
+            model.engine !== "embedding" &&
+            !model.output_modalities?.includes("embedding") &&
+            !model.capabilities?.includes("embeddings"),
+        )
+        .toSorted((a, b) => a.id.localeCompare(b.id))
     }),
   model: (item) => {
     // sd-encoder entries are chat models served by the resident sd backend (shared memory
