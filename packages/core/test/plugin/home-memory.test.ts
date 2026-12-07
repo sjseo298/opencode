@@ -23,6 +23,7 @@ import { Bus } from "../../src/bus"
 import { eq, sql } from "drizzle-orm"
 import { Database } from "../../src/database/database"
 import { Session } from "@opencode/core/session"
+import { SessionExecution } from "../../src/session/execution"
 import { SessionMessageTable, SessionTable } from "../../src/session/sql"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -83,7 +84,12 @@ const instances = makeGlobalNode({
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Global.node, Database.node, Bus.node, SdkPlugins.node, Session.node, LocationServiceMap.node]),
-    [Global.node.replace(tempGlobalLayer), offlineModels, LocationServiceMap.node.replace(instances)],
+    [
+      Global.node.replace(tempGlobalLayer),
+      offlineModels,
+      LocationServiceMap.node.replace(instances),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+    ],
   ),
 )
 
@@ -255,9 +261,12 @@ describe("HomeMemoryPlugin", () => {
       expect(result.createdSession?.title?.startsWith("Memory maintenance (")).toBe(true)
       expect(result.createdSession?.time_archived).toBeNull()
 
-      expect(result.secondRun.started).toBe(false)
-      expect(result.secondRun.reason).toBe("already_ran_today")
-      expect(result.afterRun.canRunManuallyToday).toBe(false)
+      // Manual run stays available whenever the user wants to launch another review,
+      // while the automatic daily prompt stays suppressed for the rest of the day.
+      expect(result.secondRun.started).toBe(true)
+      expect(result.secondRun.sessionID).toBeTruthy()
+      expect(result.afterRun.promptPending).toBe(false)
+      expect(result.afterRun.canRunManuallyToday).toBe(true)
     }).pipe(Effect.provideService(Flag.Overrides, "home_memory")),
   )
 })

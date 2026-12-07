@@ -203,7 +203,7 @@ export function MemoryScreen() {
 
     if (!current || busy()) return false
 
-    return current.enabled && current.canRunManuallyToday && current.recentConversations > 0
+    return current.enabled && current.recentConversations > 0
   }
 
   const statusLine = () => {
@@ -212,8 +212,6 @@ export function MemoryScreen() {
     if (!current) return language.t("settings.homeMemory.row.files.loading")
 
     if (!current.enabled) return language.t("settings.homeMemory.row.run.disabled")
-
-    if (!current.canRunManuallyToday) return language.t("settings.homeMemory.row.run.alreadyRanToday")
 
     if (current.recentConversations === 0) return language.t("settings.homeMemory.row.run.noRecentChats")
 

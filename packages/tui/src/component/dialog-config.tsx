@@ -1054,8 +1054,7 @@ export function DialogConfig(props: { current?: string }) {
       const status = homeMemoryStatus()
       if (!status) return "loading..."
       if (!status.enabled) return "disabled"
-      if (!status.canRunManuallyToday) return "already ran today"
-      if (status.recentConversations === 0) return "no new chats"
+      if (status.recentConversations === 0) return "no recent chats"
       return `run now (${status.recentConversations} chat${status.recentConversations === 1 ? "" : "s"})`
     }
     if (setting.path.join(".") === "memory.files_inspect") {

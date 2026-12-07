@@ -132,11 +132,9 @@ export function DialogMemory() {
 
     const runDescription = !current.enabled
       ? "Disabled — enable in Settings → Memory"
-      : !current.canRunManuallyToday
-        ? "Already ran today (limited to once per day)"
-        : current.recentConversations === 0
-          ? "No new conversations since the last review"
-          : `Analyze ${current.recentConversations} recent chat${current.recentConversations === 1 ? "" : "s"} interactively (idle window: ${current.idleMinutes} min)`
+      : current.recentConversations === 0
+        ? "No recent conversations in the last 24 hours"
+        : `Analyze ${current.recentConversations} recent chat${current.recentConversations === 1 ? "" : "s"} interactively (idle window: ${current.idleMinutes} min)`
 
     const actions = [
       {
@@ -145,7 +143,7 @@ export function DialogMemory() {
         description: runDescription,
         category: "Actions",
         footer:
-          current.enabled && current.canRunManuallyToday && current.recentConversations > 0
+          current.enabled && current.recentConversations > 0
             ? `${current.recentConversations} chat${current.recentConversations === 1 ? "" : "s"}`
             : "unavailable",
         onSelect: runNow,

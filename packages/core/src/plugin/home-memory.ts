@@ -179,6 +179,12 @@ export const Plugin = define({
             const { recent, all } = enabled
               ? yield* collectRecent(since, stored?.session).pipe(Effect.orElseSucceed(() => ({ recent: [], all: [] })))
               : { recent: [], all: [] }
+            const dayRecent =
+              enabled && recent.length === 0 && since > now - DAY
+                ? (yield* collectRecent(now - DAY, stored?.session).pipe(
+                    Effect.orElseSucceed(() => ({ recent: [], all: [] })),
+                  )).recent
+                : recent
             const idleMinutes = yield* configuredIdleMinutes
             const idleQuietMs = idleMinutes * 60 * 1000
             const idleRemainingMs = enabled
@@ -188,7 +194,7 @@ export const Plugin = define({
               : idleQuietMs
             const alreadyRanToday = stored?.lastRun !== undefined && now - stored.lastRun < DAY
             const alreadyPromptedToday = stored?.lastPrompted !== undefined && now - stored.lastPrompted < DAY
-            const canRunManuallyToday = enabled && !alreadyRanToday
+            const canRunManuallyToday = enabled
             const promptPending =
               enabled &&
               !alreadyRanToday &&
@@ -201,7 +207,7 @@ export const Plugin = define({
               files,
               totalBytes,
               promptPending,
-              recentConversations: recent.length,
+              recentConversations: dayRecent.length,
               canRunManuallyToday,
               idleMinutes,
               idleRemainingMs,
@@ -247,17 +253,14 @@ export const Plugin = define({
                 if (!enabled) return { started: false, reason: "disabled" }
                 const now = yield* Clock.currentTimeMillis
                 const stored = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
-                if (stored?.lastRun !== undefined && now - stored.lastRun < DAY) {
-                  return {
-                    started: false,
-                    ...(stored.session !== undefined ? { sessionID: stored.session } : {}),
-                    reason: "already_ran_today",
-                  }
-                }
                 yield* ensureWorkspaceDirs()
                 const since = stored?.lastRun ?? stored?.last ?? now - DAY
                 const { recent } = yield* collectRecent(since, stored?.session)
-                const transcripts = yield* buildTranscripts(recent)
+                let transcripts = yield* buildTranscripts(recent)
+                if (transcripts.length === 0 && since > now - DAY) {
+                  const fallback = yield* collectRecent(now - DAY, stored?.session)
+                  transcripts = yield* buildTranscripts(fallback.recent)
+                }
                 if (transcripts.length === 0) {
                   return { started: false, reason: "no_recent_conversations" }
                 }

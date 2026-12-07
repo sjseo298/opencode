@@ -985,8 +985,6 @@ export const MediaGenerationSettingsSection: Component<{
 
     if (!current) return language.t("settings.homeMemory.row.files.loading")
 
-    if (!current.canRunManuallyToday) return language.t("settings.homeMemory.row.run.alreadyRanToday")
-
     if (current.recentConversations === 0) return language.t("settings.homeMemory.row.run.noRecentChats")
 
     return language.t("settings.homeMemory.row.run.ready", { count: current.recentConversations })
@@ -997,7 +995,7 @@ export const MediaGenerationSettingsSection: Component<{
 
     if (!props.controller.current().home_memory || !current) return false
 
-    return current.canRunManuallyToday && current.recentConversations > 0 && !props.controller.homeMemoryBusy()
+    return current.recentConversations > 0 && !props.controller.homeMemoryBusy()
   }
 
   const filesDescription = () => {
