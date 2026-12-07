@@ -6,7 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { MediaGate } from "@opencode/schema/media-gate"
-import { Duration, Effect, Fiber, Schedule, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Fiber, Option, Schedule, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { MediaRemoteGate } from "../media-remote-gate.js"
@@ -24,6 +24,7 @@ import { Provider } from "../../provider.js"
 import { Permission } from "../../permission.js"
 import { ProviderRefresh } from "../../plugin/provider/refresh.js"
 import { Session } from "../../session.js"
+import { SessionExecution } from "../../session/execution.js"
 import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
@@ -57,7 +58,7 @@ export const description = [
   "Set width and height together (e.g. both 512 or 768) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omitting both defaults to 1024x1024, which takes ~5-6 minutes on local SD — prefer 512x512 or 768x768 for faster local iterations unless the user asks for high resolution.",
   "Variation controls (diffusion equivalents of temperature): omit `seed` for a fresh random variation each call, or pass a specific `seed` to reproduce/vary deterministically; adjust `cfg_scale` (lower = more creative/varied, higher = stricter prompt adherence), `steps`, `negative_prompt`, `sampler_name`, and `strength` (0.0-1.0 for edits).",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
-  "Local image providers (such as llamacpp) run on your own hardware and are far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. If the user later asks for a status update on a running local job, you can check its progress and ETA with experimental_image_progress — do not call it right after starting the job.",
+  "Local image providers (such as llamacpp) run on your own hardware and share GPU memory with the active chat model: generation is queued and will NOT start until you finish your current turn and hand back control (the session goes idle), so end your response promptly after calling this tool. They are also far slower than cloud, and the time grows sharply with image size: a large image (e.g. 2752x1536) can take tens of minutes. Prefer modest sizes (around 1024x1024 or smaller) unless the user explicitly wants large, and tell the user a local job may take a while. If the user later asks for a status update on a running local job, you can check its progress and ETA with experimental_image_progress — do not call it right after starting the job.",
   "Don't repeat a request unless the user asks.",
 ].join("\n")
 
@@ -128,6 +129,7 @@ export const Plugin = {
     const location = yield* Location.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
+    const execution = yield* Effect.serviceOption(SessionExecution.Service)
     const models = yield* Model.Service
     const providers = yield* Provider.Service
     const permission = yield* Permission.Service
@@ -482,8 +484,38 @@ export const Plugin = {
                 yield* tick.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(8))))
               })
 
+              const targetProvider = yield* providers.get(model.providerID)
+              const targetBaseURL =
+                typeof targetProvider?.settings?.baseURL === "string" ? targetProvider.settings.baseURL : undefined
+              // Local providers share GPU/unified memory with the active chat model; mechanically wait until the
+              // session yields (goes idle) before firing the HTTP request so we never race with the chat turn.
+              const deferUntilIdle = MediaGate.isLocalMediaProvider(model.providerID, targetBaseURL)
+
               // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
               const run = Effect.gen(function* () {
+                if (deferUntilIdle) {
+                  if (jobs.updateProgress) {
+                    yield* jobs
+                      .updateProgress({
+                        id,
+                        title: `${effectivePrompt} (waiting for turn to finish)`,
+                        metadata: { phase: "waiting_idle" },
+                      })
+                      .pipe(Effect.ignore)
+                  }
+                  if (Option.isSome(execution)) {
+                    yield* execution.value.awaitIdle(context.sessionID)
+                  }
+                  if (jobs.updateProgress) {
+                    yield* jobs
+                      .updateProgress({
+                        id,
+                        title: effectivePrompt,
+                        metadata: { phase: "generating" },
+                      })
+                      .pipe(Effect.ignore)
+                  }
+                }
                 const providerOptions: Record<string, unknown> = {
                   ...(reviewed.width !== undefined && reviewed.height !== undefined
                     ? { size: `${reviewed.width}x${reviewed.height}` }
@@ -594,13 +626,22 @@ export const Plugin = {
               })
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
-                output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
-                  "You will be notified automatically when it finishes or fails.",
-                  "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                  "Work on other tasks, or briefly tell the user what you started and end your response.",
-                ].join("\n"),
-                metadata: { path: stem, model: ref, jobID: id },
+                output: (deferUntilIdle
+                  ? [
+                      `Image job ${id} queued in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
+                      "IMPORTANT: Because this local image model shares memory with your active chat model, image generation will NOT start until you finish your current turn and hand back the session (idle).",
+                      "Briefly tell the user what you queued and end your response right away so generation can begin immediately.",
+                      "You will be notified automatically when it finishes or fails.",
+                      "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
+                    ]
+                  : [
+                      `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
+                      "You will be notified automatically when it finishes or fails.",
+                      "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
+                      "Work on other tasks, or briefly tell the user what you started and end your response.",
+                    ]
+                ).join("\n"),
+                metadata: { path: stem, model: ref, jobID: id, ...(deferUntilIdle ? { deferredUntilIdle: true } : {}) },
               }
             }).pipe(Effect.mapError(toolFailure("Unable to generate image"))),
         })

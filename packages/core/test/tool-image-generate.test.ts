@@ -14,6 +14,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionExecution } from "@opencode/core/session/execution"
 import { Tool } from "@opencode/core/tool"
 import { MediaRemoteGate } from "@opencode/core/tool/media-remote-gate"
 import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
@@ -617,9 +618,42 @@ describe("defaultModel", () => {
 describe("media tool guidance for local providers", () => {
   test("image tool warns about local slowness, size, and progress", () => {
     expect(ImageGenerateTool.description).toContain("llamacpp")
+    expect(ImageGenerateTool.description).toContain("will NOT start until you finish your current turn")
     expect(ImageGenerateTool.description).toContain("far slower than cloud")
     expect(ImageGenerateTool.description).toContain("experimental_image_progress")
   })
+
+  it.live("defers local llamacpp image generation until the session goes idle and informs the model", () =>
+    Effect.gen(function* () {
+      const idleGate = yield* Deferred.make<void>()
+      const executionLayer = Layer.succeed(SessionExecution.Service, {
+        active: Effect.succeed(new Set<never>()),
+        isActive: () => Effect.succeed(true),
+        resume: () => Effect.void,
+        wake: () => Effect.void,
+        interrupt: () => Effect.succeed(false),
+        awaitIdle: () => Deferred.await(idleGate),
+      })
+      yield* Effect.gen(function* () {
+        const { run, notice } = yield* setup("llamacpp")
+        yield* imageModel("llamacpp", "sd/qwen-image")
+        const started = yield* run({ prompt: "a blue bird", model: "llamacpp/sd/qwen-image", path: "bird.png" })
+        expect(started.output).toContain("will NOT start until you finish your current turn")
+        expect(started.metadata?.deferredUntilIdle).toBe(true)
+
+        // Yield several ticks while session is still active: generation must not have fired yet.
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        expect(fixture.requests).toHaveLength(0)
+
+        // Release idle gate (session yields control): generation now starts and completes.
+        yield* Deferred.succeed(idleGate, undefined)
+        const completed = yield* notice(started)
+        expect(completed).toContain("Image request finished.")
+        expect(fixture.requests).toHaveLength(1)
+      }).pipe(Effect.provide(executionLayer))
+    }),
+  )
 
   test("video tool warns about local slowness", () => {
     expect(VideoGenerateTool.description).toContain("llamacpp")
