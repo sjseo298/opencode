@@ -20,7 +20,12 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { Bus } from "../../src/bus"
+import { eq, sql } from "drizzle-orm"
 import { Database } from "../../src/database/database"
+import { Session } from "@opencode/core/session"
+import { SessionMessageTable, SessionTable } from "../../src/session/sql"
+import { SessionID } from "@opencode/schema/session-id"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -77,7 +82,7 @@ const instances = makeGlobalNode({
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Global.node, Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node]),
+    LayerNode.group([Global.node, Database.node, Bus.node, SdkPlugins.node, Session.node, LocationServiceMap.node]),
     [Global.node.replace(tempGlobalLayer), offlineModels, LocationServiceMap.node.replace(instances)],
   ),
 )
@@ -120,13 +125,13 @@ describe("HomeMemoryPlugin", () => {
     }).pipe(Effect.provideService(Flag.Overrides, "home_memory")),
   )
 
-  it.live("stays off by default without explicit opt-in", () =>
+  it.live("is enabled by default in dev builds without explicit opt-in", () =>
     Effect.gen(function* () {
       const project = yield* tmpdirScoped()
       const homeResult = yield* references(Global.Path.home)
       const projectResult = yield* references(project.path)
-      expect(homeResult.list.map((reference) => reference.name)).not.toContain("files")
-      expect(projectResult.list.map((reference) => reference.name)).not.toContain("files")
+      expect(homeResult.list.map((reference) => reference.name)).toContain("files")
+      expect(projectResult.list.map((reference) => reference.name)).toContain("files")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 
@@ -166,6 +171,93 @@ describe("HomeMemoryPlugin", () => {
       expect(result.doc.content).toBe("hello memory")
       expect(result.cleared.deleted).toBe(1)
       expect(result.after.files).toHaveLength(0)
-    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    }).pipe(Effect.provideService(Flag.Overrides, "-home_memory")),
+  )
+
+  it.live("enforces 10-minute idle gate, dismissPrompt, and once-per-day interactive runNow", () =>
+    Effect.gen(function* () {
+      const locations = yield* LocationServiceMap.Service
+      const db = yield* Database.Service
+
+      const result = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        const sessionService = yield* Session.Service
+        const rpc = yield* Rpc.Service
+        const locationRef = Location.Ref.make({ directory: AbsolutePath.make(Global.Path.home) })
+
+        // Create a recent user session with a user message, updated 2 minutes ago -> must NOT prompt yet (< 10 min idle).
+        const recent = yield* sessionService.create({ location: locationRef, title: "Active work" })
+        const twoMinAgo = Date.now() - 2 * 60 * 1000
+        yield* db.db
+          .insert(SessionMessageTable)
+          .values({
+            id: SessionMessage.ID.make("msg_home_memory_test_1"),
+            session_id: recent.id,
+            type: "user",
+            seq: 1,
+            time_created: twoMinAgo,
+            time_updated: twoMinAgo,
+            data: {
+              text: "Please remember I prefer concise TypeScript and zero mocks.",
+              time: { created: twoMinAgo },
+            },
+          })
+          .run()
+        yield* db.db.run(sql`UPDATE session_v2 SET time_updated = ${twoMinAgo}, time_idle = ${twoMinAgo} WHERE id = ${recent.id}`)
+        const tooFresh = yield* rpc.client(HomeMemoryRpc).status({})
+
+        // Backdate the session to 12 minutes ago -> idle gate passes, promptPending becomes true.
+        const twelveMinAgo = Date.now() - 12 * 60 * 1000
+        yield* db.db.run(sql`UPDATE session_v2 SET time_updated = ${twelveMinAgo}, time_idle = ${twelveMinAgo} WHERE id = ${recent.id}`)
+        const ready = yield* rpc.client(HomeMemoryRpc).status({})
+
+        // Dismissing the daily prompt hides promptPending, while manual run stays available today.
+        yield* rpc.client(HomeMemoryRpc).dismissPrompt({})
+        const afterDismiss = yield* rpc.client(HomeMemoryRpc).status({})
+
+        // Manual run starts a visible (non-archived) interactive session and enforces once-per-day limit.
+        const firstRun = yield* rpc.client(HomeMemoryRpc).runNow({})
+        const createdSession = firstRun.sessionID
+          ? yield* db.db
+              .select()
+              .from(SessionTable)
+              .where(eq(SessionTable.id, SessionID.make(firstRun.sessionID)))
+              .get()
+          : undefined
+        const secondRun = yield* rpc.client(HomeMemoryRpc).runNow({})
+        const afterRun = yield* rpc.client(HomeMemoryRpc).status({})
+
+        return { tooFresh, ready, afterDismiss, firstRun, createdSession, secondRun, afterRun }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(Global.Path.home) }))),
+      )
+
+      expect(result.tooFresh.enabled).toBe(true)
+      expect(result.tooFresh.idleMinutes).toBe(10)
+      expect(result.tooFresh.promptPending).toBe(false)
+      expect(result.tooFresh.idleRemainingMs).toBeGreaterThan(0)
+
+      expect(result.ready).toMatchObject({
+        promptPending: true,
+        idleMinutes: 10,
+        idleRemainingMs: 0,
+        canRunManuallyToday: true,
+      })
+      expect(result.ready.recentConversations).toBeGreaterThanOrEqual(1)
+
+      expect(result.afterDismiss.promptPending).toBe(false)
+      expect(result.afterDismiss.canRunManuallyToday).toBe(true)
+
+      expect(result.firstRun.started).toBe(true)
+      expect(result.firstRun.sessionID).toBeTruthy()
+      expect(result.createdSession?.title?.startsWith("Memory maintenance (")).toBe(true)
+      expect(result.createdSession?.time_archived).toBeNull()
+
+      expect(result.secondRun.started).toBe(false)
+      expect(result.secondRun.reason).toBe("already_ran_today")
+      expect(result.afterRun.canRunManuallyToday).toBe(false)
+    }).pipe(Effect.provideService(Flag.Overrides, "home_memory")),
   )
 })

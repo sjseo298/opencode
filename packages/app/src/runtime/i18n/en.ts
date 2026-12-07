@@ -2230,11 +2230,29 @@ export const dict = {
     "Permanently force local-only video models and block remote video APIs (default: off — ask per session)",
   "settings.homeMemory.row.enabled.title": "Daily memory maintenance (home_memory)",
   "settings.homeMemory.row.enabled.description":
-    "Enable the daily background Memory maintenance session that summarizes recent conversations into ~/.local/share/opencode/files/memory/ (default: off — opt-in to avoid unexpected local LLM slot usage)",
+    "Passively sense when the environment is idle and visually prompt once a day to interactively review recent chats and propose updates to memory, docs, scripts, and skills (default: on — never edits files without your approval)",
+  "settings.homeMemory.row.idleMinutes.title": "Idle window before prompting",
+  "settings.homeMemory.row.idleMinutes.description":
+    "Continuous minutes with zero active sessions and no session activity required before proposing the daily interactive review (default: 10 min)",
+  "settings.homeMemory.row.run.title": "Run memory maintenance now",
+  "settings.homeMemory.row.run.button": "Run review now",
+  "settings.homeMemory.row.run.disabled": "Enable Daily memory maintenance above to run a review",
+  "settings.homeMemory.row.run.alreadyRanToday": "Already ran today (limited to once per day)",
+  "settings.homeMemory.row.run.noRecentChats": "No new conversations since the last review",
+  "settings.homeMemory.row.run.ready":
+    "Opens an interactive review session for {{count}} recent chat(s) — you choose what to keep or omit",
+  "settings.homeMemory.row.run.startedTitle": "Memory review session started",
+  "settings.homeMemory.row.run.startedDescription":
+    "Open the new Memory maintenance session in your sidebar to review proposals and choose what to apply.",
   "settings.homeMemory.row.files.title": "Collected memory files",
   "settings.homeMemory.row.files.loading": "Checking ~/.local/share/opencode/files...",
   "settings.homeMemory.row.files.empty": "No files collected in ~/.local/share/opencode/files",
   "settings.homeMemory.row.files.clear": "Clear files",
+  "homeMemory.prompt.title": "Daily Memory Maintenance",
+  "homeMemory.prompt.description":
+    "Environment has been idle for {{minutes}}+ minutes. Review {{count}} recent chat(s) and choose what to add or omit from memory, docs, scripts, and skills?",
+  "homeMemory.prompt.run": "Review now",
+  "homeMemory.prompt.later": "Not now",
 }
 
 export default dict

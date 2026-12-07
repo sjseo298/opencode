@@ -737,18 +737,21 @@ export function createServerAntigravityController(server: Accessor<ServerConnect
 
 export type MediaGenerationSettingsValues = {
   home_memory: boolean
+  home_memory_idle_minutes: number
   image_local_only: boolean
   video_local_only: boolean
 }
 
 type MediaGenerationPatch = {
   home_memory?: boolean
+  home_memory_idle_minutes?: number
   image_generate?: { remote_policy: "local_only" | "ask" }
   video_generate?: { remote_policy: "local_only" | "ask" }
 }
 
 export const DEFAULT_MEDIA_GENERATION_UI_CONFIG: MediaGenerationSettingsValues = {
-  home_memory: false,
+  home_memory: true,
+  home_memory_idle_minutes: 10,
   image_local_only: false,
   video_local_only: false,
 }
@@ -807,6 +810,10 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
         if (entry.info.experimental.home_memory !== undefined) {
           merged.home_memory = entry.info.experimental.home_memory === true
         }
+
+        if (entry.info.experimental.home_memory_idle_minutes !== undefined) {
+          merged.home_memory_idle_minutes = entry.info.experimental.home_memory_idle_minutes
+        }
       }
 
       lastSynced = { ...merged }
@@ -831,10 +838,18 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
         experimental.home_memory = value.home_memory
       }
 
+      if (value.home_memory_idle_minutes !== lastSynced.home_memory_idle_minutes) {
+        experimental.home_memory_idle_minutes = value.home_memory_idle_minutes
+      }
+
       if (Object.keys(experimental).length === 0) return
 
       await context.sdk.api.experimental.config.update({ experimental })
       lastSynced = { ...value }
+
+      if (experimental.home_memory !== undefined || experimental.home_memory_idle_minutes !== undefined) {
+        await refreshHomeMemory()
+      }
     },
     onError: (failure) =>
       showToast({
@@ -862,6 +877,58 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
         .catch(() => ({ path: filePath, content: "" }))
 
       return res.content
+    },
+    runHomeMemoryNow: async () => {
+      const context = serverCtx()
+
+      if (!context || homeMemoryBusy()) return
+
+      setHomeMemoryBusy(true)
+
+      try {
+        const res = await context.sdk.api.rpc(HomeMemoryRpc).runNow({})
+        await refreshHomeMemory()
+
+        if (res.started && res.sessionID) {
+          showToast({
+            variant: "success",
+            title: language.t("settings.homeMemory.row.run.startedTitle"),
+            description: language.t("settings.homeMemory.row.run.startedDescription"),
+          })
+
+          return res
+        }
+
+        showToast({
+          variant: "default",
+          title: language.t("settings.homeMemory.row.run.title"),
+          description:
+            res.reason === "already_ran_today"
+              ? language.t("settings.homeMemory.row.run.alreadyRanToday")
+              : language.t("settings.homeMemory.row.run.noRecentChats"),
+        })
+
+        return res
+      } catch (error) {
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: error instanceof Error ? error.message : language.t("common.requestFailed"),
+        })
+      } finally {
+        setHomeMemoryBusy(false)
+      }
+    },
+    dismissHomeMemoryPrompt: async () => {
+      const context = serverCtx()
+
+      if (!context) return
+
+      await context.sdk.api
+        .rpc(HomeMemoryRpc)
+        .dismissPrompt({})
+        .catch(() => undefined)
+      await refreshHomeMemory()
     },
     clearHomeMemoryFiles: async () => {
       const context = serverCtx()

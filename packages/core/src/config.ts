@@ -651,8 +651,16 @@ function applyPatch(text: string, patch: Patch) {
           "video_generate",
           patch.experimental.video_generate.remote_policy,
         )
-  if (patch.experimental?.home_memory === undefined) return withVideoPolicy
-  return editConfigJson(withVideoPolicy, ["experimental", "home_memory"], patch.experimental.home_memory ?? undefined)
+  const withHomeMemory =
+    patch.experimental?.home_memory === undefined
+      ? withVideoPolicy
+      : editConfigJson(withVideoPolicy, ["experimental", "home_memory"], patch.experimental.home_memory ?? undefined)
+  if (patch.experimental?.home_memory_idle_minutes === undefined) return withHomeMemory
+  return editConfigJson(
+    withHomeMemory,
+    ["experimental", "home_memory_idle_minutes"],
+    patch.experimental.home_memory_idle_minutes ?? undefined,
+  )
 }
 
 function applyExperimentalMediaPolicyPatch(

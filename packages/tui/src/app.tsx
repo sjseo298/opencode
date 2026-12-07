@@ -48,6 +48,8 @@ import {
   type TuiApp,
 } from "./context/runtime"
 import { DialogProvider, useDialog } from "./ui/dialog"
+import { DialogSelect } from "./ui/dialog-select"
+import { HomeMemoryRpc } from "@opencode/schema/home-memory"
 import { DialogIntegration } from "./component/dialog-integration"
 import { ErrorComponent } from "./component/error-component"
 import { PluginRouteMissing } from "./component/plugin-route-missing"
@@ -752,6 +754,87 @@ function App() {
       .fork({ sessionID: args.sessionID })
       .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
       .catch(toast.error)
+  })
+
+  // Daily idle-gated visual prompt for interactive memory maintenance (home_memory).
+  onMount(() => {
+    if (process.env.OPENCODE_DRIVE || process.env.OPENCODE_STORY || process.env.OPENCODE_ROUTE) return
+    let checking = false
+    let open = false
+    const check = () => {
+      if (checking || open || client.connection.status() !== "connected" || dialog.stack.length > 0) return
+      checking = true
+      void client.api
+        .rpc(HomeMemoryRpc)
+        .status({})
+        .then((status) => {
+          if (!status.enabled || !status.promptPending || dialog.stack.length > 0) return
+          open = true
+          const chats = status.recentConversations
+          dialog.replace(
+            () => (
+              <DialogSelect
+                title="Daily Memory Maintenance"
+                skipFilter
+                options={[
+                  {
+                    value: "run",
+                    title: "Review & update memory now",
+                    description: `Idle ${status.idleMinutes}+ min — analyze ${chats} recent chat${chats === 1 ? "" : "s"} and review proposals before any file is edited`,
+                    onSelect: () => {
+                      open = false
+                      dialog.clear()
+                      void client.api
+                        .rpc(HomeMemoryRpc)
+                        .runNow({})
+                        .then((res) => {
+                          if (res.started && res.sessionID) {
+                            route.navigate({ type: "session", sessionID: res.sessionID })
+                            return
+                          }
+                          toast.show({
+                            variant: "info",
+                            message:
+                              res.reason === "already_ran_today"
+                                ? "Memory maintenance already ran today"
+                                : "No recent conversations to review",
+                            duration: 3000,
+                          })
+                        })
+                        .catch(toast.error)
+                    },
+                  },
+                  {
+                    value: "later",
+                    title: "Not now (remind me tomorrow)",
+                    description: "You can still run it once manually today from Settings → Memory",
+                    onSelect: () => {
+                      open = false
+                      dialog.clear()
+                      void client.api.rpc(HomeMemoryRpc).dismissPrompt({}).catch(() => undefined)
+                    },
+                  },
+                ]}
+              />
+            ),
+            () => {
+              if (!open) return
+              open = false
+              void client.api.rpc(HomeMemoryRpc).dismissPrompt({}).catch(() => undefined)
+            },
+          )
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          checking = false
+        })
+    }
+    const initial = setTimeout(check, 15_000)
+    const timer = setInterval(check, 60_000)
+    onCleanup(() => {
+      clearTimeout(initial)
+      clearInterval(timer)
+    })
   })
 
   // Opens the release highlights once after an update, but only into an idle home screen during startup.

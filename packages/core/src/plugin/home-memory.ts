@@ -1,7 +1,7 @@
 export * as HomeMemoryPlugin from "./home-memory.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
-import { HomeMemoryRpc } from "@opencode/schema/home-memory"
+import { HOME_MEMORY_DEFAULT_IDLE_MINUTES, HomeMemoryRpc } from "@opencode/schema/home-memory"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -10,9 +10,11 @@ import { Global } from "@opencode/util/global"
 import { Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
 import fs from "fs/promises"
 import path from "path"
+import { Config } from "../config.js"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
+import { SessionExecution } from "../session/execution.js"
 
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
@@ -20,7 +22,12 @@ const MESSAGE_LIMIT = 4_000
 const SESSION_LIMIT = 40_000
 const TOTAL_LIMIT = 200_000
 
-const State = Schema.Struct({ session: Schema.optional(SessionID), last: Schema.Finite })
+const State = Schema.Struct({
+  session: Schema.optional(SessionID),
+  last: Schema.Finite,
+  lastRun: Schema.optional(Schema.Finite),
+  lastPrompted: Schema.optional(Schema.Finite),
+})
 const decodeState = Schema.decodeUnknownOption(State)
 
 // Serializes maintenance across concurrently active locations sharing one personal workspace.
@@ -43,20 +50,23 @@ const description = (directory: string, skills: string) =>
     "Read, write, reorganize and delete anything in it whenever it helps. Keep files small and well named so grep finds them. Don't use it for throwaway scratch work.",
   ].join("\n")
 
-const maintenance = (
+const interactiveMaintenance = (
   directory: string,
   skills: string,
   transcripts: string,
-) => `Daily maintenance of your personal workspace. Nobody is watching; don't ask questions.
+) => `Interactive daily memory maintenance review. The user explicitly opened this session to review what you found before any files are changed.
 
-Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
+Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills in ${skills} (one per <name>/SKILL.md). Below are the conversations the user had since the last review (user and assistant text only, long messages cut).
 
-1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Put details that only apply to one project in memory/projects/<name>/, a folder named after the project; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
-2. Update what changed and delete what's stale or wrong.
-3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.
-4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills.
-
-Work only inside ${directory} and ${skills}. Finish with a short summary of what you added, changed and removed.
+IMPORTANT — PROPOSAL FIRST (DO NOT MODIFY FILES YET):
+1. Inspect existing files inside ${directory} and ${skills} to avoid duplicates and spot stale notes.
+2. Analyze the recent conversations below and prepare a clear, numbered proposal grouped into four sections (omit empty sections):
+   - **Memory** (\`memory/\` and \`memory/projects/<name>/\`): preferences, facts, decisions, corrections, or stale items to remove/update.
+   - **Docs** (\`docs/\`): documents worth creating or updating.
+   - **Scripts** (\`scripts/\`): reusable scripts for recurring workflows.
+   - **Skills** (\`${skills}/<name>/SKILL.md\`): new or updated recurring workflow skills.
+3. For every proposed item, state the action (**Add / Update / Remove**), target relative path, and a 1-2 line summary of the content.
+4. **DO NOT write, edit, or delete any file in this first turn.** End by asking the user which items they want to **keep / apply**, which to **omit**, and any adjustments they would like. Only modify files inside ${directory} and ${skills} after the user confirms.
 
 <conversations>
 ${transcripts}
@@ -69,117 +79,79 @@ export const Plugin = define({
     if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
     const fsUtil = yield* FSUtil.Service
+    const flag = yield* Flag.Service
+    const config = yield* Effect.serviceOption(Config.Service)
+    const execution = yield* Effect.serviceOption(SessionExecution.Service)
     const directory = path.join(global.data, "files")
     const skills = path.join(global.config, "skills")
     const lock = lockFor(directory)
 
-    // Register inspection & cleanup RPC regardless of whether `home_memory` is enabled so users can
-    // inspect or delete previously collected files from Settings even after turning the feature off.
-    yield* ctx.rpc.register(HomeMemoryRpc, {
-      status: () =>
-        Effect.promise(async () => {
-          const files = await listWorkspaceFiles(directory)
-          const totalBytes = files.reduce((sum, item) => sum + item.size, 0)
-          return { directory, files, totalBytes }
-        }),
-      read: ({ path: relPath }) =>
-        Effect.promise(async () => {
-          const resolved = resolveInside(directory, relPath)
-          if (!resolved) return { path: relPath, content: "" }
-          const content = await Bun.file(resolved)
-            .text()
-            .catch(() => "")
-          return { path: relPath, content }
-        }),
-      clear: () =>
-        lock.withPermit(
-          Effect.gen(function* () {
-            const deleted = yield* Effect.promise(() => clearWorkspaceFiles(directory))
-            yield* ctx.storage.remove(STATE).pipe(Effect.ignore)
-            return { deleted }
-          }),
-        ),
-    }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to register home-memory RPC", { cause })))
+    const ensureWorkspaceDirs = () =>
+      Effect.forEach(
+        [
+          path.join(directory, "memory"),
+          path.join(directory, "memory", "projects"),
+          path.join(directory, "docs"),
+          path.join(directory, "scripts"),
+          skills,
+        ],
+        (target) => fsUtil.ensureDir(target),
+        { discard: true },
+      ).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare files workspace folders", { cause })))
 
-    if (!(yield* Flag.enabled("home_memory"))) return
-
-    yield* lock
-      .withPermit(
-        Effect.gen(function* () {
-          yield* Effect.forEach(
-            [
-              path.join(directory, "memory"),
-              path.join(directory, "memory", "projects"),
-              path.join(directory, "docs"),
-              path.join(directory, "scripts"),
-              skills,
-            ],
-            (target) => fsUtil.ensureDir(target),
-            { discard: true },
-          )
-        }),
-      )
-      .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare files workspace folders", { cause })))
-
-    yield* ctx.reference.transform((editor) => {
-      editor.add(
-        "files",
-        Reference.LocalSource.make({
-          type: "local",
-          path: AbsolutePath.make(directory),
-          description: description(directory, skills),
-        }),
-      )
-    })
-
-
-    // Locations unload when idle, so this runs at most daily while any local location is active.
-    const tick = lock
-      .withPermit(
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis
-          const state = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
-          // The first run only marks where to start, since there's nothing to maintain yet.
-          if (!state) return yield* ctx.storage.set(STATE, { last: now })
-          if (now - state.last < DAY) return
-          const transcripts = yield* collect(state.last, state.session)
-          if (transcripts.length === 0) return yield* ctx.storage.set(STATE, { ...state, last: now })
-          const session = yield* existing(state.session)
-          yield* ctx.storage.set(STATE, { session, last: now })
-          yield* ctx.session.prompt({
-            sessionID: session,
-            text: maintenance(directory, skills, transcripts),
-            delivery: "queue",
-          })
-        }),
-      )
-      .pipe(Effect.catchCause((cause) => Effect.logWarning("memory maintenance failed", { cause })))
-
-    const existing = Effect.fnUntraced(function* (sessionID: SessionID | undefined) {
-      if (sessionID) {
-        const found = yield* ctx.session.get({ sessionID }).pipe(Effect.option)
-        if (Option.isSome(found)) {
-          if (!found.value.time.archived) yield* ctx.session.update({ sessionID, archived: true })
-          return found.value.id
-        }
-      }
-      const created = yield* ctx.session.create({
-        title: "Memory maintenance",
-        location: { directory: AbsolutePath.make(global.home) },
-      })
-      yield* ctx.session.update({ sessionID: created.id, archived: true })
-      return created.id
-    })
-
-    const collect = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
+    const collectRecent = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
       const page = yield* ctx.session.list({
         parentID: null,
         order: "desc",
         limit: 100,
       })
       const recent = page.data.filter(
-        (session) => session.id !== exclude && DateTime.toEpochMillis(session.time.updated) > since,
+        (session) =>
+          session.id !== exclude &&
+          !(session.title ?? "").startsWith("Memory maintenance") &&
+          DateTime.toEpochMillis(session.time.updated) > since,
       )
+      return { recent, all: page.data }
+    })
+
+    const configuredIdleMinutes = Effect.gen(function* () {
+      if (Option.isNone(config)) return HOME_MEMORY_DEFAULT_IDLE_MINUTES
+      const entries = yield* config.value.entries().pipe(Effect.orElseSucceed(() => []))
+      const value = entries
+        .flatMap((entry) =>
+          entry.type === "document" && entry.info.experimental?.home_memory_idle_minutes !== undefined
+            ? [entry.info.experimental.home_memory_idle_minutes]
+            : [],
+        )
+        .at(-1)
+      return value && value > 0 ? value : HOME_MEMORY_DEFAULT_IDLE_MINUTES
+    })
+
+    const computeIdleRemainingMs = Effect.fnUntraced(function* (
+      now: number,
+      sessions: readonly { readonly id: SessionID; readonly title?: string; readonly time: { readonly updated: DateTime.Utc; readonly idle?: DateTime.Utc } }[],
+      exclude: SessionID | undefined,
+      idleQuietMs: number,
+    ) {
+      if (Option.isSome(execution)) {
+        const active = yield* execution.value.active
+        if (active.size > 0) return idleQuietMs
+      }
+      const latestActivity = sessions
+        .filter((s) => s.id !== exclude && !(s.title ?? "").startsWith("Memory maintenance"))
+        .reduce((max, s) => {
+          const updated = DateTime.toEpochMillis(s.time.updated)
+          const idle = s.time.idle ? DateTime.toEpochMillis(s.time.idle) : 0
+          return Math.max(max, updated, idle)
+        }, 0)
+      if (latestActivity === 0) return 0
+      const elapsed = now - latestActivity
+      return elapsed >= idleQuietMs ? 0 : idleQuietMs - elapsed
+    })
+
+    const buildTranscripts = Effect.fnUntraced(function* (
+      recent: readonly { readonly id: SessionID; readonly title?: string; readonly location: { readonly directory: string } }[],
+    ) {
       const sections = yield* Effect.forEach(recent, (session) =>
         ctx.session.context({ sessionID: session.id }).pipe(
           Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
@@ -192,7 +164,146 @@ export const Plugin = define({
         .trim()
     })
 
-    yield* tick.pipe(Effect.andThen(Effect.sleep("1 hour")), Effect.forever, Effect.forkScoped)
+    // Register inspection, prompt-state, manual trigger, and cleanup RPC regardless of whether `home_memory`
+    // is enabled so Settings can always inspect/clear files and drive the interactive daily workflow.
+    yield* ctx.rpc
+      .register(HomeMemoryRpc, {
+        status: () =>
+          Effect.gen(function* () {
+            const enabled = yield* flag.enabled("home_memory")
+            const now = yield* Clock.currentTimeMillis
+            const files = yield* Effect.promise(() => listWorkspaceFiles(directory))
+            const totalBytes = files.reduce((sum, item) => sum + item.size, 0)
+            const stored = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
+            const since = stored?.lastRun ?? stored?.last ?? now - DAY
+            const { recent, all } = enabled
+              ? yield* collectRecent(since, stored?.session).pipe(Effect.orElseSucceed(() => ({ recent: [], all: [] })))
+              : { recent: [], all: [] }
+            const idleMinutes = yield* configuredIdleMinutes
+            const idleQuietMs = idleMinutes * 60 * 1000
+            const idleRemainingMs = enabled
+              ? yield* computeIdleRemainingMs(now, all, stored?.session, idleQuietMs).pipe(
+                  Effect.orElseSucceed(() => idleQuietMs),
+                )
+              : idleQuietMs
+            const alreadyRanToday = stored?.lastRun !== undefined && now - stored.lastRun < DAY
+            const alreadyPromptedToday = stored?.lastPrompted !== undefined && now - stored.lastPrompted < DAY
+            const canRunManuallyToday = enabled && !alreadyRanToday
+            const promptPending =
+              enabled &&
+              !alreadyRanToday &&
+              !alreadyPromptedToday &&
+              idleRemainingMs === 0 &&
+              recent.length > 0
+            return {
+              enabled,
+              directory,
+              files,
+              totalBytes,
+              promptPending,
+              recentConversations: recent.length,
+              canRunManuallyToday,
+              idleMinutes,
+              idleRemainingMs,
+              ...(stored?.lastRun !== undefined ? { lastRunAt: stored.lastRun } : {}),
+              ...(stored?.lastPrompted !== undefined ? { lastPromptedAt: stored.lastPrompted } : {}),
+              ...(stored?.session !== undefined ? { lastSessionID: stored.session } : {}),
+            }
+          }),
+        read: ({ path: relPath }) =>
+          Effect.promise(async () => {
+            const resolved = resolveInside(directory, relPath)
+            if (!resolved) return { path: relPath, content: "" }
+            const content = await Bun.file(resolved)
+              .text()
+              .catch(() => "")
+            return { path: relPath, content }
+          }),
+        clear: () =>
+          lock.withPermit(
+            Effect.gen(function* () {
+              const deleted = yield* Effect.promise(() => clearWorkspaceFiles(directory))
+              yield* ctx.storage.remove(STATE).pipe(Effect.ignore)
+              return { deleted }
+            }),
+          ),
+        dismissPrompt: () =>
+          lock.withPermit(
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis
+              const stored = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
+              yield* ctx.storage.set(STATE, {
+                ...(stored ?? { last: now - DAY }),
+                lastPrompted: now,
+              })
+              return { dismissedAt: now }
+            }),
+          ),
+        runNow: () =>
+          lock
+            .withPermit(
+              Effect.gen(function* () {
+                const enabled = yield* flag.enabled("home_memory")
+                if (!enabled) return { started: false, reason: "disabled" }
+                const now = yield* Clock.currentTimeMillis
+                const stored = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
+                if (stored?.lastRun !== undefined && now - stored.lastRun < DAY) {
+                  return {
+                    started: false,
+                    ...(stored.session !== undefined ? { sessionID: stored.session } : {}),
+                    reason: "already_ran_today",
+                  }
+                }
+                yield* ensureWorkspaceDirs()
+                const since = stored?.lastRun ?? stored?.last ?? now - DAY
+                const { recent } = yield* collectRecent(since, stored?.session)
+                const transcripts = yield* buildTranscripts(recent)
+                if (transcripts.length === 0) {
+                  return { started: false, reason: "no_recent_conversations" }
+                }
+                const dayLabel = new Date(now).toISOString().slice(0, 10)
+                const created = yield* ctx.session.create({
+                  title: `Memory maintenance (${dayLabel})`,
+                  location: { directory: AbsolutePath.make(global.home) },
+                })
+                yield* ctx.storage.set(STATE, {
+                  session: created.id,
+                  last: now,
+                  lastRun: now,
+                  lastPrompted: now,
+                })
+                yield* ctx.session.prompt({
+                  sessionID: created.id,
+                  text: interactiveMaintenance(directory, skills, transcripts),
+                  delivery: "queue",
+                })
+                return { started: true, sessionID: created.id }
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to run interactive home-memory review", { cause }).pipe(
+                  Effect.as({ started: false, reason: "error" }),
+                ),
+              ),
+            ),
+      })
+      .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to register home-memory RPC", { cause })))
+
+    if (!(yield* flag.enabled("home_memory"))) return
+
+    yield* ensureWorkspaceDirs()
+
+    yield* ctx.reference.transform((editor) => {
+      editor.add(
+        "files",
+        Reference.LocalSource.make({
+          type: "local",
+          path: AbsolutePath.make(directory),
+          description: description(directory, skills),
+        }),
+      )
+    })
   }),
 })
 

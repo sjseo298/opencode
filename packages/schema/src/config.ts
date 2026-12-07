@@ -144,6 +144,7 @@ export const Patch = Schema.Struct({
   alibaba: ConfigAlibaba.Patch.pipe(optional),
   experimental: Schema.Struct({
     home_memory: Schema.NullOr(Schema.Boolean).pipe(optional),
+    home_memory_idle_minutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))).pipe(optional),
     image_generate: Schema.Struct({
       remote_policy: Schema.NullOr(MediaGate.RemotePolicy).pipe(optional),
     }).pipe(optional),

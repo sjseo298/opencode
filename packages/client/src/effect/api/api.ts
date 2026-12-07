@@ -3243,6 +3243,7 @@ export type ExperimentalConfigUpdateInput = {
   readonly experimental?:
     | {
         readonly home_memory?: boolean | null | undefined
+        readonly home_memory_idle_minutes?: number | null | undefined
         readonly image_generate?:
           | { readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined }
           | undefined

@@ -2922,6 +2922,7 @@ export type ConfigEntry =
                 remote_policy?: MediaGateRemotePolicy
               }
           subagent_depth?: number
+          home_memory_idle_minutes?: number
           location_idle_timeout?: string | false
           machine_relays?: Array<string> | false
           policies?: Array<{
@@ -5497,6 +5498,7 @@ export type ExperimentalConfigUpdateInput = {
   readonly experimental?:
     | {
         readonly home_memory?: boolean | null
+        readonly home_memory_idle_minutes?: number | null
         readonly image_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
         readonly video_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
       }

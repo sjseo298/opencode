@@ -3,6 +3,7 @@ import { useConfig, useNewDesigns } from "../config"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { useLocation } from "../context/location"
+import { useRoute } from "../context/route"
 import { useRichMedia } from "../config/flag"
 import { useThemes } from "../context/theme"
 import { useDialog, type DialogContext } from "../ui/dialog"
@@ -748,11 +749,32 @@ export const settings: Setting[] = [
     category: "Memory",
     path: ["experimental", "home_memory"],
     description:
-      "Enable the daily background Memory maintenance session that summarizes recent conversations into ~/.local/share/opencode/files/memory/ (default: off — opt-in to avoid unexpected local LLM slot usage)",
-    default: false,
+      "Passively sense when the environment is idle and visually prompt once a day to review and update memory, docs, scripts, and skills interactively (default: on — never runs silently)",
+    default: true,
     values: [false, true],
-    labels: ["off (def)", "on"],
+    labels: ["off", "on (def)"],
     keywords: ["memory", "home_memory", "maintenance", "daily", "workspace", "files"],
+  },
+  {
+    title: "Idle window before prompting",
+    category: "Memory",
+    path: ["experimental", "home_memory_idle_minutes"],
+    description:
+      "Continuous idle minutes (zero active sessions and no session activity) required before proposing the daily interactive memory review (default: 10 min)",
+    default: 10,
+    values: [5, 10, 15, 20, 30, 45, 60],
+    format: (value) => `${value} min${value === 10 ? " (def)" : ""}`,
+    keywords: ["memory", "home_memory", "idle", "window", "minutes", "quiet", "delay"],
+  },
+  {
+    title: "Run memory maintenance now",
+    category: "Memory",
+    path: ["memory", "run_now"],
+    description:
+      "Launch an interactive review session now (once per day) to inspect proposed memory, docs, scripts, and skills before anything is saved",
+    default: "disabled",
+    values: ["disabled"],
+    keywords: ["memory", "home_memory", "run", "review", "maintenance", "now", "force"],
   },
   {
     title: "Collected memory files",
@@ -877,6 +899,7 @@ export function DialogConfig(props: { current?: string }) {
   let data: ReturnType<typeof useData> | undefined
   let location: ReturnType<typeof useLocation> | undefined
   let client: ReturnType<typeof useClient> | undefined
+  let route: ReturnType<typeof useRoute> | undefined
   try {
     data = useData()
   } catch {}
@@ -885,6 +908,9 @@ export function DialogConfig(props: { current?: string }) {
   } catch {}
   try {
     client = useClient()
+  } catch {}
+  try {
+    route = useRoute()
   } catch {}
   const current = Math.max(
     0,
@@ -944,7 +970,8 @@ export function DialogConfig(props: { current?: string }) {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     let image = false
     let video = false
-    let homeMemory = false
+    let homeMemory = true
+    let homeMemoryIdleMinutes = 10
     for (const entry of entries) {
       if (entry.type !== "document" || !entry.info.experimental) continue
       const img = entry.info.experimental.image_generate
@@ -952,8 +979,15 @@ export function DialogConfig(props: { current?: string }) {
       const vid = entry.info.experimental.video_generate
       if (typeof vid === "object" && vid.remote_policy !== undefined) video = vid.remote_policy === "local_only"
       if (entry.info.experimental.home_memory !== undefined) homeMemory = entry.info.experimental.home_memory === true
+      if (entry.info.experimental.home_memory_idle_minutes !== undefined)
+        homeMemoryIdleMinutes = entry.info.experimental.home_memory_idle_minutes
     }
-    return { image_generate: image, video_generate: video, home_memory: homeMemory }
+    return {
+      image_generate: image,
+      video_generate: video,
+      home_memory: homeMemory,
+      home_memory_idle_minutes: homeMemoryIdleMinutes,
+    }
   })
 
   const [localAntigravity, setLocalAntigravity] = createSignal<Partial<AntigravitySettings>>({
@@ -1012,6 +1046,17 @@ export function DialogConfig(props: { current?: string }) {
     }
     if (setting.path.join(".") === "experimental.home_memory") {
       return serverMediaLocalOnly().home_memory
+    }
+    if (setting.path.join(".") === "experimental.home_memory_idle_minutes") {
+      return serverMediaLocalOnly().home_memory_idle_minutes
+    }
+    if (setting.path.join(".") === "memory.run_now") {
+      const status = homeMemoryStatus()
+      if (!status) return "loading..."
+      if (!status.enabled) return "disabled"
+      if (!status.canRunManuallyToday) return "already ran today"
+      if (status.recentConversations === 0) return "no new chats"
+      return `run now (${status.recentConversations} chat${status.recentConversations === 1 ? "" : "s"})`
     }
     if (setting.path.join(".") === "memory.files_inspect") {
       const status = homeMemoryStatus()
@@ -1088,6 +1133,7 @@ export function DialogConfig(props: { current?: string }) {
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
     const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
     const isHomeMemorySetting = setting.path.join(".") === "experimental.home_memory"
+    const isHomeMemoryIdleSetting = setting.path.join(".") === "experimental.home_memory_idle_minutes"
     const isMediaLocalOnlySetting =
       setting.path[0] === "experimental" &&
       (setting.path[1] === "image_generate" || setting.path[1] === "video_generate") &&
@@ -1155,11 +1201,24 @@ export function DialogConfig(props: { current?: string }) {
         : []),
       ...(isHomeMemorySetting && client
         ? [
-            client.api.experimental.config.update({
-              experimental: {
-                home_memory: next === true,
-              },
-            }),
+            client.api.experimental.config
+              .update({
+                experimental: {
+                  home_memory: next === true,
+                },
+              })
+              .then(() => void refetchHomeMemoryStatus()),
+          ]
+        : []),
+      ...(isHomeMemoryIdleSetting && client
+        ? [
+            client.api.experimental.config
+              .update({
+                experimental: {
+                  home_memory_idle_minutes: Number(next),
+                },
+              })
+              .then(() => void refetchHomeMemoryStatus()),
           ]
         : []),
       ...(isMediaLocalOnlySetting && client
@@ -1193,6 +1252,31 @@ export function DialogConfig(props: { current?: string }) {
         const setting = settings[option.value]
         const open = setting.open
         const id = settingID(setting)
+        if (id === "memory.run_now") {
+          if (!client || !location) return
+          setSaving(true)
+          void client.api
+            .rpc(HomeMemoryRpc)
+            .runNow({}, { location: location.ref })
+            .then((res) => {
+              void refetchHomeMemoryStatus()
+              if (res.started && res.sessionID) {
+                dialog.clear()
+                route?.navigate({ type: "session", sessionID: res.sessionID })
+                return
+              }
+              const msg =
+                res.reason === "disabled"
+                  ? "Enable 'Daily memory maintenance' first."
+                  : res.reason === "already_ran_today"
+                    ? "Daily memory maintenance already ran today."
+                    : "No recent conversations to review yet."
+              toast.show({ message: msg, variant: "info", duration: 4000 })
+            })
+            .catch((err) => toast.show({ message: errorMessage(err), variant: "error", duration: 5000 }))
+            .finally(() => setSaving(false))
+          return
+        }
         if (id === "memory.files_clear") {
           if (!client || !location) return
           const count = homeMemoryStatus()?.files.length ?? 0

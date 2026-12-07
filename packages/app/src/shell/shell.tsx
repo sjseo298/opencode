@@ -1,5 +1,9 @@
 import { Title } from "@solidjs/meta"
-import { createEffect, createMemo, Show, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onCleanup, Show, Suspense, type ParentProps } from "solid-js"
+import { HomeMemoryRpc } from "@opencode/schema/home-memory"
+import { showToast, toaster } from "@opencode/ui/toast"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
+import { useGlobal } from "@/runtime/server/runtime"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -140,6 +144,7 @@ function MainShell(props: ParentProps) {
   const mobile = createMediaQuery("(max-width: 767px)")
 
   createTipToasts()
+  createHomeMemoryPromptToast()
 
   useDeepLinks()
 
@@ -414,4 +419,102 @@ function MainShell(props: ParentProps) {
       <UploadToastHost />
     </div>
   )
+}
+
+function createHomeMemoryPromptToast() {
+  const global = useGlobal()
+  const servers = useServers()
+  const language = useLanguage()
+
+  const server = createMemo(() => {
+    const conn = servers.visible.find(servers.current) ?? servers.visible[0]
+
+    return conn && global.serverCtx(ServerConnection.key(conn))
+  })
+
+  let checking = false
+  let activeToastId: number | undefined
+
+  const check = () => {
+    const ctx = server()
+
+    if (checking || activeToastId !== undefined || !ctx || ctx.sdk.connection.status() !== "connected") return
+
+    checking = true
+
+    void ctx.sdk.api
+      .rpc(HomeMemoryRpc)
+      .status({})
+      .then((status) => {
+        if (!status.enabled || !status.promptPending || activeToastId !== undefined) return
+
+        let acted = false
+
+        const dismissForToday = () => {
+          activeToastId = undefined
+
+          if (acted) return
+          acted = true
+          void ctx.sdk.api
+            .rpc(HomeMemoryRpc)
+            .dismissPrompt({})
+            .catch(() => undefined)
+        }
+
+        const id = showToast({
+          persistent: true,
+          title: language.t("homeMemory.prompt.title"),
+          description: language.t("homeMemory.prompt.description", {
+            minutes: status.idleMinutes,
+            count: status.recentConversations,
+          }),
+          onDismiss: dismissForToday,
+          actions: [
+            {
+              label: language.t("homeMemory.prompt.run"),
+              onClick: () => {
+                acted = true
+                activeToastId = undefined
+                toaster.dismiss(id)
+                void ctx.sdk.api
+                  .rpc(HomeMemoryRpc)
+                  .runNow({})
+                  .then((res) => {
+                    if (!res.started) return
+                    showToast({
+                      variant: "success",
+                      title: language.t("settings.homeMemory.row.run.startedTitle"),
+                      description: language.t("settings.homeMemory.row.run.startedDescription"),
+                    })
+                  })
+                  .catch(() => undefined)
+              },
+            },
+            {
+              label: language.t("homeMemory.prompt.later"),
+              onClick: () => {
+                toaster.dismiss(id)
+                dismissForToday()
+              },
+            },
+          ],
+        })
+
+        activeToastId = id
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        checking = false
+      })
+  }
+
+  const initial = setTimeout(check, 15_000)
+  const interval = setInterval(check, 60_000)
+
+  onCleanup(() => {
+    clearTimeout(initial)
+    clearInterval(interval)
+
+    if (activeToastId !== undefined) toaster.dismiss(activeToastId)
+  })
 }

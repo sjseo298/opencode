@@ -971,6 +971,35 @@ export const MediaGenerationSettingsSection: Component<{
   const status = () => props.controller.homeMemoryStatus()
   const fileCount = () => status()?.files.length ?? 0
 
+  const idleMinuteOptions = createMemo(() =>
+    [5, 10, 15, 20, 30, 45, 60].map((v) => ({
+      value: v,
+      label: `${v} min${v === 10 ? " (default)" : ""}`,
+    })),
+  )
+
+  const runDescription = () => {
+    const current = status()
+
+    if (!props.controller.current().home_memory) return language.t("settings.homeMemory.row.run.disabled")
+
+    if (!current) return language.t("settings.homeMemory.row.files.loading")
+
+    if (!current.canRunManuallyToday) return language.t("settings.homeMemory.row.run.alreadyRanToday")
+
+    if (current.recentConversations === 0) return language.t("settings.homeMemory.row.run.noRecentChats")
+
+    return language.t("settings.homeMemory.row.run.ready", { count: current.recentConversations })
+  }
+
+  const canRunNow = () => {
+    const current = status()
+
+    if (!props.controller.current().home_memory || !current) return false
+
+    return current.canRunManuallyToday && current.recentConversations > 0 && !props.controller.homeMemoryBusy()
+  }
+
   const filesDescription = () => {
     const current = status()
 
@@ -1036,6 +1065,36 @@ export const MediaGenerationSettingsSection: Component<{
               checked={props.controller.current().home_memory}
               onChange={(checked) => props.controller.update("home_memory", checked)}
             />
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.homeMemory.row.idleMinutes.title")}
+          description={language.t("settings.homeMemory.row.idleMinutes.description")}
+        >
+          <Select
+            data-action="settings-home-memory-idle-minutes"
+            options={idleMinuteOptions()}
+            current={
+              idleMinuteOptions().find((option) => option.value === props.controller.current().home_memory_idle_minutes) ??
+              idleMinuteOptions()[1]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(option) => String(option.value)}
+            label={(option) => option.label}
+            onSelect={(option) => option && props.controller.update("home_memory_idle_minutes", option.value)}
+          />
+        </SettingsRow>
+        <SettingsRow title={language.t("settings.homeMemory.row.run.title")} description={runDescription()}>
+          <div data-action="settings-home-memory-run">
+            <Button
+              size="small"
+              variant="outline"
+              disabled={!canRunNow()}
+              onClick={() => void props.controller.runHomeMemoryNow()}
+            >
+              {language.t("settings.homeMemory.row.run.button")}
+            </Button>
           </div>
         </SettingsRow>
         <SettingsRow title={language.t("settings.homeMemory.row.files.title")} description={filesDescription()}>

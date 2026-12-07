@@ -70,6 +70,12 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",
   }),
+  home_memory_idle_minutes: Schema.Int.check(Schema.isGreaterThan(0))
+    .pipe(optional)
+    .annotate({
+      description:
+        "Continuous idle window in minutes (zero active sessions and no session activity) required before proposing the daily interactive memory maintenance review. Defaults to 10.",
+    }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({
