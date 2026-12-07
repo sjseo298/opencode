@@ -59,6 +59,7 @@ export function HomeProjects(props: {
       onOpenSettings={props.projects.utility.settings}
       onOpenHelp={props.projects.utility.help}
       automations={props.projects.utility.automations}
+      memory={props.projects.utility.memory}
     />
   )
 }

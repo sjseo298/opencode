@@ -2253,6 +2253,17 @@ export const dict = {
     "Environment has been idle for {{minutes}}+ minutes. Review {{count}} recent chat(s) and choose what to add or omit from memory, docs, scripts, and skills?",
   "homeMemory.prompt.run": "Review now",
   "homeMemory.prompt.later": "Not now",
+  "memory.title": "Memory",
+  "memory.filesHeader": "Workspace files",
+  "memory.openLastSession": "Open last review",
+  "memory.selectFileHint": "Select a file on the left to inspect its contents.",
+  "memory.loading": "Loading file...",
+  "memory.cleared": "Deleted {{count}} memory file(s).",
+  "memory.lastRun": "Last review: {{date}}",
+  "memory.status.ready":
+    "{{count}} recent chat(s) ready for interactive review (idle window: {{window}} min — never edits files without your approval).",
+  "memory.status.waitingIdle":
+    "{{count}} recent chat(s) pending · sensing environment (waiting ~{{remaining}} min of {{window}} min idle window before prompting).",
 }
 
 export default dict

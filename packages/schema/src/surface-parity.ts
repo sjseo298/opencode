@@ -72,6 +72,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
   { id: "config.reload", names: ["reload"], surfaces: ["tui", "web"] },
   { id: "agent.cycle", names: ["agent", "agents"], surfaces: ["tui", "web"] },
   { id: "settings.open", names: ["settings"], surfaces: ["tui", "web"] },
+  { id: "memory.open", names: ["memory"], surfaces: ["tui", "web"] },
   { id: "theme.choose", names: ["themes"], surfaces: ["tui", "web"] },
 
   // Explicit TUI-only platform commands

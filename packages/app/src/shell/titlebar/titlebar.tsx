@@ -369,6 +369,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 }
 
                 case "automations":
+                case "memory":
                 case "settings":
                 case "connect":
                 case "components":
@@ -442,6 +443,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
+
+            const toggleMemory = () =>
+              tabs.toggleMemory({ memory: layout.route().type === "memory", current: currentTab() })
 
             const homeButton = (vertical = false) => (
               <Show
@@ -573,6 +577,36 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               </Show>
             )
 
+            const memoryButton = (vertical = false) => (
+              <Show
+                when={vertical}
+                fallback={
+                  <Tooltip placement="bottom" value={language.t("memory.title")} class="shrink-0">
+                    <IconButton
+                      type="button"
+                      variant="ghost-muted"
+                      size="large"
+                      class="!w-9 shrink-0"
+                      icon={<Icon name="brain" />}
+                      state={layout.route().type === "memory" ? "pressed" : undefined}
+                      onClick={toggleMemory}
+                      aria-label={language.t("memory.title")}
+                      aria-pressed={layout.route().type === "memory"}
+                    />
+                  </Tooltip>
+                }
+              >
+                <SidebarAction
+                  action="vertical-tabs-memory"
+                  icon="brain"
+                  label={language.t("memory.title")}
+                  keybind={command.keybindParts("memory.open")}
+                  pressed={layout.route().type === "memory"}
+                  onClick={toggleMemory}
+                />
+              </Show>
+            )
+
             command.register("titlebar-home", () => [
               {
                 id: "home.toggle",
@@ -592,6 +626,13 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 title: language.t("automations.title"),
                 category: language.t("command.category.view"),
                 onSelect: toggleAutomations,
+              },
+              {
+                id: "memory.open",
+                title: language.t("memory.title"),
+                category: language.t("command.category.view"),
+                slash: "memory",
+                onSelect: toggleMemory,
               },
               {
                 id: "sessions.search",
@@ -880,6 +921,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             {homeButton()}
                             <Show when={!settings.appearance.navigationPrototype()}>{searchButton()}</Show>
                             {automationsButton()}
+                            {memoryButton()}
                           </div>
                         </Show>
 
@@ -1123,6 +1165,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                             <>
                                               {searchButton(true)}
                                               {automationsButton(true)}
+                                              {memoryButton(true)}
                                               <Show when={projectNavigation()} fallback={newSessionButton()}>
                                                 {settingsButton()}
                                               </Show>
@@ -1131,6 +1174,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         >
                                           {homeButton(true)}
                                           {automationsButton(true)}
+                                          {memoryButton(true)}
                                           {settingsButton()}
                                         </Show>
                                       </div>
@@ -1153,6 +1197,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                                 <>
                                                   {homeButton(true)}
                                                   {automationsButton(true)}
+                                                  {memoryButton(true)}
                                                   {settingsButton()}
                                                 </>
                                               }

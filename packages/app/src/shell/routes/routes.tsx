@@ -28,6 +28,8 @@ const AutomationsScreen = lazy(() =>
   import("@/automations/route").then((module) => ({ default: module.AutomationsScreen })),
 )
 
+const MemoryScreen = lazy(() => import("@/memory/route").then((module) => ({ default: module.MemoryScreen })))
+
 const ConnectServerScreen = lazy(() =>
   import("@/servers/connect/screen").then((module) => ({ default: module.ConnectServerScreen })),
 )
@@ -52,6 +54,8 @@ export function preloadRoute(url: string) {
 
   if (pathname === "/automations") return AutomationsScreen.preload().then(() => undefined)
 
+  if (pathname === "/memory") return MemoryScreen.preload().then(() => undefined)
+
   if (/^\/server\/[^/]+\/session\/[^/]+$/.test(pathname))
     return TargetSessionRouteContent.preload().then(() => undefined)
 
@@ -63,6 +67,7 @@ export function AppRoutes() {
     <Route component={AppLayout}>
       <Route path="/" component={Home} />
       <Route path="/automations" component={AutomationsScreen} />
+      <Route path="/memory" component={MemoryScreen} />
       <Route path="/settings" component={SettingsScreen} />
       <Route
         path="/server/:serverKey/session/:id"

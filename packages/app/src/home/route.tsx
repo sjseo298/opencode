@@ -40,6 +40,7 @@ function HomeOverview() {
 
   const projects = createHomeProjectsController(home, {
     automations: { open: () => navigate("/automations") },
+    memory: { open: () => navigate("/memory") },
   })
 
   const sessions = createHomeSessionsController(home)
@@ -145,6 +146,7 @@ export function HomeView(props: {
           onOpenSettings={props.projects.utility.settings}
           onOpenHelp={props.projects.utility.help}
           automations={props.projects.utility.automations}
+          memory={props.projects.utility.memory}
           language={props.projects.copy.language}
         />
       </div>

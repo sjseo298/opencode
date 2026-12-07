@@ -1,9 +1,11 @@
 import { Title } from "@solidjs/meta"
+import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, onCleanup, Show, Suspense, type ParentProps } from "solid-js"
 import { HomeMemoryRpc } from "@opencode/schema/home-memory"
 import { showToast, toaster } from "@opencode/ui/toast"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { sessionHref } from "@/shell/routes/session"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -425,24 +427,30 @@ function createHomeMemoryPromptToast() {
   const global = useGlobal()
   const servers = useServers()
   const language = useLanguage()
+  const navigate = useNavigate()
 
   const server = createMemo(() => {
     const conn = servers.visible.find(servers.current) ?? servers.visible[0]
 
-    return conn && global.serverCtx(ServerConnection.key(conn))
+    if (!conn) return undefined
+
+    const key = ServerConnection.key(conn)
+    const ctx = global.serverCtx(key)
+
+    return ctx ? { key, ctx } : undefined
   })
 
   let checking = false
   let activeToastId: number | undefined
 
   const check = () => {
-    const ctx = server()
+    const entry = server()
 
-    if (checking || activeToastId !== undefined || !ctx || ctx.sdk.connection.status() !== "connected") return
+    if (checking || activeToastId !== undefined || !entry || entry.ctx.sdk.connection.status() !== "connected") return
 
     checking = true
 
-    void ctx.sdk.api
+    void entry.ctx.sdk.api
       .rpc(HomeMemoryRpc)
       .status({})
       .then((status) => {
@@ -455,7 +463,7 @@ function createHomeMemoryPromptToast() {
 
           if (acted) return
           acted = true
-          void ctx.sdk.api
+          void entry.ctx.sdk.api
             .rpc(HomeMemoryRpc)
             .dismissPrompt({})
             .catch(() => undefined)
@@ -476,18 +484,40 @@ function createHomeMemoryPromptToast() {
                 acted = true
                 activeToastId = undefined
                 toaster.dismiss(id)
-                void ctx.sdk.api
+                void entry.ctx.sdk.api
                   .rpc(HomeMemoryRpc)
                   .runNow({})
                   .then((res) => {
-                    if (!res.started) return
+                    if (res.started && res.sessionID) {
+                      navigate(sessionHref(entry.key, res.sessionID))
+
+                      return
+                    }
+
+                    const reasonMessage = (reason: string | undefined) => {
+                      switch (reason) {
+                        case "already_ran_today":
+                          return language.t("settings.homeMemory.row.run.alreadyRanToday")
+                        case "no_recent_conversations":
+                          return language.t("settings.homeMemory.row.run.noRecentChats")
+                        default:
+                          return language.t("common.requestFailed")
+                      }
+                    }
+
                     showToast({
-                      variant: "success",
-                      title: language.t("settings.homeMemory.row.run.startedTitle"),
-                      description: language.t("settings.homeMemory.row.run.startedDescription"),
+                      variant: "default",
+                      title: language.t("memory.title"),
+                      description: reasonMessage(res.reason),
                     })
                   })
-                  .catch(() => undefined)
+                  .catch((error) => {
+                    showToast({
+                      variant: "error",
+                      title: language.t("common.requestFailed"),
+                      description: error instanceof Error ? error.message : language.t("common.requestFailed"),
+                    })
+                  })
               },
             },
             {

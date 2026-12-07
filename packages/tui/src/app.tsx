@@ -72,6 +72,7 @@ import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
 import { DialogStatus } from "./component/dialog-status"
 import { DialogCompactionModel, DialogConfig } from "./component/dialog-config"
+import { DialogMemory } from "./component/dialog-memory"
 import { DialogDebug } from "./component/dialog-debug"
 import { DialogPair } from "./component/dialog-pair"
 import { DialogHighlights } from "./component/dialog-highlights"
@@ -881,6 +882,16 @@ function App() {
         slash: { name: "sessions", aliases: ["resume", "continue"] },
         run: () => {
           dialog.replace(() => <DialogSessionList />)
+        },
+      },
+      {
+        name: "memory.open",
+        title: "Memory",
+        category: "View",
+        suggested: true,
+        slash: { name: "memory" },
+        run: () => {
+          dialog.replace(() => <DialogMemory />)
         },
       },
       {

@@ -982,6 +982,27 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         navigate("/automations")
       },
+      toggleMemory(input: { memory: boolean; current?: Tab }) {
+        if (input.memory) {
+          const tab = visibleTabs().find((tab) => tabKey(tab) === recentKey())
+
+          if (tab) {
+            navigateTab(tab)
+
+            return
+          }
+
+          navigate("/")
+
+          return
+        }
+
+        if (input.current) {
+          setRecentKey(tabKey(input.current))
+        }
+
+        navigate("/memory")
+      },
       state<T>(tab: Tab, name: string, init: () => T) {
         return memory.ensure(tabKey(tab), name, init)
       },

@@ -83,6 +83,7 @@ export type HomeProjectsViewProps = {
   onOpenHelp: () => void
   /** Opens Automations; surfaces without it (pages) leave the entry out. */
   automations?: HomeAutomationsEntry
+  memory?: HomeAutomationsEntry
   /** With `dropdown`, opens the panel from a compact picker at the end of Home's search field. */
   scope?: boolean
   /** With several servers and no project chosen, names the focused server instead of "All projects". */
@@ -381,6 +382,7 @@ function HomeProjectsPanel(props: HomeProjectsViewProps) {
         onOpenSettings={props.onOpenSettings}
         onOpenHelp={props.onOpenHelp}
         automations={props.automations}
+        memory={props.memory}
         language={props.language}
       />
     </aside>
@@ -395,6 +397,7 @@ export function HomeUtilityNav(props: {
   onOpenSettings: () => void
   onOpenHelp: () => void
   automations?: HomeAutomationsEntry
+  memory?: HomeAutomationsEntry
   language: ReturnType<typeof useLanguage>
 }) {
   return (
@@ -411,6 +414,17 @@ export function HomeUtilityNav(props: {
         >
           <Icon name="clock" />
           <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("automations.title")}</span>
+        </HomeProjectNavButton>
+      </Show>
+      <Show when={props.memory}>
+        <HomeProjectNavButton
+          type="button"
+          data-action="home-memory"
+          class="text-v2-text-text-faint [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
+          onClick={() => props.memory?.open()}
+        >
+          <Icon name="brain" />
+          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("memory.title")}</span>
         </HomeProjectNavButton>
       </Show>
       <HomeProjectNavButton
