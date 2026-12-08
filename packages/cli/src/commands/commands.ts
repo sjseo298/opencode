@@ -435,12 +435,19 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           params: { name: Argument.String("name").pipe(Argument.withDescription("Name of the MCP server")) },
         }),
         Spec.make("serve", {
-          description: "Expose OpenCode's Objectives Protocol as a stdio MCP server for external clients",
+          description:
+            "Expose OpenCode's Objectives Protocol, Skills, Instructions, and Downstream MCP Proxy as a stdio MCP server",
           globalFlags: ServerFlags,
           params: {
             directory: Flag.String("directory").pipe(
               Flag.withDescription("Default project directory for OpenCode sessions (defaults to current directory)"),
               Flag.optional,
+            ),
+            exposeMcpTools: Flag.Boolean("expose-mcp-tools").pipe(
+              Flag.withDescription(
+                "Also expose downstream MCP server tools directly in tools/list as mcp_<server>__<tool> (in addition to on-demand opencode_mcp_* tools)",
+              ),
+              Flag.withDefault(false),
             ),
           },
         }),

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import {
   createObjectivesMcpWebHandler,
+  formatProxyToolName,
   OBJECTIVES_PROTOCOL_RESOURCE_URI,
+  OPENCODE_INSTRUCTIONS_RESOURCE_URI,
+  OPENCODE_SKILL_RESOURCE_PREFIX,
   type ObjectivesMcpAdapter,
   type ObjectivesMcpSessionSummary,
 } from "../../src/mcp/objectives-server"
@@ -326,5 +329,234 @@ describe("Objectives Protocol MCP Server", () => {
     expect(reportBody.projectionMarkdown).toContain("Refactor billing pipeline")
     expect(reportBody.projectionMarkdown).toContain("Implement retry queue")
     expect(guide.protocolVersion).toBe("2.0")
+  })
+
+  test("proxies Skills (on-demand + search), Instructions, and Downstream MCPs (on-demand + transparent prefixed)", async () => {
+    const { adapter } = createHarness()
+    const calledTools: Array<{ server: string; name: string; args?: Record<string, unknown> }> = []
+
+    const gatewayAdapter: ObjectivesMcpAdapter = {
+      ...adapter,
+      async listSkills() {
+        return [
+          {
+            id: "unit-tests",
+            name: "unit-tests",
+            description: "Fast reliable Bun unit tests without flaky sleeps",
+            source: "/repo/.opencode/skills/unit-tests/SKILL.md",
+          },
+          {
+            id: "pull-request",
+            name: "pull-request",
+            description: "Prepare clean conventional pull requests",
+            source: "/repo/.opencode/skills/pull-request/SKILL.md",
+          },
+        ]
+      },
+      async readSkill(_dir, skillID, file) {
+        return {
+          skillID,
+          file: file ?? "SKILL.md",
+          content: `# Full body for ${skillID} (${file ?? "SKILL.md"})`,
+        }
+      },
+      async listInstructions() {
+        return [
+          { path: "/repo/AGENTS.md", content: "Always run bun run check before finishing." },
+          { path: "/home/.config/AGENTS.md", content: "Global user rules." },
+        ]
+      },
+      async listMcpServers() {
+        return [
+          { name: "github", status: "connected", toolCount: 2, resourceCount: 1 },
+          { name: "opencode-objectives", status: "connected", toolCount: 18, resourceCount: 2 },
+        ]
+      },
+      async listMcpTools() {
+        return [
+          {
+            server: "github",
+            name: "search_code",
+            description: "Search source code across GitHub repositories",
+            inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+          },
+          {
+            server: "github",
+            name: "get_issue",
+            description: "Fetch issue details by number",
+            inputSchema: { type: "object", properties: { number: { type: "number" } } },
+          },
+          {
+            server: "opencode-objectives",
+            name: "objectives_set_primary",
+            description: "Must be filtered out to prevent recursion",
+          },
+        ]
+      },
+      async callMcpTool(_dir, input) {
+        calledTools.push(input)
+        return { content: [{ type: "text", text: `proxied:${input.server}:${input.name}` }] }
+      },
+      async listMcpResources() {
+        return [
+          { server: "github", uri: "github://repo/readme", name: "README", description: "Repo readme" },
+          { server: "opencode-objectives", uri: "objectives://protocol/guide", name: "Self" },
+        ]
+      },
+      async readMcpResource(_dir, input) {
+        return { uri: input.uri, text: `resource:${input.server}:${input.uri}` }
+      },
+    }
+
+    // 1. Default mode (on-demand proxy tools, no transparent prefixed tools in tools/list)
+    const onDemandHandler = await createObjectivesMcpWebHandler(gatewayAdapter)
+    const defaultTools = (await callMcpJsonRpc(onDemandHandler, "tools/list")).result.tools as Array<{ name: string }>
+    const defaultNames = defaultTools.map((t) => t.name)
+    expect(defaultNames).toContain("opencode_skills_list")
+    expect(defaultNames).toContain("opencode_skill_read")
+    expect(defaultNames).toContain("opencode_instructions_list")
+    expect(defaultNames).toContain("opencode_mcp_list_servers")
+    expect(defaultNames).toContain("opencode_mcp_list_tools")
+    expect(defaultNames).toContain("opencode_mcp_call_tool")
+    expect(defaultNames).not.toContain(formatProxyToolName("github", "search_code"))
+
+    // Skills progressive search (no full body in list)
+    const skillsRes = await callMcpJsonRpc(onDemandHandler, "tools/call", {
+      name: "opencode_skills_list",
+      arguments: { query: "bun unit" },
+    })
+    const skillsBody = JSON.parse(skillsRes.result.content[0].text)
+    expect(skillsBody.total).toBe(2)
+    expect(skillsBody.returned).toBe(1)
+    expect(skillsBody.skills[0].id).toBe("unit-tests")
+    expect(skillsBody.skills[0].content).toBeUndefined()
+
+    // On-demand skill read via tool and via resource template
+    const skillRead = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_skill_read",
+          arguments: { skillID: "unit-tests" },
+        })
+      ).result.content[0].text,
+    )
+    expect(skillRead.content).toContain("Full body for unit-tests")
+
+    const skillResource = await callMcpJsonRpc(onDemandHandler, "resources/read", {
+      uri: `${OPENCODE_SKILL_RESOURCE_PREFIX}unit-tests`,
+    })
+    expect(skillResource.result.contents[0].text).toContain("Full body for unit-tests")
+
+    // Instructions compact preview by default, full content on demand + resource
+    const instrPreview = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_instructions_list",
+          arguments: {},
+        })
+      ).result.content[0].text,
+    )
+    expect(instrPreview.instructions[0].content).toBeUndefined()
+    expect(instrPreview.instructions[0].preview).toContain("bun run check")
+
+    const instrResource = await callMcpJsonRpc(onDemandHandler, "resources/read", {
+      uri: OPENCODE_INSTRUCTIONS_RESOURCE_URI,
+    })
+    expect(instrResource.result.contents[0].text).toContain("Always run bun run check")
+
+    // Downstream MCP servers list filters self-recursion
+    const serversBody = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_list_servers",
+          arguments: {},
+        })
+      ).result.content[0].text,
+    )
+    expect(serversBody.servers.map((s: { name: string }) => s.name)).toEqual(["github"])
+
+    // Downstream MCP tools search: compact by default (no inputSchema), schema on demand
+    const toolsCompact = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_list_tools",
+          arguments: { query: "search" },
+        })
+      ).result.content[0].text,
+    )
+    expect(toolsCompact.returned).toBe(1)
+    expect(toolsCompact.tools[0].name).toBe("search_code")
+    expect(toolsCompact.tools[0].inputSchema).toBeUndefined()
+
+    const toolsWithSchema = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_list_tools",
+          arguments: { server: "github", query: "search", includeSchema: true },
+        })
+      ).result.content[0].text,
+    )
+    expect(toolsWithSchema.tools[0].inputSchema.required).toEqual(["q"])
+
+    // On-demand proxy call + self-recursion block
+    const callRes = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_call_tool",
+          arguments: { server: "github", tool: "search_code", arguments: { q: "opencode" } },
+        })
+      ).result.content[0].text,
+    )
+    expect(callRes.result.content[0].text).toBe("proxied:github:search_code")
+
+    const selfBlocked = await callMcpJsonRpc(onDemandHandler, "tools/call", {
+      name: "opencode_mcp_call_tool",
+      arguments: { server: "opencode-objectives", tool: "objectives_set_primary" },
+    })
+    expect(selfBlocked.result.isError).toBe(true)
+    expect(JSON.parse(selfBlocked.result.content[0].text).error).toBe("RECURSIVE_MCP_BLOCKED")
+
+    // Resources proxy
+    const resList = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_list_resources",
+          arguments: {},
+        })
+      ).result.content[0].text,
+    )
+    expect(resList.resources.map((r: { uri: string }) => r.uri)).toEqual(["github://repo/readme"])
+
+    const resRead = JSON.parse(
+      (
+        await callMcpJsonRpc(onDemandHandler, "tools/call", {
+          name: "opencode_mcp_read_resource",
+          arguments: { server: "github", uri: "github://repo/readme" },
+        })
+      ).result.content[0].text,
+    )
+    expect(resRead.result.text).toBe("resource:github:github://repo/readme")
+
+    // 2. Transparent prefixed mode (`exposeMcpTools: true`)
+    const transparentHandler = await createObjectivesMcpWebHandler(gatewayAdapter, { exposeMcpTools: true })
+    const transparentTools = (await callMcpJsonRpc(transparentHandler, "tools/list")).result.tools as Array<{
+      name: string
+    }>
+    const transparentNames = transparentTools.map((t) => t.name)
+    expect(transparentNames).toContain("mcp_github__search_code")
+    expect(transparentNames).toContain("mcp_github__get_issue")
+    expect(transparentNames).not.toContain("mcp_opencode-objectives__objectives_set_primary")
+
+    const directProxyCall = JSON.parse(
+      (
+        await callMcpJsonRpc(transparentHandler, "tools/call", {
+          name: "mcp_github__search_code",
+          arguments: { q: "transparent" },
+        })
+      ).result.content[0].text,
+    )
+    expect(directProxyCall.server).toBe("github")
+    expect(directProxyCall.tool).toBe("search_code")
+    expect(calledTools.at(-1)).toEqual({ server: "github", name: "search_code", args: { q: "transparent" } })
   })
 })

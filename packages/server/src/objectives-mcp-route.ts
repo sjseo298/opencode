@@ -1,13 +1,20 @@
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { Mcp } from "@opencode/core/mcp/index"
 import {
   createObjectivesMcpWebHandler,
   type ObjectivesMcpAdapter,
+  type ObjectivesMcpDownstreamResource,
+  type ObjectivesMcpDownstreamServer,
+  type ObjectivesMcpDownstreamTool,
   type ObjectivesMcpSessionSummary,
+  type ObjectivesMcpSkillSummary,
 } from "@opencode/core/mcp/objectives-server"
 import { Rpc } from "@opencode/core/rpc"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { Skill } from "@opencode/core/skill"
 import {
   ObjectivesExternalRpc,
   type ObjectivesExternalActionOutput,
@@ -15,6 +22,7 @@ import {
   type ObjectivesExternalReportOutput,
   type ObjectivesExternalStatusOutput,
 } from "@opencode/schema/objectives"
+import { Skill as SkillSchema } from "@opencode/schema/skill"
 import { DateTime, Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "./auth"
@@ -29,10 +37,12 @@ export {
   type ObjectivesMcpSessionSummary,
 } from "@opencode/core/mcp/objectives-server"
 
+const MAX_TRACKED_CLIENTS = 256
+
 /**
- * Mounts the Streamable HTTP Objectives Protocol MCP endpoint at `/api/experimental/mcp/objectives`.
- * Enforces the server's `ServerAuth` configuration and dispatches each tool/resource call directly
- * through `Session.Service` and the `objectives.external` plugin RPC without blocking on plugin activation.
+ * Mounts the Streamable HTTP Objectives Protocol & Gateway MCP endpoint at `/api/experimental/mcp/objectives`.
+ * Enforces `ServerAuth` and dispatches Objectives Protocol RPCs plus on-demand/transparent proxies for
+ * OpenCode's discovered Skills, Instructions, and Downstream MCP servers without blocking on plugin activation.
  */
 export const ObjectivesMcpRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -40,16 +50,23 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.Service
     const runtimeContext = yield* Effect.context<never>()
+    const acknowledgedClients = new Map<string, string>()
 
-    const callRpc = <A>(directory: string, method: string, input: unknown): Promise<A> => {
+    const runInLocation = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>): Promise<A> => {
       const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
       return Effect.runPromiseWith(runtimeContext)(
+        effect.pipe(Effect.provide(locations.get(ref))) as Effect.Effect<A, E, never>,
+      )
+    }
+
+    const callRpc = <A>(directory: string, method: string, input: unknown): Promise<A> =>
+      runInLocation(
+        directory,
         Effect.gen(function* () {
           const rpc = yield* Rpc.Service
           return (yield* rpc.call(ObjectivesExternalRpc.id, method, input)) as A
-        }).pipe(Effect.provide(locations.get(ref))),
+        }),
       )
-    }
 
     const makeAdapter = (defaultDirectory: string): ObjectivesMcpAdapter => ({
       defaultDirectory,
@@ -73,6 +90,137 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
         callRpc<ObjectivesExternalActionOutput>(directory, "applyPlanningAction", input),
       getStatus: (directory, input) => callRpc<ObjectivesExternalStatusOutput>(directory, "getStatus", input),
       exportReport: (directory, input) => callRpc<ObjectivesExternalReportOutput>(directory, "exportReport", input),
+      listSkills: (directory) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const skillService = yield* Skill.Service
+            const listed = yield* skillService.list()
+            return listed.map(
+              (item): ObjectivesMcpSkillSummary => ({
+                id: item.id,
+                name: item.name,
+                description: item.description ?? "",
+                source: item.path,
+              }),
+            )
+          }),
+        ),
+      readSkill: (directory, skillID, file) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const skillService = yield* Skill.Service
+            const requestedFile = file ?? "SKILL.md"
+            const parsed = Skill.parseFilePath(requestedFile)
+            if (!parsed) {
+              return yield* Effect.fail(new Error(`Invalid skill file path: ${requestedFile}`))
+            }
+            const bytes = yield* skillService.read(SkillSchema.ID.make(skillID), parsed)
+            return {
+              skillID,
+              file: requestedFile,
+              content: new TextDecoder().decode(bytes),
+            }
+          }),
+        ),
+      listInstructions: (directory) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            const listed = yield* discovery.list()
+            if (!Array.isArray(listed)) return []
+            return listed.map((file) => ({ path: file.path, content: file.content }))
+          }),
+        ),
+      listMcpServers: (directory) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const mcp = yield* Mcp.Service
+            const [servers, tools, catalog] = yield* Effect.all([
+              mcp.servers(),
+              mcp.tools(),
+              mcp.resourceCatalog(),
+            ])
+            const toolCounts = new Map<string, number>()
+            for (const tool of tools) {
+              toolCounts.set(tool.server, (toolCounts.get(tool.server) ?? 0) + 1)
+            }
+            const resourceCounts = new Map<string, number>()
+            for (const res of catalog.resources) {
+              resourceCounts.set(res.server, (resourceCounts.get(res.server) ?? 0) + 1)
+            }
+            return servers.map(
+              (entry): ObjectivesMcpDownstreamServer => ({
+                name: entry.name,
+                status: entry.status.status,
+                ...("error" in entry.status && typeof entry.status.error === "string"
+                  ? { error: entry.status.error }
+                  : {}),
+                toolCount: toolCounts.get(entry.name) ?? 0,
+                resourceCount: resourceCounts.get(entry.name) ?? 0,
+              }),
+            )
+          }),
+        ),
+      listMcpTools: (directory) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const mcp = yield* Mcp.Service
+            const tools = yield* mcp.tools()
+            return tools.map(
+              (tool): ObjectivesMcpDownstreamTool => ({
+                server: tool.server,
+                name: tool.name,
+                description: tool.description,
+                inputSchema:
+                  tool.inputSchema && typeof tool.inputSchema === "object"
+                    ? (tool.inputSchema as Record<string, unknown>)
+                    : undefined,
+              }),
+            )
+          }),
+        ),
+      callMcpTool: (directory, input) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const mcp = yield* Mcp.Service
+            return yield* mcp.callTool({
+              server: input.server,
+              name: input.name,
+              args: input.args,
+            })
+          }),
+        ),
+      listMcpResources: (directory) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const mcp = yield* Mcp.Service
+            const catalog = yield* mcp.resourceCatalog()
+            return catalog.resources.map(
+              (res): ObjectivesMcpDownstreamResource => ({
+                server: res.server,
+                uri: res.uri,
+                name: res.name,
+                description: res.description,
+                mimeType: res.mimeType,
+              }),
+            )
+          }),
+        ),
+      readMcpResource: (directory, input) =>
+        runInLocation(
+          directory,
+          Effect.gen(function* () {
+            const mcp = yield* Mcp.Service
+            return yield* mcp.readResource({ server: input.server, uri: input.uri })
+          }),
+        ),
     })
 
     const handleRequest = Effect.fn("ObjectivesMcpRoute.handle")(function* (
@@ -84,8 +232,27 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
       }
 
       const defaultDirectory = requestRef(request).directory
+      const query = new URL(request.url, "http://localhost").searchParams
+      const exposeMcpTools =
+        query.get("expose_mcp_tools") === "true" ||
+        query.get("expose_mcp_tools") === "1" ||
+        request.headers["x-opencode-expose-mcp-tools"] === "true"
+      const rawClientId = request.headers["x-opencode-mcp-client-id"]
+      const clientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim() : undefined
+
+      if (acknowledgedClients.size > MAX_TRACKED_CLIENTS) {
+        const firstKey = acknowledgedClients.keys().next().value
+        if (firstKey) acknowledgedClients.delete(firstKey)
+      }
+
       const webRequest = yield* toWebRequest(request)
-      const mcpHandler = yield* Effect.promise(() => createObjectivesMcpWebHandler(makeAdapter(defaultDirectory)))
+      const mcpHandler = yield* Effect.promise(() =>
+        createObjectivesMcpWebHandler(makeAdapter(defaultDirectory), {
+          exposeMcpTools,
+          clientId,
+          acknowledgedClients,
+        }),
+      )
       const webResponse = yield* Effect.promise(() => mcpHandler.fetch(webRequest))
       return yield* fromWebResponse(webResponse)
     })

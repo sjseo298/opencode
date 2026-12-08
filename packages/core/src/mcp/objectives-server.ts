@@ -15,6 +15,10 @@ import type {
 } from "@opencode/schema/objectives"
 
 export const OBJECTIVES_PROTOCOL_RESOURCE_URI = "objectives://protocol/guide"
+export const OPENCODE_INSTRUCTIONS_RESOURCE_URI = "opencode://instructions"
+export const OPENCODE_SKILL_RESOURCE_PREFIX = "opencode://skills/"
+
+const SELF_MCP_NAMES = new Set(["opencode-objectives", "opencode_objectives"])
 
 export interface ObjectivesMcpSessionSummary {
   readonly id: string
@@ -25,6 +29,41 @@ export interface ObjectivesMcpSessionSummary {
   readonly objectivesTitle?: string
   readonly approvedByUser?: boolean
   readonly originSessionID?: string
+}
+
+export interface ObjectivesMcpSkillSummary {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly source?: string
+}
+
+export interface ObjectivesMcpInstructionEntry {
+  readonly path: string
+  readonly content: string
+}
+
+export interface ObjectivesMcpDownstreamServer {
+  readonly name: string
+  readonly status: string
+  readonly error?: string
+  readonly toolCount?: number
+  readonly resourceCount?: number
+}
+
+export interface ObjectivesMcpDownstreamTool {
+  readonly server: string
+  readonly name: string
+  readonly description?: string
+  readonly inputSchema?: Record<string, unknown>
+}
+
+export interface ObjectivesMcpDownstreamResource {
+  readonly server: string
+  readonly uri: string
+  readonly name?: string
+  readonly description?: string
+  readonly mimeType?: string
 }
 
 export interface ObjectivesMcpAdapter {
@@ -44,6 +83,25 @@ export interface ObjectivesMcpAdapter {
     directory: string,
     input: ObjectivesExternalStatusInput,
   ) => Promise<ObjectivesExternalReportOutput>
+  // Optional gateway proxy capabilities (Skills, Instructions, and Downstream MCPs)
+  readonly listSkills?: (directory: string) => Promise<readonly ObjectivesMcpSkillSummary[]>
+  readonly readSkill?: (
+    directory: string,
+    skillID: string,
+    file?: string,
+  ) => Promise<{ readonly skillID: string; readonly file: string; readonly content: string }>
+  readonly listInstructions?: (directory: string) => Promise<readonly ObjectivesMcpInstructionEntry[]>
+  readonly listMcpServers?: (directory: string) => Promise<readonly ObjectivesMcpDownstreamServer[]>
+  readonly listMcpTools?: (directory: string) => Promise<readonly ObjectivesMcpDownstreamTool[]>
+  readonly callMcpTool?: (
+    directory: string,
+    input: { readonly server: string; readonly name: string; readonly args?: Record<string, unknown> },
+  ) => Promise<unknown>
+  readonly listMcpResources?: (directory: string) => Promise<readonly ObjectivesMcpDownstreamResource[]>
+  readonly readMcpResource?: (
+    directory: string,
+    input: { readonly server: string; readonly uri: string },
+  ) => Promise<unknown>
 }
 
 export interface ObjectivesMcpOptions {
@@ -53,15 +111,24 @@ export interface ObjectivesMcpOptions {
    * Passing the current `protocolHash` ALWAYS satisfies the read-before-write gate (for stateless HTTP).
    */
   readonly statefulReadGate?: boolean
+  /**
+   * When true, transparently re-exposes all downstream MCP tools discovered by OpenCode directly
+   * in `tools/list` as `mcp_<server>__<tool>` and proxies `tools/call` through OpenCode.
+   * On-demand proxy meta-tools (`opencode_mcp_*`) remain available in both modes.
+   */
+  readonly exposeMcpTools?: boolean
+  /** Optional shared per-client read-gate acknowledgement store (for stdio-to-HTTP bridges). */
+  readonly clientId?: string
+  readonly acknowledgedClients?: Map<string, string>
 }
 
 const MCP_INSTRUCTIONS = [
-  "OpenCode Objectives Protocol MCP Server.",
-  "1. ALWAYS call `objectives_get_protocol_guide` (or read resource `objectives://protocol/guide`) FIRST before creating or modifying any objective plan.",
-  "2. Pass the returned `protocolHash` on planning write tools (required for stateless HTTP; recommended for stdio).",
-  "3. You are an external research & planning client: you may build and freeze a draft plan (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`), after which the user approves and executes it inside OpenCode.",
-  "4. External clients CANNOT approve plans or transition objectives to execution/completion states.",
-  "5. After OpenCode executes the plan, call `objectives_get_status` or `objectives_export_report` with your original `sessionID` (Fresh Session handoffs are followed automatically) to review the implemented plan and validation proofs.",
+  "OpenCode Objectives Protocol & Gateway MCP Server.",
+  "1. OBJECTIVES PROTOCOL: ALWAYS call `objectives_get_protocol_guide` (or read `objectives://protocol/guide`) FIRST before creating or modifying any objective plan. Pass the returned `protocolHash` on planning write tools.",
+  "2. EXTERNAL BOUNDARY: You may build and freeze a draft plan (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`), after which the user approves and executes it inside OpenCode. Use `objectives_get_status` / `objectives_export_report` after execution (Fresh Session handoffs are followed automatically).",
+  "3. SKILLS PROXY (ON-DEMAND): Call `opencode_skills_list(query?)` to discover skills by name/short description without loading full bodies, then `opencode_skill_read(skillID, file?)` only when needed.",
+  "4. INSTRUCTIONS PROXY: Call `opencode_instructions_list()` to inspect discovered project/global instructions (pass `includeContent: true` or read `opencode://instructions` to load full text).",
+  "5. DOWNSTREAM MCP PROXY: OpenCode proxies all MCP servers it has connected (keeping credentials and control inside OpenCode). Use `opencode_mcp_list_servers`, `opencode_mcp_list_tools(server?, query?, includeSchema?)`, `opencode_mcp_call_tool(server, tool, arguments?)`, `opencode_mcp_list_resources`, and `opencode_mcp_read_resource`.",
 ].join("\n")
 
 const PROTOCOL_RESOURCES: readonly Resource[] = [
@@ -70,6 +137,21 @@ const PROTOCOL_RESOURCES: readonly Resource[] = [
     name: "Protocolo de Objetivos — Live Specification",
     description:
       "Authoritative, live specification of OpenCode's Objectives Protocol (concepts, rules, states, schemas, and external planning workflow).",
+    mimeType: "text/markdown",
+  },
+  {
+    uri: OPENCODE_INSTRUCTIONS_RESOURCE_URI,
+    name: "OpenCode Discovered Instructions",
+    description: "Live project and global instructions discovered by OpenCode for the active directory.",
+    mimeType: "text/markdown",
+  },
+]
+
+const PROTOCOL_RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: `${OPENCODE_SKILL_RESOURCE_PREFIX}{skillID}`,
+    name: "OpenCode Skill (SKILL.md)",
+    description: "On-demand SKILL.md content for a skill discovered by OpenCode.",
     mimeType: "text/markdown",
   },
 ]
@@ -463,13 +545,165 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   },
 ]
 
+const GATEWAY_TOOLS: readonly Tool[] = [
+  {
+    name: "opencode_skills_list",
+    description:
+      "Progressive skill discovery: lists skills discovered by OpenCode with compact metadata only (id, name, short description — no full SKILL.md bodies). Supports keyword search via `query`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: DIRECTORY_PROP,
+        query: {
+          type: "string",
+          description: "Optional keyword search matched across skill id, name, and description.",
+        },
+        limit: { type: "number", description: "Max skills to return (default: 50)." },
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_skill_read",
+    description:
+      "Load a skill's `SKILL.md` (default) or a nested reference file strictly on demand via OpenCode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        skillID: { type: "string", description: "Skill ID returned by `opencode_skills_list`." },
+        file: {
+          type: "string",
+          description: "Optional relative file inside the skill directory (defaults to 'SKILL.md').",
+        },
+        directory: DIRECTORY_PROP,
+      },
+      required: ["skillID"],
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_instructions_list",
+    description:
+      "Discover project and global instructions loaded by OpenCode (AGENTS.md, CLAUDE.md, configured remotes). Defaults to compact previews (`includeContent: false`); pass `includeContent: true` or `path` to load full text on demand.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: DIRECTORY_PROP,
+        query: { type: "string", description: "Optional keyword filter across path and content." },
+        path: { type: "string", description: "Optional exact path to load a single instruction file in full." },
+        includeContent: {
+          type: "boolean",
+          description: "When true, returns full markdown content instead of compact previews (default: false).",
+        },
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_mcp_list_servers",
+    description:
+      "List downstream MCP servers managed by OpenCode (name, status, toolCount, resourceCount) without dumping tool schemas.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: DIRECTORY_PROP,
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_mcp_list_tools",
+    description:
+      "Search and list tools from OpenCode's downstream MCP servers. Defaults to compact `{ server, name, description }` (`includeSchema: false`) to minimize context; set `includeSchema: true` or filter by `server`/`query` to fetch full `inputSchema` on demand.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: DIRECTORY_PROP,
+        server: { type: "string", description: "Optional downstream MCP server name filter." },
+        query: { type: "string", description: "Optional keyword search across server, tool name, and description." },
+        includeSchema: {
+          type: "boolean",
+          description: "When true, includes full JSON `inputSchema` for matched tools (default: false).",
+        },
+        limit: { type: "number", description: "Max tools to return (default: 50)." },
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_mcp_call_tool",
+    description:
+      "Invoke a tool on any downstream MCP server proxied through OpenCode (OpenCode retains credentials, OAuth, and connection control).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        server: { type: "string", description: "Downstream MCP server name from `opencode_mcp_list_servers`." },
+        tool: { type: "string", description: "Tool name from `opencode_mcp_list_tools`." },
+        arguments: { type: "object", description: "Arguments object matching the downstream tool's inputSchema." },
+        directory: DIRECTORY_PROP,
+      },
+      required: ["server", "tool"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "opencode_mcp_list_resources",
+    description: "List and search resources exposed by OpenCode's downstream MCP servers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: DIRECTORY_PROP,
+        server: { type: "string", description: "Optional downstream MCP server name filter." },
+        query: { type: "string", description: "Optional keyword search across uri, name, and description." },
+        limit: { type: "number", description: "Max resources to return (default: 50)." },
+      },
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "opencode_mcp_read_resource",
+    description: "Read a resource from a downstream MCP server proxied through OpenCode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        server: { type: "string", description: "Downstream MCP server name." },
+        uri: { type: "string", description: "Resource URI from `opencode_mcp_list_resources`." },
+        directory: DIRECTORY_PROP,
+      },
+      required: ["server", "uri"],
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+]
+
+export function formatProxyToolName(server: string, tool: string): string {
+  const safeServer = server.replace(/[^a-zA-Z0-9_-]/g, "_")
+  const safeTool = tool.replace(/[^a-zA-Z0-9_-]/g, "_")
+  return `mcp_${safeServer}__${safeTool}`
+}
+
 export async function createObjectivesMcpServer(
   adapter: ObjectivesMcpAdapter,
   options: ObjectivesMcpOptions = {},
 ) {
   const { Server } = await import("@modelcontextprotocol/server")
   const statefulReadGate = options.statefulReadGate ?? true
+  const exposeMcpTools = options.exposeMcpTools ?? false
   let acknowledgedHash: string | undefined
+
+  const recordAcknowledged = (hash: string) => {
+    if (statefulReadGate) acknowledgedHash = hash
+    if (options.clientId && options.acknowledgedClients) {
+      options.acknowledgedClients.set(options.clientId, hash)
+    }
+  }
+
+  const isAcknowledged = (providedHash: string, expectedHash: string) => {
+    if (providedHash === expectedHash) return true
+    if (statefulReadGate && acknowledgedHash === expectedHash) return true
+    if (options.clientId && options.acknowledgedClients?.get(options.clientId) === expectedHash) return true
+    return false
+  }
 
   const server = new Server(
     { name: "opencode-objectives", version: "1.0.0" },
@@ -487,51 +721,109 @@ export async function createObjectivesMcpServer(
     return requested || adapter.defaultDirectory || process.cwd()
   }
 
+  const hasGateway = Boolean(
+    adapter.listSkills || adapter.listInstructions || adapter.listMcpServers || adapter.listMcpTools,
+  )
+
+  // Cache dynamic proxy name -> original { server, name } mapping for transparent mode.
+  const proxyToolIndex = new Map<string, { readonly server: string; readonly name: string }>()
+
+  const loadTransparentProxyTools = async (directory: string): Promise<Tool[]> => {
+    if (!exposeMcpTools || !adapter.listMcpTools) return []
+    const downstream = (await adapter.listMcpTools(directory)).filter((t) => !isSelfMcpServer(t.server))
+    proxyToolIndex.clear()
+    return downstream.map((t) => {
+      const proxyName = formatProxyToolName(t.server, t.name)
+      proxyToolIndex.set(proxyName, { server: t.server, name: t.name })
+      return {
+        name: proxyName,
+        description: `[OpenCode MCP Proxy: ${t.server}] ${t.description ?? t.name}`,
+        inputSchema: normalizeToolInputSchema(t.inputSchema),
+        annotations: { readOnlyHint: false },
+      }
+    })
+  }
+
   server.setRequestHandler("resources/list", async () => ({
-    resources: [...PROTOCOL_RESOURCES],
+    resources: hasGateway ? [...PROTOCOL_RESOURCES] : [PROTOCOL_RESOURCES[0]],
+  }))
+
+  server.setRequestHandler("resources/templates/list", async () => ({
+    resourceTemplates: adapter.readSkill ? [...PROTOCOL_RESOURCE_TEMPLATES] : [],
   }))
 
   server.setRequestHandler("resources/read", async (request): Promise<ReadResourceResult> => {
-    if (request.params.uri !== OBJECTIVES_PROTOCOL_RESOURCE_URI) {
-      throw new Error(`Unknown objectives resource URI: ${request.params.uri}`)
+    const uri = request.params.uri
+    const directory = resolveDirectory()
+
+    if (uri === OBJECTIVES_PROTOCOL_RESOURCE_URI) {
+      const guide = await adapter.getGuide(directory)
+      recordAcknowledged(guide.protocolHash)
+      const header = `<!-- protocolVersion: ${guide.protocolVersion} | protocolHash: ${guide.protocolHash} -->\n\n`
+      return {
+        contents: [
+          {
+            uri: OBJECTIVES_PROTOCOL_RESOURCE_URI,
+            mimeType: "text/markdown",
+            text: header + guide.guideMarkdown,
+          },
+        ],
+      }
     }
-    const guide = await adapter.getGuide(resolveDirectory())
-    if (statefulReadGate) acknowledgedHash = guide.protocolHash
-    const header = `<!-- protocolVersion: ${guide.protocolVersion} | protocolHash: ${guide.protocolHash} -->\n\n`
-    return {
-      contents: [
-        {
-          uri: OBJECTIVES_PROTOCOL_RESOURCE_URI,
-          mimeType: "text/markdown",
-          text: header + guide.guideMarkdown,
-        },
-      ],
+
+    if (uri === OPENCODE_INSTRUCTIONS_RESOURCE_URI && adapter.listInstructions) {
+      const files = await adapter.listInstructions(directory)
+      const body =
+        files.length === 0
+          ? "# OpenCode Instructions\n\nNo instructions discovered for this directory."
+          : files.map((file) => `## ${file.path}\n\n${file.content}`).join("\n\n---\n\n")
+      return {
+        contents: [{ uri, mimeType: "text/markdown", text: body }],
+      }
     }
+
+    if (uri.startsWith(OPENCODE_SKILL_RESOURCE_PREFIX) && adapter.readSkill) {
+      const skillID = decodeURIComponent(uri.slice(OPENCODE_SKILL_RESOURCE_PREFIX.length)).trim()
+      if (!skillID) throw new Error(`Invalid skill resource URI: ${uri}`)
+      const loaded = await adapter.readSkill(directory, skillID, "SKILL.md")
+      return {
+        contents: [{ uri, mimeType: "text/markdown", text: loaded.content }],
+      }
+    }
+
+    throw new Error(`Unknown objectives resource URI: ${uri}`)
   })
 
-  server.setRequestHandler("tools/list", async () => ({
-    tools: [...PROTOCOL_TOOLS],
-  }))
+  server.setRequestHandler("tools/list", async () => {
+    const base: Tool[] = [...PROTOCOL_TOOLS]
+    if (hasGateway) base.push(...GATEWAY_TOOLS)
+    if (exposeMcpTools) {
+      const dynamicTools = await loadTransparentProxyTools(resolveDirectory())
+      base.push(...dynamicTools)
+    }
+    return { tools: base }
+  })
 
   server.setRequestHandler("tools/call", async (request): Promise<CallToolResult> => {
     const name = request.params.name
     const args = (request.params.arguments ?? {}) as Record<string, unknown>
     const directory = resolveDirectory(args)
 
+    // --- Objectives Protocol Read & Session Tools ---
     if (name === "objectives_get_protocol_guide") {
       const guide = await adapter.getGuide(directory)
-      if (statefulReadGate) acknowledgedHash = guide.protocolHash
+      recordAcknowledged(guide.protocolHash)
       return jsonToolResult(guide)
     }
 
     if (name === "objectives_list_sessions") {
-      const limit = typeof args.limit === "number" && Number.isInteger(args.limit) && args.limit > 0 ? args.limit : 20
+      const limit = readPositiveInt(args.limit) ?? 20
       const sessions = await adapter.listSessions(directory, limit)
       return jsonToolResult({ directory, count: sessions.length, sessions })
     }
 
     if (name === "objectives_create_session") {
-      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined
+      const title = readNonEmptyString(args.title)
       const session = await adapter.createSession(directory, title)
       return jsonToolResult({
         directory,
@@ -564,6 +856,174 @@ export async function createObjectivesMcpServer(
       return jsonToolResult(report, !report.found)
     }
 
+    // --- Gateway Proxy Tools: Skills, Instructions, Downstream MCPs ---
+    if (name === "opencode_skills_list") {
+      if (!adapter.listSkills) return errorToolResult("UNAVAILABLE", "Skills proxy is not available on this server.")
+      const query = readNonEmptyString(args.query)
+      const limit = readPositiveInt(args.limit) ?? 50
+      const all = await adapter.listSkills(directory)
+      const matched = filterAndRank(all, query, (s) => [s.id, s.name, s.description]).slice(0, limit)
+      return jsonToolResult({
+        directory,
+        total: all.length,
+        returned: matched.length,
+        ...(query ? { query } : {}),
+        skills: matched.map((s) => ({
+          id: s.id,
+          name: s.name,
+          description: truncateText(s.description, 220),
+          ...(s.source ? { source: s.source } : {}),
+        })),
+      })
+    }
+
+    if (name === "opencode_skill_read") {
+      if (!adapter.readSkill) return errorToolResult("UNAVAILABLE", "Skills proxy is not available on this server.")
+      const skillID = readNonEmptyString(args.skillID)
+      if (!skillID) return errorToolResult("INVALID_ARGUMENT", "'skillID' is required.")
+      const file = readNonEmptyString(args.file) ?? "SKILL.md"
+      const loaded = await adapter.readSkill(directory, skillID, file)
+      return jsonToolResult({ directory, ...loaded })
+    }
+
+    if (name === "opencode_instructions_list") {
+      if (!adapter.listInstructions) {
+        return errorToolResult("UNAVAILABLE", "Instructions proxy is not available on this server.")
+      }
+      const query = readNonEmptyString(args.query)
+      const exactPath = readNonEmptyString(args.path)
+      const includeContent = args.includeContent === true || Boolean(exactPath)
+      const all = await adapter.listInstructions(directory)
+      const filtered = exactPath
+        ? all.filter((item) => item.path === exactPath)
+        : filterAndRank(all, query, (item) => [item.path, item.content])
+      return jsonToolResult({
+        directory,
+        total: all.length,
+        returned: filtered.length,
+        instructions: filtered.map((item) => ({
+          path: item.path,
+          size: item.content.length,
+          preview: truncateText(item.content.replace(/\s+/g, " ").trim(), 160),
+          ...(includeContent ? { content: item.content } : {}),
+        })),
+      })
+    }
+
+    if (name === "opencode_mcp_list_servers") {
+      if (!adapter.listMcpServers) {
+        return errorToolResult("UNAVAILABLE", "Downstream MCP proxy is not available on this server.")
+      }
+      const servers = (await adapter.listMcpServers(directory)).filter((s) => !isSelfMcpServer(s.name))
+      return jsonToolResult({ directory, count: servers.length, servers })
+    }
+
+    if (name === "opencode_mcp_list_tools") {
+      if (!adapter.listMcpTools) {
+        return errorToolResult("UNAVAILABLE", "Downstream MCP proxy is not available on this server.")
+      }
+      const serverFilter = readNonEmptyString(args.server)
+      const query = readNonEmptyString(args.query)
+      const includeSchema = args.includeSchema === true
+      const limit = readPositiveInt(args.limit) ?? 50
+      const all = (await adapter.listMcpTools(directory)).filter((t) => !isSelfMcpServer(t.server))
+      const byServer = serverFilter ? all.filter((t) => t.server === serverFilter) : all
+      const matched = filterAndRank(byServer, query, (t) => [t.server, t.name, t.description ?? ""]).slice(0, limit)
+      return jsonToolResult({
+        directory,
+        total: byServer.length,
+        returned: matched.length,
+        ...(serverFilter ? { server: serverFilter } : {}),
+        ...(query ? { query } : {}),
+        tools: matched.map((t) => ({
+          server: t.server,
+          name: t.name,
+          description: truncateText(t.description ?? "", 220),
+          ...(includeSchema ? { inputSchema: t.inputSchema ?? { type: "object", properties: {} } } : {}),
+        })),
+      })
+    }
+
+    if (name === "opencode_mcp_call_tool") {
+      if (!adapter.callMcpTool) {
+        return errorToolResult("UNAVAILABLE", "Downstream MCP proxy is not available on this server.")
+      }
+      const targetServer = readNonEmptyString(args.server)
+      const targetTool = readNonEmptyString(args.tool)
+      if (!targetServer || !targetTool) {
+        return errorToolResult("INVALID_ARGUMENT", "'server' and 'tool' are required.")
+      }
+      if (isSelfMcpServer(targetServer)) {
+        return errorToolResult("RECURSIVE_MCP_BLOCKED", `Cannot proxy calls back into '${targetServer}'.`)
+      }
+      const toolArgs =
+        args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+          ? (args.arguments as Record<string, unknown>)
+          : undefined
+      const result = await adapter.callMcpTool(directory, {
+        server: targetServer,
+        name: targetTool,
+        args: toolArgs,
+      })
+      return jsonToolResult({ server: targetServer, tool: targetTool, result })
+    }
+
+    if (name === "opencode_mcp_list_resources") {
+      if (!adapter.listMcpResources) {
+        return errorToolResult("UNAVAILABLE", "Downstream MCP resources proxy is not available on this server.")
+      }
+      const serverFilter = readNonEmptyString(args.server)
+      const query = readNonEmptyString(args.query)
+      const limit = readPositiveInt(args.limit) ?? 50
+      const all = (await adapter.listMcpResources(directory)).filter((r) => !isSelfMcpServer(r.server))
+      const byServer = serverFilter ? all.filter((r) => r.server === serverFilter) : all
+      const matched = filterAndRank(byServer, query, (r) => [
+        r.server,
+        r.uri,
+        r.name ?? "",
+        r.description ?? "",
+      ]).slice(0, limit)
+      return jsonToolResult({ directory, total: byServer.length, returned: matched.length, resources: matched })
+    }
+
+    if (name === "opencode_mcp_read_resource") {
+      if (!adapter.readMcpResource) {
+        return errorToolResult("UNAVAILABLE", "Downstream MCP resources proxy is not available on this server.")
+      }
+      const targetServer = readNonEmptyString(args.server)
+      const uri = readNonEmptyString(args.uri)
+      if (!targetServer || !uri) {
+        return errorToolResult("INVALID_ARGUMENT", "'server' and 'uri' are required.")
+      }
+      if (isSelfMcpServer(targetServer)) {
+        return errorToolResult("RECURSIVE_MCP_BLOCKED", `Cannot proxy resource reads back into '${targetServer}'.`)
+      }
+      const result = await adapter.readMcpResource(directory, { server: targetServer, uri })
+      return jsonToolResult({ server: targetServer, uri, result })
+    }
+
+    // --- Transparent Prefixed Downstream MCP Tool Proxy (`mcp_<server>__<tool>`) ---
+    if (exposeMcpTools && name.startsWith("mcp_") && adapter.callMcpTool) {
+      let target = proxyToolIndex.get(name)
+      if (!target && adapter.listMcpTools) {
+        await loadTransparentProxyTools(directory)
+        target = proxyToolIndex.get(name)
+      }
+      if (!target) {
+        return errorToolResult("UNKNOWN_PROXY_TOOL", `Downstream MCP tool not found: ${name}`)
+      }
+      if (isSelfMcpServer(target.server)) {
+        return errorToolResult("RECURSIVE_MCP_BLOCKED", `Cannot proxy calls back into '${target.server}'.`)
+      }
+      const result = await adapter.callMcpTool(directory, {
+        server: target.server,
+        name: target.name,
+        args,
+      })
+      return jsonToolResult({ server: target.server, tool: target.name, result })
+    }
+
+    // --- Objectives Protocol Planning Write Tools (Read-Before-Write Gated) ---
     const action = WRITE_TOOL_TO_ACTION[name]
     if (!action) {
       return errorToolResult("UNKNOWN_TOOL", `Unknown Objectives MCP tool: ${name}`)
@@ -574,9 +1034,8 @@ export async function createObjectivesMcpServer(
 
     // Mechanical read-before-write gate: ensures external clients have read the live protocol spec.
     const guide = await adapter.getGuide(directory)
-    const providedHash = typeof args.protocolHash === "string" ? args.protocolHash.trim() : ""
-    const hashMatches = providedHash === guide.protocolHash || (statefulReadGate && acknowledgedHash === guide.protocolHash)
-    if (!hashMatches) {
+    const providedHash = readNonEmptyString(args.protocolHash) ?? ""
+    if (!isAcknowledged(providedHash, guide.protocolHash)) {
       return errorToolResult(
         "READ_BEFORE_WRITE_REQUIRED",
         "You must read OpenCode's live Objectives Protocol specification before creating or modifying a plan. " +
@@ -601,26 +1060,97 @@ export async function createObjectivesMcpServer(
  * Web-standard Streamable HTTP MCP handler (`(request: Request) => Promise<Response>`)
  * for mounting on OpenCode's HTTP server (`/api/experimental/mcp/objectives`).
  */
-export async function createObjectivesMcpWebHandler(adapter: ObjectivesMcpAdapter) {
+export async function createObjectivesMcpWebHandler(
+  adapter: ObjectivesMcpAdapter,
+  options: ObjectivesMcpOptions = {},
+) {
   const { createMcpHandler } = await import("@modelcontextprotocol/server")
-  return createMcpHandler(async () => createObjectivesMcpServer(adapter, { statefulReadGate: false }))
+  return createMcpHandler(async () =>
+    createObjectivesMcpServer(adapter, {
+      ...options,
+      statefulReadGate: options.statefulReadGate ?? false,
+    }),
+  )
 }
 
 /**
  * Stdio MCP server runner for `opencode mcp serve`.
  */
-export async function serveObjectivesMcpStdio(adapter: ObjectivesMcpAdapter) {
+export async function serveObjectivesMcpStdio(
+  adapter: ObjectivesMcpAdapter,
+  options: ObjectivesMcpOptions = {},
+) {
   const { StdioServerTransport } = await import("@modelcontextprotocol/server/stdio")
-  const server = await createObjectivesMcpServer(adapter, { statefulReadGate: true })
+  const server = await createObjectivesMcpServer(adapter, {
+    ...options,
+    statefulReadGate: options.statefulReadGate ?? true,
+  })
   const transport = new StdioServerTransport()
   await server.connect(transport)
   return { server, transport }
 }
 
-function requireSessionID(args: Record<string, unknown>): string | undefined {
-  if (typeof args.sessionID !== "string") return undefined
-  const trimmed = args.sessionID.trim()
+function isSelfMcpServer(name: string): boolean {
+  return SELF_MCP_NAMES.has(name.trim().toLowerCase())
+}
+
+function normalizeToolInputSchema(schema: Record<string, unknown> | undefined): Tool["inputSchema"] {
+  if (schema && schema.type === "object") return schema as Tool["inputSchema"]
+  return { type: "object", properties: {} }
+}
+
+function filterAndRank<T>(
+  items: readonly T[],
+  query: string | undefined,
+  fields: (item: T) => readonly string[],
+): T[] {
+  if (!query) return [...items]
+  const normalized = query.toLowerCase()
+  const tokens = normalized.split(/\s+/).filter(Boolean)
+  const scored: Array<{ item: T; score: number }> = []
+
+  for (const item of items) {
+    const values = fields(item).map((v) => v.toLowerCase())
+    const combined = values.join(" ")
+    const primary = values[0] ?? ""
+    const secondary = values[1] ?? ""
+
+    let score = 0
+    if (primary === normalized || secondary === normalized) score += 100
+    if (primary.startsWith(normalized) || secondary.startsWith(normalized)) score += 60
+    if (combined.includes(normalized)) score += 40
+
+    let tokenHits = 0
+    for (const token of tokens) {
+      if (combined.includes(token)) tokenHits += 1
+    }
+    if (tokens.length > 0 && tokenHits === tokens.length) score += 25 + tokenHits * 5
+    if (score === 0 && tokenHits > 0) score += tokenHits * 5
+
+    if (score > 0) scored.push({ item, score })
+  }
+
+  return scored.toSorted((a, b) => b.score - a.score).map((entry) => entry.item)
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars - 1)}…`
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : undefined
+}
+
+function readPositiveInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) return undefined
+  return value
+}
+
+function requireSessionID(args: Record<string, unknown>): string | undefined {
+  return readNonEmptyString(args.sessionID)
 }
 
 function extractPlanningPayload(args: Record<string, unknown>): Record<string, unknown> {

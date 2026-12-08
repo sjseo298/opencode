@@ -810,8 +810,12 @@ OpenCode exposes the Protocolo de Objetivos as an **MCP server** so external CLI
 - **Automatic Fresh Session Lineage Resolution**:
   - When the user approves the plan in OpenCode using *Fresh Session*, `objectives_get_status` and `objectives_export_report` automatically follow `originSessionID` from the original planning session to the child execution session, returning full `lineage`, `validationProof`, `dodCriteria.proofRef`, compliance `audit`, and the canonical `EXPLORATION`-style markdown projection.
 - **Dual Transports**:
-  - **Stdio (`opencode mcp serve [--directory <path>]`)**: `packages/cli/src/commands/handlers/mcp/serve.ts` (connects to the local OpenCode server via `ServerConnection.resolve` + `@opencode/client`).
-  - **Streamable HTTP (`/api/experimental/mcp/objectives`)**: `packages/server/src/objectives-mcp-route.ts` (protected by `ServerAuth`).
+  - **Stdio (`opencode mcp serve [--directory <path>] [--expose-mcp-tools]`)**: `packages/cli/src/commands/handlers/mcp/serve.ts` (bridges stdio JSON-RPC to the local OpenCode server's Streamable HTTP MCP gateway via `ServerConnection.resolve`).
+  - **Streamable HTTP (`/api/experimental/mcp/objectives[?expose_mcp_tools=true]`)**: `packages/server/src/objectives-mcp-route.ts` (protected by `ServerAuth`).
+- **Progressive Gateway Proxy (Skills, Instructions & Downstream MCPs)**:
+  - **Skills**: `opencode_skills_list(query?, limit?)` returns compact `{ id, name, description }` only; `opencode_skill_read(skillID, file?)` and `opencode://skills/{skillID}` load full content strictly on demand.
+  - **Instructions**: `opencode_instructions_list(query?, path?, includeContent?)` returns compact previews by default and full content on demand (plus `opencode://instructions`).
+  - **Downstream MCP Proxy**: OpenCode proxies all connected MCP servers without exposing credentials/OAuth, blocking self-recursion (`opencode-objectives`). Supports both **on-demand mode** (default: `opencode_mcp_list_servers`, `opencode_mcp_list_tools(server?, query?, includeSchema?)`, `opencode_mcp_call_tool`, `opencode_mcp_list_resources`, `opencode_mcp_read_resource`) and **transparent prefixed mode** (`--expose-mcp-tools` / `?expose_mcp_tools=true` exposing `mcp_<server>__<tool>` directly in `tools/list`).
 
 ---
 
