@@ -335,7 +335,7 @@ export type ReplanContextMode = ObjectivesContextMode
 
 export const ObjectivesHandoffInputSchema = Schema.Struct({
   sessionID: Schema.String,
-  mode: Schema.Literals(["same_session", "fresh_session"]),
+  mode: Schema.Literals(["same_session", "fresh_session", "approve_only"]),
   executionModel: optional(Model.Ref),
   compactionModel: optional(Schema.Union([Schema.Literal("auto"), Model.Ref])),
   contextMode: optional(Schema.Literals(["compact", "keep_full"])),
@@ -422,6 +422,7 @@ export const ObjectivesExternalActionSchema = Schema.Literals([
   "update_option",
   "update_dod",
   "present_plan",
+  "complete_primary",
   "audit",
 ]).annotate({ identifier: "ObjectivesView.ExternalAction" })
 
@@ -447,6 +448,7 @@ export const ObjectivesExternalActionInputSchema = Schema.Struct({
   sessionID: Schema.String,
   action: ObjectivesExternalActionSchema,
   payload: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  followHandoff: optional(Schema.Boolean),
 }).annotate({ identifier: "ObjectivesView.ExternalActionInput" })
 
 export type ObjectivesExternalActionInput = typeof ObjectivesExternalActionInputSchema.Type

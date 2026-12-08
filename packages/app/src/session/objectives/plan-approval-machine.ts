@@ -12,6 +12,7 @@ export type PlanApprovalAction =
   | "same_session"
   | "same_session_compact"
   | "same_session_keep_full"
+  | "approve_only"
   | "back"
   | "refine_plan"
   | "revoke_approval"
@@ -72,6 +73,10 @@ export type PlanApprovalEvent =
       readonly compacted?: boolean
     }
   | {
+      readonly type: "approve_only.succeeded"
+      readonly attempt: number
+    }
+  | {
       readonly type: "revoke.succeeded"
       readonly attempt: number
     }
@@ -111,6 +116,13 @@ export type PlanApprovalEffect =
       readonly contextMode: ObjectivesContextMode
     }
   | {
+      readonly type: "approve_only.run"
+      readonly attempt: number
+      readonly sessionID: string
+      readonly timeoutMs: number
+      readonly model?: PlanApprovalExecutionModel
+    }
+  | {
       readonly type: "revoke.run"
       readonly attempt: number
       readonly sessionID: string
@@ -133,7 +145,7 @@ export type PlanApprovalEffect =
   | { readonly type: "dialog.close"; readonly refine?: boolean }
   | {
       readonly type: "toast.show"
-      readonly kind: "same" | "same_compacted" | "fresh" | "fresh_kept" | "revoked" | "refine"
+      readonly kind: "same" | "same_compacted" | "approve_only" | "fresh" | "fresh_kept" | "revoked" | "refine"
     }
   | { readonly type: "toast.error"; readonly message?: string }
 
@@ -270,6 +282,21 @@ export function transitionPlanApproval(
       }
     }
 
+    if (event.action === "approve_only") {
+      return {
+        state: nextBase,
+        effects: [
+          {
+            type: "approve_only.run",
+            attempt,
+            sessionID: event.sessionID,
+            timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+            model: event.model,
+          },
+        ],
+      }
+    }
+
     if (event.action === "same_session_compact" || event.action === "same_session_keep_full") {
       const contextMode: ObjectivesContextMode =
         event.action === "same_session_compact" ? "compact" : "keep_full"
@@ -323,6 +350,16 @@ export function transitionPlanApproval(
       effects: [
         { type: "dialog.close" },
         { type: "toast.show", kind: event.compacted ? "same_compacted" : "same" },
+      ],
+    }
+  }
+
+  if (event.type === "approve_only.succeeded") {
+    return {
+      state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
+      effects: [
+        { type: "dialog.close" },
+        { type: "toast.show", kind: "approve_only" },
       ],
     }
   }

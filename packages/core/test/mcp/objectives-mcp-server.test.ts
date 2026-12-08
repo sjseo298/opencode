@@ -10,6 +10,7 @@ import {
 } from "../../src/mcp/objectives-server"
 import {
   clearSessionObjectives,
+  executeMechanicalPlanHandoff,
   getObjectives,
   PROTOCOLO_OBJETIVOS_INSTRUCTIONS,
 } from "../../src/plugin/builtin/hierarchical-objectives"
@@ -143,10 +144,11 @@ describe("Objectives Protocol MCP Server", () => {
     expect(toolNames).toContain("objectives_present_plan")
     expect(toolNames).toContain("objectives_get_status")
     expect(toolNames).toContain("objectives_export_report")
-    // Execution-only actions must never be exposed to external MCP clients
+    expect(toolNames).toContain("objectives_complete_primary")
+    expect(toolNames).toContain("objectives_post_message")
+    // Approval itself stays strictly human-owned inside OpenCode
     expect(toolNames).not.toContain("objectives_resume_plan")
     expect(toolNames).not.toContain("objectives_approve_plan")
-    expect(toolNames).not.toContain("objectives_complete_primary")
 
     const resources = await callMcpJsonRpc(handler, "resources/list")
     expect(resources.result.resources.map((r: { uri: string }) => r.uri)).toContain(OBJECTIVES_PROTOCOL_RESOURCE_URI)
@@ -269,6 +271,15 @@ describe("Objectives Protocol MCP Server", () => {
     expect(illegalTransition.ok).toBe(false)
     expect(illegalTransition.error).toBe("EXECUTION_TRANSITION_BLOCKED")
 
+    // External client cannot complete_primary before user approval
+    const illegalClose = await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
+      sessionID: originID,
+      action: "complete_primary",
+      payload: { validationProof: "Should fail without user approval" },
+    })
+    expect(illegalClose.ok).toBe(false)
+    expect(illegalClose.error).toBe("PLAN_APPROVAL_REQUIRED")
+
     // Simulate OpenCode approving in a Fresh Session (child session with originSessionID)
     const childID = "sess-exec-fresh-1"
     createdSessionIDs.push(childID)
@@ -293,16 +304,17 @@ describe("Objectives Protocol MCP Server", () => {
       metadata: { objectives: childPo },
     })
 
-    // Also mark origin approved to verify mutation lock once execution owns the session
+    // Once approved, re-presenting the plan is blocked with PLAN_ALREADY_APPROVED
     originPo.approvedByUser = true
     originPo.status = "exploring"
-    const lockedWrite = await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
+    const lockedPresent = await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
       sessionID: originID,
-      action: "add_secondary",
-      payload: { title: "Late mutation", rationale: "Should be rejected once OpenCode owns execution" },
+      action: "present_plan",
+      followHandoff: false,
+      payload: { reason: "Should not re-present an already approved plan" },
     })
-    expect(lockedWrite.ok).toBe(false)
-    expect(lockedWrite.error).toBe("EXECUTION_OWNED_BY_OPENCODE")
+    expect(lockedPresent.ok).toBe(false)
+    expect(lockedPresent.error).toBe("PLAN_ALREADY_APPROVED")
 
     // External client queries status using the ORIGINAL planning sessionID -> resolves child session automatically
     const statusRes = await callMcpJsonRpc(handler, "tools/call", {
@@ -329,6 +341,121 @@ describe("Objectives Protocol MCP Server", () => {
     expect(reportBody.projectionMarkdown).toContain("Refactor billing pipeline")
     expect(reportBody.projectionMarkdown).toContain("Implement retry queue")
     expect(guide.protocolVersion).toBe("2.0")
+  })
+
+  test("supports approve_only (no auto-prompt) followed by MCP progress updates and complete_primary", async () => {
+    const { sessions, adapter } = createHarness()
+    const handler = await createObjectivesMcpWebHandler(adapter)
+    const guide = buildExternalProtocolGuide()
+
+    const created = await adapter.createSession("/tmp/objectives-mcp-test", "External Approved Lifecycle")
+    const sessionID = created.id
+    createdSessionIDs.push(sessionID)
+
+    await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
+      sessionID,
+      action: "set_primary",
+      payload: {
+        title: "Ship external lifecycle",
+        definitionOfDone: "SO-1 resolved with proof and PO closed cleanly",
+        plannedSecondaryCount: 1,
+        dodCriteria: [
+          {
+            id: "D1",
+            statement: "External updates and closure verified",
+            verifiableBy: "bun test",
+            satisfiedBy: ["SO-1"],
+          },
+        ],
+      },
+    })
+    await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
+      sessionID,
+      action: "add_secondary",
+      payload: {
+        title: "Implement approved-plan updates",
+        rationale: "Allows external MCP clients to update and close plans after human approval",
+        delegation: { mode: "main", justification: "Cohesive change across external objectives handler" },
+      },
+    })
+    await adapter.applyPlanningAction("/tmp/objectives-mcp-test", {
+      sessionID,
+      action: "present_plan",
+      payload: { reason: "Ready for human approve_only" },
+    })
+
+    // User approves inside OpenCode with mode: "approve_only" -> MUST NOT call session.prompt
+    let promptCalled = false
+    const handoffRes = await executeMechanicalPlanHandoff(
+      { sessionID, mode: "approve_only" },
+      {
+        session: {
+          async get({ sessionID: sid }: { sessionID: string }) {
+            return sessions.get(sid)
+          },
+          async update({ sessionID: sid, metadata }: { sessionID: string; metadata: Record<string, unknown> }) {
+            const target = sessions.get(sid)
+            if (target) target.metadata = { ...target.metadata, ...metadata }
+          },
+          async prompt() {
+            promptCalled = true
+          },
+        },
+      },
+    )
+    expect(handoffRes.ok).toBe(true)
+    expect(handoffRes.compacted).toBe(false)
+    expect(promptCalled).toBe(false)
+    expect(getObjectives(sessionID)?.approvedByUser).toBe(true)
+    expect(getObjectives(sessionID)?.status).toBe("exploring")
+
+    // Now external MCP client can transition SO-1 -> exploring -> resolved (still requiring validationProof!)
+    const exploring = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_update_secondary",
+      arguments: {
+        sessionID,
+        protocolHash: guide.protocolHash,
+        id: "SO-1",
+        status: "exploring",
+      },
+    })
+    expect(JSON.parse(exploring.result.content[0].text).ok).toBe(true)
+
+    const missingProof = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_update_secondary",
+      arguments: {
+        sessionID,
+        protocolHash: guide.protocolHash,
+        id: "SO-1",
+        status: "resolved",
+      },
+    })
+    expect(missingProof.result.isError).toBe(true)
+
+    const resolvedSo = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_update_secondary",
+      arguments: {
+        sessionID,
+        protocolHash: guide.protocolHash,
+        id: "SO-1",
+        status: "resolved",
+        validationProof: "bun test packages/core/test/mcp/objectives-mcp-server.test.ts -> PASS",
+      },
+    })
+    expect(JSON.parse(resolvedSo.result.content[0].text).ok).toBe(true)
+
+    // Close PO via MCP -> infers D1 proofRef from SO-1 and passes compliance audit
+    const closedPo = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_complete_primary",
+      arguments: {
+        sessionID,
+        protocolHash: guide.protocolHash,
+        validationProof: "All tests pass and audit clean",
+      },
+    })
+    const closedBody = JSON.parse(closedPo.result.content[0].text)
+    expect(closedBody.ok).toBe(true)
+    expect(closedBody.status).toBe("resolved")
   })
 
   test("proxies Skills (on-demand + search), Instructions, and Downstream MCPs (on-demand + transparent prefixed)", async () => {

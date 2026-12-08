@@ -376,8 +376,14 @@ export function DialogPlanApproval(props: {
         description: language.t("dialog.planApproval.option.sameSession.description"),
       },
       {
-        action: "refine_plan",
+        action: "approve_only",
         key: "3",
+        title: language.t("dialog.planApproval.option.approveOnly.title"),
+        description: language.t("dialog.planApproval.option.approveOnly.description"),
+      },
+      {
+        action: "refine_plan",
+        key: "4",
         title: language.t("dialog.planApproval.option.refinePlan.title"),
         description: language.t("dialog.planApproval.option.refinePlan.description"),
       },
@@ -439,6 +445,12 @@ export function DialogPlanApproval(props: {
 
       if (effect.kind === "same") {
         showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedSame") })
+
+        return
+      }
+
+      if (effect.kind === "approve_only") {
+        showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedOnly") })
 
         return
       }
@@ -567,6 +579,53 @@ export function DialogPlanApproval(props: {
             }
 
             dispatch({ type: "same.succeeded", attempt: effect.attempt, compacted: result.compacted })
+          },
+          (cause: unknown) => {
+            settle(effect.attempt)
+            dispatch({
+              type: "action.failed",
+              attempt: effect.attempt,
+              message: cause instanceof Error ? cause.message : String(cause),
+            })
+          },
+        )
+
+      return
+    }
+
+    if (effect.type === "approve_only.run") {
+      const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
+      const directory = sessionInfo()?.location.directory ?? location().directory
+
+      const payload: Parameters<typeof rpc.approveAndHandoff>[0] = {
+        sessionID: effect.sessionID,
+        mode: "approve_only",
+        executionModel: effect.model
+          ? {
+              providerID: effect.model.providerID,
+              id: effect.model.id,
+              variant: effect.model.variant,
+            }
+          : undefined,
+      }
+
+      await rpc
+        .approveAndHandoff(payload, { location: { directory }, signal: controller.signal })
+        .then(
+          (result) => {
+            settle(effect.attempt)
+
+            if (!result.ok) {
+              dispatch({
+                type: "action.failed",
+                attempt: effect.attempt,
+                message: result.error ?? "No se pudo aprobar el plan.",
+              })
+
+              return
+            }
+
+            dispatch({ type: "approve_only.succeeded", attempt: effect.attempt })
           },
           (cause: unknown) => {
             settle(effect.attempt)
@@ -851,7 +910,7 @@ export function DialogPlanApproval(props: {
       return
     }
 
-    if (event.key === "1" || event.key === "2" || event.key === "3") {
+    if (event.key === "1" || event.key === "2" || event.key === "3" || event.key === "4") {
       const idx = Number(event.key) - 1
       const opt = list[idx]
 

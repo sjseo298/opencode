@@ -51,7 +51,88 @@ describe("Streamable HTTP Objectives MCP route", () => {
       const text = yield* Effect.promise(() => authed.text())
       expect(text).toContain("objectives_get_protocol_guide")
       expect(text).toContain("objectives_present_plan")
+      expect(text).toContain("objectives_complete_primary")
+      expect(text).toContain("objectives_post_message")
       expect(text).toContain("objectives_get_status")
+    }),
+  )
+
+  it.live("publishes external agent messages as assistant messages (never user messages)", () =>
+    Effect.gen(function* () {
+      const handler = yield* ServerFetch.make({})
+      const callMcp = (id: number, name: string, args: Record<string, unknown>) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(`http://opencode.local${OBJECTIVES_MCP_PATH}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+              },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id,
+                method: "tools/call",
+                params: { name, arguments: args },
+              }),
+            }),
+          )
+          const raw = await response.text()
+          const line = raw
+            .split("\n")
+            .map((entry) => entry.trim())
+            .find((entry) => entry.startsWith("data:"))
+          const json = line ? line.slice(5).trim() : raw.trim()
+          return JSON.parse(json) as { result: { content: Array<{ text: string }>; isError?: boolean } }
+        })
+
+      const created = yield* callMcp(1, "objectives_create_session", { title: "Agent Message Session" })
+      const createdPayload = JSON.parse(created.result.content[0].text) as { session: { id: string } }
+      const sessionID = createdPayload.session.id
+
+      const posted = yield* callMcp(2, "objectives_post_message", {
+        sessionID,
+        text: "## Actualización externa\n\nSO-1 completado y verificado.",
+        agent: "antigravity",
+        model: { providerID: "mcp", id: "gemini-4" },
+      })
+      expect(posted.result.isError).toBeUndefined()
+      const postedPayload = JSON.parse(posted.result.content[0].text) as {
+        ok: boolean
+        sessionID: string
+        messageID: string
+        agent: string
+      }
+      expect(postedPayload.ok).toBe(true)
+      expect(postedPayload.sessionID).toBe(sessionID)
+      expect(postedPayload.messageID).toMatch(/^msg_/)
+      expect(postedPayload.agent).toBe("antigravity")
+
+      // Inspect persisted messages via canonical session message endpoint
+      const messagesRes = yield* Effect.promise(() =>
+        handler(new Request(`http://opencode.local/api/session/${sessionID}/message`, { method: "GET" })),
+      )
+      expect(messagesRes.status).toBe(200)
+      const body = (yield* Effect.promise(() => messagesRes.json())) as {
+        data: Array<{
+          id: string
+          type: string
+          agent?: string
+          model?: { providerID: string; id: string }
+          metadata?: Record<string, unknown>
+          content?: Array<{ type: string; text?: string }>
+        }>
+      }
+      expect(body.data.length).toBe(1)
+      const [msg] = body.data
+      expect(msg.id).toBe(postedPayload.messageID)
+      expect(msg.type).toBe("assistant")
+      expect(msg.agent).toBe("antigravity")
+      expect(msg.model?.providerID).toBe("mcp")
+      expect(msg.model?.id).toBe("gemini-4")
+      expect(msg.metadata?.source).toBe("external_mcp")
+      expect(msg.content?.[0]?.type).toBe("text")
+      expect(msg.content?.[0]?.text).toContain("SO-1 completado y verificado.")
     }),
   )
 })

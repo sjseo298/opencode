@@ -604,7 +604,7 @@ export async function runCompactionBarrier(
 export async function executeMechanicalPlanHandoff(
   input: {
     sessionID: string
-    mode: "same_session" | "fresh_session"
+    mode: "same_session" | "fresh_session" | "approve_only"
     executionModel?: ExecutionModelRef
     compactionModel?: ExecutionModelRef | "auto"
     contextMode?: ObjectivesContextMode
@@ -644,11 +644,13 @@ export async function executeMechanicalPlanHandoff(
     const dualRolesConfigured = Boolean(roles.planModel && targetModel && !sameModelRef(roles.planModel, targetModel))
     const roleSwitch = modelDiffers || dualRolesConfigured
     const shouldCompact =
-      input.contextMode === "compact"
-        ? true
-        : input.contextMode === "keep_full"
-          ? false
-          : roleSwitch
+      mode === "approve_only"
+        ? false
+        : input.contextMode === "compact"
+          ? true
+          : input.contextMode === "keep_full"
+            ? false
+            : roleSwitch
     const executionModelLabel = targetModel ? formatExecutionModelRef(targetModel) : undefined
     const planModelLabel = roles.planModel ? formatExecutionModelRef(roles.planModel) : undefined
 
@@ -725,6 +727,45 @@ export async function executeMechanicalPlanHandoff(
     }
 
     await clearPendingPlanHandoffMetadata(sessionID, pluginCtx)
+
+    // Step 3-0: approve_only (approve plan for external/manual execution without auto-launching OpenCode's agent)
+    if (mode === "approve_only") {
+      if (!po) {
+        return { ok: false, compacted: false, error: `No active objective tree found for session ${sessionID}.` }
+      }
+      if (targetModel) {
+        await updateSessionMetadataLocked(
+          sessionID,
+          (current) => ({
+            ...current,
+            executionModel: {
+              providerID: targetModel.providerID,
+              id: targetModel.id,
+              ...(targetModel.variant ? { variant: targetModel.variant } : {}),
+            },
+          }),
+          pluginCtx,
+        )
+      }
+      po.approvedByUser = true
+      if (targetModel) po.executionModel = targetModel
+      po.status = "exploring"
+      authenticatedApprovalSessions.add(sessionID)
+      pendingPlanApprovalSessions.delete(sessionID)
+      if (po.phase) {
+        po.phase.paused = false
+        po.phase.reason = "Aprobado por el usuario (sin lanzamiento automático)"
+      }
+      po.updatedAt = Date.now()
+      persistSessionObjectives(sessionID)
+      await syncSessionObjectivesMetadata(sessionID, po, pluginCtx)
+
+      return {
+        ok: true,
+        targetSessionID: sessionID,
+        compacted: false,
+      }
+    }
 
     // Step 3A: same_session handoff (compaction already completed on this session)
     if (mode === "same_session") {
@@ -7133,7 +7174,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
       {
         async approveAndHandoff(input: {
           sessionID: string
-          mode: "same_session" | "fresh_session"
+          mode: "same_session" | "fresh_session" | "approve_only"
           executionModel?: ExecutionModelRef
           compactionModel?: ExecutionModelRef | "auto"
           contextMode?: ObjectivesContextMode
@@ -7161,6 +7202,7 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
           sessionID: string
           action: Parameters<typeof externalObjectives.executeExternalPlanningAction>[0]["action"]
           payload?: Record<string, unknown>
+          followHandoff?: boolean
         }) {
           return externalObjectives.executeExternalPlanningAction(input, ctx as never)
         },

@@ -58,6 +58,7 @@ export const ALLOWED_EXTERNAL_PLANNING_ACTIONS = [
   "update_option",
   "update_dod",
   "present_plan",
+  "complete_primary",
   "audit",
 ] as const satisfies readonly ObjectivesExternalAction[]
 
@@ -65,8 +66,6 @@ export const BLOCKED_EXTERNAL_EXECUTION_ACTIONS = [
   "resume_plan",
   "approve_plan",
   "handoff_plan",
-  "complete_primary",
-  "resolve_primary",
   "request_replan",
   "checkpoint",
   "import_tree",
@@ -98,9 +97,10 @@ export function buildExternalProtocolGuide(): ObjectivesExternalGuideOutput {
     "You are operating as an **external research & planning client** connected to OpenCode via MCP.",
     "",
     "1. **Read-Before-Write Contract**: You MUST read this guide (`objectives_get_protocol_guide` or resource `objectives://protocol/guide`) before creating or modifying any objective plan.",
-    "2. **Planning & Investigation Only**: You may perform read-only investigation in your own CLI and construct a complete, grounded, evidence-backed objective plan inside an OpenCode session.",
-    "3. **Strict Execution Handoff to OpenCode**: You CANNOT approve plans, transition objectives to `exploring`/`resolved`/`discarded`/`cancelled`, or invoke `complete_primary`. Once you call `present_plan`, the plan freezes in `presented_awaiting_confirmation` (`approvedByUser: false`) so the user can review, approve, choose the execution model, and execute it inside OpenCode.",
-    "4. **Post-Execution Review**: After OpenCode executes the plan, use `objectives_get_status` and `objectives_export_report` with the original `sessionID` (Fresh Session handoffs via `originSessionID` are followed automatically) to inspect every `validationProof`, `dodCriteria.proofRef`, finding, and audit result.",
+    "2. **Draft Planning Phase (`approvedByUser: false`)**: Perform read-only investigation and construct a complete, grounded, evidence-backed plan inside an OpenCode session, then freeze it with `objectives_present_plan`. While `approvedByUser` is `false`, you CANNOT approve the plan, transition objectives to `exploring`/`resolved`/`discarded`/`cancelled`, or call `objectives_complete_primary`.",
+    "3. **Mandatory Human Approval Gate**: Plan approval is strictly human-owned inside OpenCode (TUI or Web/Desktop). The user may approve and launch OpenCode's agent, OR choose **Approve without launching agent (external execution)** so you can update and close the approved plan via MCP while they monitor live progress and can take over inside OpenCode at any moment.",
+    "4. **Approved Plan Updates, Closure & Agent Visibility (`approvedByUser: true`)**: Once approved by the user, you may transition SOs/TOs (`exploring`, `blocked`, `resolved`, `discarded`, `cancelled`) with concrete `validationProof`, update DoD `proofRef`, close the plan via `objectives_complete_primary` (all Done-means-Done and compliance audit gates remain enforced), and publish visible assistant messages in the session via `objectives_post_message` (rejected with `SESSION_BUSY` if OpenCode is actively streaming).",
+    "5. **Inspection & Reporting**: Use `objectives_get_status` and `objectives_export_report` with the original `sessionID` (Fresh Session handoffs via `originSessionID` are followed automatically) to inspect every `validationProof`, `dodCriteria.proofRef`, finding, and audit result.",
     "",
     "## Recommended External Planning Workflow",
     "",
@@ -160,21 +160,23 @@ export async function executeExternalPlanningAction(
   }
 
   const payload = input.payload ?? {}
-  const existing = await hydrateSessionObjectives(sessionID)
+  const resolved = await resolveObjectiveForSession(sessionID, input.followHandoff !== false, ctx)
+  const targetSessionID = resolved.resolvedSessionID
+  const existing = resolved.po ?? (await hydrateSessionObjectives(targetSessionID))
 
   if (input.action === "audit") {
     if (!existing) {
       return {
         ok: false,
-        sessionID,
-        message: `No objective tree found for session ${sessionID}.`,
+        sessionID: targetSessionID,
+        message: `No objective tree found for session ${targetSessionID}.`,
         error: "NOT_FOUND",
       }
     }
-    const audit = runComplianceAudit(existing as unknown as AuditDocLike, sessionID)
+    const audit = runComplianceAudit(existing as unknown as AuditDocLike, targetSessionID)
     return {
       ok: true,
-      sessionID,
+      sessionID: targetSessionID,
       status: existing.status,
       approvedByUser: existing.approvedByUser,
       message: audit.pass
@@ -185,28 +187,41 @@ export async function executeExternalPlanningAction(
     }
   }
 
-  if (existing && isOwnedByExecution(existing)) {
+  const approved = Boolean(existing?.approvedByUser)
+  if (approved && input.action === "set_primary" && existing?.status !== "resolved") {
     return {
       ok: false,
-      sessionID,
-      status: existing.status,
-      approvedByUser: existing.approvedByUser,
+      sessionID: targetSessionID,
+      status: existing?.status,
+      approvedByUser: true,
       message:
-        `Session ${sessionID} is already approved/owned by OpenCode execution (status: '${existing.status}', approvedByUser: ${String(existing.approvedByUser)}). ` +
-        "External clients cannot mutate an approved or executing plan. Use get_status / export_report to inspect progress, or create a new session for a new plan.",
-      error: "EXECUTION_OWNED_BY_OPENCODE",
+        `Session ${targetSessionID} already has an approved active plan (status: '${existing?.status}'). ` +
+        "Update or complete the existing plan, revoke approval in OpenCode, or create a new session for a separate plan.",
+      error: "PLAN_ALREADY_APPROVED",
+    }
+  }
+  if (approved && input.action === "present_plan") {
+    return {
+      ok: false,
+      sessionID: targetSessionID,
+      status: existing?.status,
+      approvedByUser: true,
+      message:
+        `Session ${targetSessionID} is already approved by the user (status: '${existing?.status}'). ` +
+        "Revoke approval inside OpenCode first if you need to present a revised draft plan.",
+      error: "PLAN_ALREADY_APPROVED",
     }
   }
 
-  const result = runDraftPlanningAction(sessionID, input.action, payload)
+  const result = runExternalAction(targetSessionID, input.action, payload, approved)
   if (!result.ok) return result
 
-  const updated = getObjectives(sessionID)
+  const updated = getObjectives(targetSessionID)
   if (updated) {
-    await syncSessionObjectivesMetadata(sessionID, updated, ctx)
+    await syncSessionObjectivesMetadata(targetSessionID, updated, ctx)
   }
 
-  const audit = updated ? runComplianceAudit(updated as unknown as AuditDocLike, sessionID) : undefined
+  const audit = updated ? runComplianceAudit(updated as unknown as AuditDocLike, targetSessionID) : undefined
   return {
     ...result,
     status: updated?.status,
@@ -283,14 +298,11 @@ export async function exportExternalObjectivesReport(
   }
 }
 
-function isOwnedByExecution(po: PrimaryObjective): boolean {
-  return po.approvedByUser === true || po.status === "exploring" || po.status === "resolved"
-}
-
-function runDraftPlanningAction(
+function runExternalAction(
   sessionID: string,
   action: Exclude<ObjectivesExternalAction, "audit">,
   payload: Record<string, unknown>,
+  approved: boolean,
 ): ObjectivesExternalActionOutput {
   switch (action) {
     case "set_primary": {
@@ -392,12 +404,20 @@ function runDraftPlanningAction(
           error: "INVALID_PAYLOAD",
         }
       }
-      const requestedStatus = readNonEmptyString(payload.status)
-      if (requestedStatus && requestedStatus !== "pending") {
+      const requestedStatus = readObjectiveStatus(payload.status)
+      if (payload.status !== undefined && !requestedStatus) {
         return {
           ok: false,
           sessionID,
-          message: `External planning clients cannot transition ${id} to '${requestedStatus}'. Only 'pending' draft edits are allowed before OpenCode execution.`,
+          message: `Invalid status '${String(payload.status)}' for ${id}. Expected one of: pending, exploring, blocked, resolved, discarded, cancelled.`,
+          error: "INVALID_PAYLOAD",
+        }
+      }
+      if (requestedStatus && requestedStatus !== "pending" && !approved) {
+        return {
+          ok: false,
+          sessionID,
+          message: `Cannot transition ${id} to '${requestedStatus}' while the plan is not approved by the user (approvedByUser: false). Present the plan via 'present_plan' and wait for user approval in OpenCode.`,
           error: "EXECUTION_TRANSITION_BLOCKED",
         }
       }
@@ -405,11 +425,16 @@ function runDraftPlanningAction(
       const rationale = readNonEmptyString(payload.rationale)
       const delegation = readDelegation(payload.delegation)
       const affectedResources = readAffectedResources(payload.affectedResources)
+      const blocker = readNonEmptyString(payload.blocker)
+      const validationProof = readNonEmptyString(payload.validationProof)
       const updated = updateSecondaryObjective(sessionID, id, {
+        ...(requestedStatus ? { status: requestedStatus } : {}),
         ...(title ? { title } : {}),
         ...(rationale ? { rationale } : {}),
         ...(delegation ? { delegation } : {}),
         ...(affectedResources ? { affectedResources } : {}),
+        ...(blocker ? { blocker } : {}),
+        ...(validationProof ? { validationProof } : {}),
       })
       if (!updated.success) {
         return {
@@ -422,7 +447,7 @@ function runDraftPlanningAction(
       return {
         ok: true,
         sessionID,
-        message: `Secondary Objective ${id} updated.`,
+        message: `Secondary Objective ${id} updated${requestedStatus ? ` (status: '${requestedStatus}')` : ""}.`,
       }
     }
 
@@ -468,22 +493,35 @@ function runDraftPlanningAction(
           error: "INVALID_PAYLOAD",
         }
       }
-      const requestedStatus = readNonEmptyString(payload.status)
-      if (requestedStatus && requestedStatus !== "pending") {
+      const requestedStatus = readObjectiveStatus(payload.status)
+      if (payload.status !== undefined && !requestedStatus) {
         return {
           ok: false,
           sessionID,
-          message: `External planning clients cannot transition ${id} to '${requestedStatus}'. Only 'pending' draft edits are allowed before OpenCode execution.`,
+          message: `Invalid status '${String(payload.status)}' for ${id}. Expected one of: pending, exploring, blocked, resolved, discarded, cancelled.`,
+          error: "INVALID_PAYLOAD",
+        }
+      }
+      if (requestedStatus && requestedStatus !== "pending" && !approved) {
+        return {
+          ok: false,
+          sessionID,
+          message: `Cannot transition ${id} to '${requestedStatus}' while the plan is not approved by the user (approvedByUser: false). Present the plan via 'present_plan' and wait for user approval in OpenCode.`,
           error: "EXECUTION_TRANSITION_BLOCKED",
         }
       }
       const title = readNonEmptyString(payload.title)
       const rationale = readNonEmptyString(payload.rationale)
       const delegation = readDelegation(payload.delegation)
+      const blocker = readNonEmptyString(payload.blocker)
+      const validationProof = readNonEmptyString(payload.validationProof)
       const updated = updateTertiaryObjective(sessionID, id, {
+        ...(requestedStatus ? { status: requestedStatus } : {}),
         ...(title ? { title } : {}),
         ...(rationale ? { rationale } : {}),
         ...(delegation ? { delegation } : {}),
+        ...(blocker ? { blocker } : {}),
+        ...(validationProof ? { validationProof } : {}),
       })
       if (!updated.success) {
         return {
@@ -496,7 +534,7 @@ function runDraftPlanningAction(
       return {
         ok: true,
         sessionID,
-        message: `Tertiary Objective ${id} updated.`,
+        message: `Tertiary Objective ${id} updated${requestedStatus ? ` (status: '${requestedStatus}')` : ""}.`,
       }
     }
 
@@ -638,6 +676,7 @@ function runDraftPlanningAction(
           statement: readNonEmptyString(item.statement),
           verifiableBy: readNonEmptyString(item.verifiableBy),
           satisfiedBy: readStringArray(item.satisfiedBy),
+          proofRef: readNonEmptyString(item.proofRef),
         }))
       const updated = setDoDCriteria(sessionID, criteria)
       if (!updated.success) {
@@ -672,7 +711,107 @@ function runDraftPlanningAction(
         sessionID,
         message:
           `Plan frozen in 'presented_awaiting_confirmation' for session ${sessionID}. ` +
-          "Open this session in OpenCode (TUI or Web/Desktop) to review, approve, and start execution.",
+          "Open this session in OpenCode (TUI or Web/Desktop) to review, approve (with or without launching OpenCode's agent), and proceed.",
+      }
+    }
+
+    case "complete_primary": {
+      if (!approved) {
+        return {
+          ok: false,
+          sessionID,
+          message:
+            "Cannot complete Primary Objective before explicit user approval in OpenCode (approvedByUser: false). Present the plan via 'present_plan' and await user confirmation.",
+          error: "PLAN_APPROVAL_REQUIRED",
+        }
+      }
+      const validationProof = readNonEmptyString(payload.validationProof)
+      const rawDodCriteria = payload.dodCriteria ?? payload.criteria ?? payload.dod
+      const rawDodProofs =
+        payload.dodProofs && typeof payload.dodProofs === "object" && !Array.isArray(payload.dodProofs)
+          ? (payload.dodProofs as Record<string, unknown>)
+          : payload.proofs && typeof payload.proofs === "object" && !Array.isArray(payload.proofs)
+            ? (payload.proofs as Record<string, unknown>)
+            : undefined
+
+      if (Array.isArray(rawDodCriteria) && rawDodCriteria.length > 0) {
+        const criteria = rawDodCriteria
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+          .map((item) => ({
+            id: readNonEmptyString(item.id),
+            statement: readNonEmptyString(item.statement),
+            verifiableBy: readNonEmptyString(item.verifiableBy),
+            satisfiedBy: readStringArray(item.satisfiedBy),
+            proofRef: readNonEmptyString(item.proofRef) ?? validationProof,
+          }))
+        const dodRes = setDoDCriteria(sessionID, criteria)
+        if (!dodRes.success) {
+          return {
+            ok: false,
+            sessionID,
+            message: dodRes.error ?? "Failed to update DoD criteria before closing Primary Objective.",
+            error: "COMPLETE_PRIMARY_FAILED",
+          }
+        }
+      } else if (rawDodProofs) {
+        const criteria = Object.entries(rawDodProofs)
+          .map(([id, proof]) => ({ id: id.trim(), proofRef: readNonEmptyString(proof) }))
+          .filter((item) => item.id.length > 0 && Boolean(item.proofRef))
+        if (criteria.length > 0) {
+          const dodRes = setDoDCriteria(sessionID, criteria)
+          if (!dodRes.success) {
+            return {
+              ok: false,
+              sessionID,
+              message: dodRes.error ?? "Failed to apply DoD proofs before closing Primary Objective.",
+              error: "COMPLETE_PRIMARY_FAILED",
+            }
+          }
+        }
+      }
+
+      const currentPo = getObjectives(sessionID)
+      if (currentPo?.dod && currentPo.dod.length > 0) {
+        const inferred = currentPo.dod
+          .filter((crit) => !crit.proofRef?.trim())
+          .map((crit) => {
+            const matchingProofs = currentPo.secondaries
+              .filter(
+                (s) =>
+                  Array.isArray(crit.satisfiedBy) &&
+                  crit.satisfiedBy.includes(s.id) &&
+                  s.status === "resolved" &&
+                  s.validationProof?.trim(),
+              )
+              .map((s) => `${s.id}: ${s.validationProof!.trim()}`)
+            return matchingProofs.length > 0 ? { id: crit.id, proofRef: matchingProofs.join("; ") } : undefined
+          })
+          .filter((item): item is { id: string; proofRef: string } => Boolean(item))
+        if (inferred.length > 0) {
+          setDoDCriteria(sessionID, inferred)
+        }
+      }
+
+      const title = readNonEmptyString(payload.title)
+      const definitionOfDone = readNonEmptyString(payload.definitionOfDone)
+      const completed = updatePrimaryObjective(sessionID, {
+        status: "resolved",
+        ...(title ? { title } : {}),
+        ...(definitionOfDone ? { definitionOfDone } : {}),
+        ...(validationProof ? { validationProof } : {}),
+      })
+      if (!completed.success) {
+        return {
+          ok: false,
+          sessionID,
+          message: completed.error ?? "Failed to complete Primary Objective.",
+          error: "COMPLETE_PRIMARY_FAILED",
+        }
+      }
+      return {
+        ok: true,
+        sessionID,
+        message: `Primary Objective resolved and closed for session ${sessionID}.`,
       }
     }
   }
@@ -806,6 +945,22 @@ function readDoDCriteria(value: unknown): DoDCriterion[] | undefined {
     })
   }
   return items.length > 0 ? items : undefined
+}
+
+function readObjectiveStatus(
+  value: unknown,
+): "pending" | "exploring" | "blocked" | "resolved" | "discarded" | "cancelled" | undefined {
+  if (
+    value === "pending" ||
+    value === "exploring" ||
+    value === "blocked" ||
+    value === "resolved" ||
+    value === "discarded" ||
+    value === "cancelled"
+  ) {
+    return value
+  }
+  return undefined
 }
 
 function readFindingStatus(value: unknown): "open" | "closed" | "deferred" | "out_of_scope" | undefined {

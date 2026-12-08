@@ -1907,6 +1907,9 @@ export const dict = {
   "dialog.planApproval.option.sameSessionKeepFull.title": "Continue in Current Session Without Compacting",
   "dialog.planApproval.option.sameSessionKeepFull.description":
     "Keeps the full conversation history intact without compacting and starts SO-1 directly in this thread.",
+  "dialog.planApproval.option.approveOnly.title": "Approve Without Launching Agent (External / MCP)",
+  "dialog.planApproval.option.approveOnly.description":
+    "Marks the plan as approved without starting OpenCode's agent. Lets an external MCP agent update and close the plan, or lets you take over manually at any time.",
   "dialog.planApproval.option.back.title": "Back to Plan Options",
   "dialog.planApproval.option.back.description": "Returns to the main work plan approval options.",
   "dialog.planApproval.option.refinePlan.title": "Request Adjustments / Refine Plan",
@@ -1918,6 +1921,8 @@ export const dict = {
   "dialog.planApproval.option.close.title": "Close Dialog & Keep Running",
   "dialog.planApproval.option.close.description": "Closes this window and allows execution to continue.",
   "dialog.planApproval.toast.approvedSame": "Plan approved (without compacting). Executing in current session.",
+  "dialog.planApproval.toast.approvedOnly":
+    "Plan approved without launching agent. Ready for external (MCP) updates or manual takeover.",
   "dialog.planApproval.toast.approvedSameCompacted": "Compaction completed. Executing in current session.",
   "dialog.planApproval.toast.approvedFresh": "Fresh execution session started (previous session deleted).",
   "dialog.planApproval.toast.approvedFreshKept": "Fresh execution session started (previous session kept).",

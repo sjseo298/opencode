@@ -66,6 +66,32 @@ export interface ObjectivesMcpDownstreamResource {
   readonly mimeType?: string
 }
 
+export interface ObjectivesMcpPostMessageInput {
+  readonly sessionID: string
+  readonly text: string
+  readonly agent?: string
+  readonly model?: {
+    readonly providerID: string
+    readonly id: string
+    readonly variant?: string
+  }
+  readonly followHandoff?: boolean
+}
+
+export interface ObjectivesMcpPostMessageOutput {
+  readonly ok: boolean
+  readonly sessionID: string
+  readonly messageID?: string
+  readonly agent?: string
+  readonly model?: {
+    readonly providerID: string
+    readonly id: string
+    readonly variant?: string
+  }
+  readonly message: string
+  readonly error?: string
+}
+
 export interface ObjectivesMcpAdapter {
   readonly defaultDirectory?: string
   readonly getGuide: (directory: string) => Promise<ObjectivesExternalGuideOutput>
@@ -83,6 +109,10 @@ export interface ObjectivesMcpAdapter {
     directory: string,
     input: ObjectivesExternalStatusInput,
   ) => Promise<ObjectivesExternalReportOutput>
+  readonly postMessage?: (
+    directory: string,
+    input: ObjectivesMcpPostMessageInput,
+  ) => Promise<ObjectivesMcpPostMessageOutput>
   // Optional gateway proxy capabilities (Skills, Instructions, and Downstream MCPs)
   readonly listSkills?: (directory: string) => Promise<readonly ObjectivesMcpSkillSummary[]>
   readonly readSkill?: (
@@ -124,8 +154,8 @@ export interface ObjectivesMcpOptions {
 
 const MCP_INSTRUCTIONS = [
   "OpenCode Objectives Protocol & Gateway MCP Server.",
-  "1. OBJECTIVES PROTOCOL: ALWAYS call `objectives_get_protocol_guide` (or read `objectives://protocol/guide`) FIRST before creating or modifying any objective plan. Pass the returned `protocolHash` on planning write tools.",
-  "2. EXTERNAL BOUNDARY: You may build and freeze a draft plan (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`), after which the user approves and executes it inside OpenCode. Use `objectives_get_status` / `objectives_export_report` after execution (Fresh Session handoffs are followed automatically).",
+  "1. OBJECTIVES PROTOCOL: ALWAYS call `objectives_get_protocol_guide` (or read `objectives://protocol/guide`) FIRST before creating or modifying any objective plan. Pass the returned `protocolHash` on planning/execution write tools.",
+  "2. EXTERNAL BOUNDARY & HUMAN APPROVAL: Build and freeze draft plans (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`). Human approval inside OpenCode is mandatory; once approved by the user (e.g. via 'Approve without launching agent'), you may update SO/TO progress (`exploring`/`blocked`/`resolved`/`discarded`/`cancelled` with `validationProof`), attach DoD `proofRef`, close the plan via `objectives_complete_primary`, and publish visible assistant updates in the session via `objectives_post_message`.",
   "3. SKILLS PROXY (ON-DEMAND): Call `opencode_skills_list(query?)` to discover skills by name/short description without loading full bodies, then `opencode_skill_read(skillID, file?)` only when needed.",
   "4. INSTRUCTIONS PROXY: Call `opencode_instructions_list()` to inspect discovered project/global instructions (pass `includeContent: true` or read `opencode://instructions` to load full text).",
   "5. DOWNSTREAM MCP PROXY: OpenCode proxies all MCP servers it has connected (keeping credentials and control inside OpenCode). Use `opencode_mcp_list_servers`, `opencode_mcp_list_tools(server?, query?, includeSchema?)`, `opencode_mcp_call_tool(server, tool, arguments?)`, `opencode_mcp_list_resources`, and `opencode_mcp_read_resource`.",
@@ -169,6 +199,7 @@ const WRITE_TOOL_TO_ACTION: Readonly<Record<string, Exclude<ObjectivesExternalAc
   objectives_update_option: "update_option",
   objectives_update_dod: "update_dod",
   objectives_present_plan: "present_plan",
+  objectives_complete_primary: "complete_primary",
 }
 
 const DELEGATION_SCHEMA = {
@@ -190,6 +221,10 @@ const DOD_CRITERION_SCHEMA = {
       type: "array",
       items: { type: "string" },
       description: "Secondary Objective IDs (e.g. ['SO-1']) that discharge this criterion.",
+    },
+    proofRef: {
+      type: "string",
+      description: "Observed verification proof reference (command output, test result, finding ID) required before closing.",
     },
   },
   required: ["statement"],
@@ -319,16 +354,27 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_update_secondary",
     description:
-      "Refine a draft Secondary Objective (title, rationale, delegation, affectedResources) while in 'pending' status. Cannot transition to execution states.",
+      "Update a Secondary Objective (SO-N). Before user approval, only 'pending' draft edits are allowed; after user approval in OpenCode, status transitions ('exploring', 'blocked', 'resolved', 'discarded', 'cancelled'), blocker notes, and mandatory validationProof are allowed.",
     inputSchema: {
       type: "object",
       properties: {
         sessionID: { type: "string" },
         directory: DIRECTORY_PROP,
         protocolHash: PROTOCOL_HASH_PROP,
+        followHandoff: { type: "boolean" },
         id: { type: "string", description: "Secondary Objective ID (e.g. SO-1)." },
+        status: {
+          type: "string",
+          enum: ["pending", "exploring", "blocked", "resolved", "discarded", "cancelled"],
+          description: "Target status (execution/closure states require approvedByUser: true in OpenCode).",
+        },
         title: { type: "string" },
         rationale: { type: "string" },
+        blocker: { type: "string", description: "Concrete blocker description when status is 'blocked'." },
+        validationProof: {
+          type: "string",
+          description: "Concrete observed validation proof (test/command output) required when resolving.",
+        },
         delegation: DELEGATION_SCHEMA,
         affectedResources: AFFECTED_RESOURCES_SCHEMA,
       },
@@ -358,16 +404,24 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   },
   {
     name: "objectives_update_tertiary",
-    description: "Refine a draft Tertiary Sub-Objective while in 'pending' status.",
+    description:
+      "Update a Tertiary Sub-Objective (SO-N-TM). Before user approval, only 'pending' draft edits are allowed; after user approval in OpenCode, execution/closure status transitions with blocker and validationProof are allowed.",
     inputSchema: {
       type: "object",
       properties: {
         sessionID: { type: "string" },
         directory: DIRECTORY_PROP,
         protocolHash: PROTOCOL_HASH_PROP,
+        followHandoff: { type: "boolean" },
         id: { type: "string", description: "Tertiary Objective ID (e.g. SO-2-T1)." },
+        status: {
+          type: "string",
+          enum: ["pending", "exploring", "blocked", "resolved", "discarded", "cancelled"],
+        },
         title: { type: "string" },
         rationale: { type: "string" },
+        blocker: { type: "string" },
+        validationProof: { type: "string" },
         delegation: DELEGATION_SCHEMA,
       },
       required: ["sessionID", "id"],
@@ -484,7 +538,7 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_present_plan",
     description:
-      "Freeze the completed plan in 'presented_awaiting_confirmation' (approvedByUser: false) so the user can review, approve, and execute it inside OpenCode.",
+      "Freeze the completed plan in 'presented_awaiting_confirmation' (approvedByUser: false) so the user can review, approve, and execute it inside OpenCode (or approve without launching OpenCode's agent).",
     inputSchema: {
       type: "object",
       properties: {
@@ -494,6 +548,66 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
         reason: { type: "string", description: "Short summary note explaining the plan is ready for OpenCode review." },
       },
       required: ["sessionID"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "objectives_complete_primary",
+    description:
+      "Formally resolve and close an approved Primary Objective (PO) once all Secondary/Tertiary objectives, findings, options, DoD proofRefs, and mechanical compliance audit pass. Requires prior user approval in OpenCode (approvedByUser: true).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionID: { type: "string" },
+        directory: DIRECTORY_PROP,
+        protocolHash: PROTOCOL_HASH_PROP,
+        followHandoff: { type: "boolean" },
+        validationProof: {
+          type: "string",
+          description: "End-to-end verification proof demonstrating the Definition of Done was met.",
+        },
+        dodCriteria: { type: "array", items: DOD_CRITERION_SCHEMA },
+        dodProofs: {
+          type: "object",
+          description: "Map of DoD criterion ID to proofRef string, e.g. { 'D1': 'bun test -> PASS' }.",
+        },
+        title: { type: "string" },
+        definitionOfDone: { type: "string" },
+      },
+      required: ["sessionID"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "objectives_post_message",
+    description:
+      "Publish an assistant/agent message (NEVER a user message) into the target OpenCode session so a user watching that session in TUI or Web/Desktop sees live updates from the external AI without triggering OpenCode's LLM runner. Rejects with SESSION_BUSY if OpenCode is actively streaming.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionID: { type: "string", description: "Target OpenCode session ID." },
+        directory: DIRECTORY_PROP,
+        text: { type: "string", description: "Markdown message body authored by the external agent." },
+        agent: {
+          type: "string",
+          description: "Optional agent label shown in the message footer (default: 'external').",
+        },
+        model: {
+          type: "object",
+          description: "Optional model badge shown in the message footer (default: { providerID: 'mcp', id: 'external-agent' }).",
+          properties: {
+            providerID: { type: "string" },
+            id: { type: "string" },
+            variant: { type: "string" },
+          },
+          required: ["providerID", "id"],
+        },
+        followHandoff: {
+          type: "boolean",
+          description: "When true (default), follows Fresh Session handoffs via originSessionID.",
+        },
+      },
+      required: ["sessionID", "text"],
     },
     annotations: { readOnlyHint: false },
   },
@@ -856,6 +970,34 @@ export async function createObjectivesMcpServer(
       return jsonToolResult(report, !report.found)
     }
 
+    if (name === "objectives_post_message") {
+      if (!adapter.postMessage) {
+        return errorToolResult("UNAVAILABLE", "Posting assistant messages is not available on this server.")
+      }
+      const sessionID = requireSessionID(args)
+      if (!sessionID) return errorToolResult("INVALID_SESSION_ID", "'sessionID' is required.")
+      const text = readNonEmptyString(args.text)
+      if (!text) return errorToolResult("INVALID_ARGUMENT", "'text' is required and must be non-empty.")
+      const agent = readNonEmptyString(args.agent)
+      const rawModel =
+        args.model && typeof args.model === "object" && !Array.isArray(args.model)
+          ? (args.model as Record<string, unknown>)
+          : undefined
+      const providerID = readNonEmptyString(rawModel?.providerID)
+      const modelId = readNonEmptyString(rawModel?.id)
+      const variant = readNonEmptyString(rawModel?.variant)
+      const model = providerID && modelId ? { providerID, id: modelId, ...(variant ? { variant } : {}) } : undefined
+      const followHandoff = typeof args.followHandoff === "boolean" ? args.followHandoff : true
+      const posted = await adapter.postMessage(directory, {
+        sessionID,
+        text,
+        ...(agent ? { agent } : {}),
+        ...(model ? { model } : {}),
+        followHandoff,
+      })
+      return jsonToolResult(posted, !posted.ok)
+    }
+
     // --- Gateway Proxy Tools: Skills, Instructions, Downstream MCPs ---
     if (name === "opencode_skills_list") {
       if (!adapter.listSkills) return errorToolResult("UNAVAILABLE", "Skills proxy is not available on this server.")
@@ -1049,7 +1191,13 @@ export async function createObjectivesMcpServer(
     }
 
     const payload = extractPlanningPayload(args)
-    const result = await adapter.applyPlanningAction(directory, { sessionID, action, payload })
+    const followHandoff = typeof args.followHandoff === "boolean" ? args.followHandoff : undefined
+    const result = await adapter.applyPlanningAction(directory, {
+      sessionID,
+      action,
+      payload,
+      ...(followHandoff !== undefined ? { followHandoff } : {}),
+    })
     return jsonToolResult(result, !result.ok)
   })
 
@@ -1156,7 +1304,7 @@ function requireSessionID(args: Record<string, unknown>): string | undefined {
 function extractPlanningPayload(args: Record<string, unknown>): Record<string, unknown> {
   const payload: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(args)) {
-    if (key === "sessionID" || key === "directory" || key === "protocolHash") continue
+    if (key === "sessionID" || key === "directory" || key === "protocolHash" || key === "followHandoff") continue
     if (value !== undefined) payload[key] = value
   }
   return payload

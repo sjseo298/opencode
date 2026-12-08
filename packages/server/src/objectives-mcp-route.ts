@@ -1,3 +1,4 @@
+import { Bus } from "@opencode/core/bus"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
@@ -8,13 +9,20 @@ import {
   type ObjectivesMcpDownstreamResource,
   type ObjectivesMcpDownstreamServer,
   type ObjectivesMcpDownstreamTool,
+  type ObjectivesMcpPostMessageInput,
+  type ObjectivesMcpPostMessageOutput,
   type ObjectivesMcpSessionSummary,
   type ObjectivesMcpSkillSummary,
 } from "@opencode/core/mcp/objectives-server"
 import { Rpc } from "@opencode/core/rpc"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { Skill } from "@opencode/core/skill"
+import { Agent } from "@opencode/schema/agent"
+import { Model } from "@opencode/schema/model"
+import { Money } from "@opencode/schema/money"
 import {
   ObjectivesExternalRpc,
   type ObjectivesExternalActionOutput,
@@ -22,6 +30,9 @@ import {
   type ObjectivesExternalReportOutput,
   type ObjectivesExternalStatusOutput,
 } from "@opencode/schema/objectives"
+import { Provider } from "@opencode/schema/provider"
+import { NonNegativeInt } from "@opencode/schema/schema"
+import { SessionID } from "@opencode/schema/session-id"
 import { Skill as SkillSchema } from "@opencode/schema/skill"
 import { DateTime, Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -47,10 +58,40 @@ const MAX_TRACKED_CLIENTS = 256
 export const ObjectivesMcpRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const authConfig = yield* ServerAuth.Config
+    const bus = yield* Bus.Service
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.Service
     const runtimeContext = yield* Effect.context<never>()
     const acknowledgedClients = new Map<string, string>()
+
+    const isSessionActive = (sessionID: SessionID): Promise<boolean> =>
+      Effect.runPromiseWith(runtimeContext)(sessions.active.pipe(Effect.map((set) => set.has(sessionID))))
+
+    const resolveTargetSessionID = async (
+      directory: string,
+      requestedSessionID: string,
+      followHandoff: boolean,
+    ): Promise<string> => {
+      if (!followHandoff) return requestedSessionID
+      const listed = await Effect.runPromiseWith(runtimeContext)(
+        sessions.list({ directory: AbsolutePath.make(directory), limit: 200 }),
+      ).catch(() => undefined)
+      if (!listed) return requestedSessionID
+      const visited = new Set<string>([requestedSessionID])
+      let cursor = requestedSessionID
+      while (true) {
+        const child = listed.data.find((entry) => {
+          if (visited.has(entry.id)) return false
+          const obj = entry.metadata?.objectives
+          if (!obj || typeof obj !== "object") return false
+          return (obj as Record<string, unknown>).originSessionID === cursor
+        })
+        if (!child) break
+        visited.add(child.id)
+        cursor = child.id
+      }
+      return cursor
+    }
 
     const runInLocation = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>): Promise<A> => {
       const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
@@ -86,10 +127,128 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
         )
         return summarizeSession(created)
       },
-      applyPlanningAction: (directory, input) =>
-        callRpc<ObjectivesExternalActionOutput>(directory, "applyPlanningAction", input),
+      applyPlanningAction: async (directory, input) => {
+        if (input.action !== "audit") {
+          const targetID = await resolveTargetSessionID(directory, input.sessionID, input.followHandoff !== false)
+          const active = await isSessionActive(SessionID.make(targetID))
+          if (active) {
+            return {
+              ok: false,
+              sessionID: targetID,
+              message:
+                `Session ${targetID} is currently executing in OpenCode. Wait until it becomes idle before mutating objectives via MCP.`,
+              error: "SESSION_BUSY",
+            }
+          }
+        }
+        return callRpc<ObjectivesExternalActionOutput>(directory, "applyPlanningAction", input)
+      },
       getStatus: (directory, input) => callRpc<ObjectivesExternalStatusOutput>(directory, "getStatus", input),
       exportReport: (directory, input) => callRpc<ObjectivesExternalReportOutput>(directory, "exportReport", input),
+      postMessage: async (directory, input: ObjectivesMcpPostMessageInput): Promise<ObjectivesMcpPostMessageOutput> => {
+        const targetSessionID = await resolveTargetSessionID(
+          directory,
+          input.sessionID,
+          input.followHandoff !== false,
+        )
+        const sessionID = SessionID.make(targetSessionID)
+        const exists = await Effect.runPromiseWith(runtimeContext)(
+          sessions.get(sessionID).pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          ),
+        )
+        if (!exists) {
+          return {
+            ok: false,
+            sessionID: targetSessionID,
+            message: `Session ${targetSessionID} was not found.`,
+            error: "NOT_FOUND",
+          }
+        }
+        const active = await isSessionActive(sessionID)
+        if (active) {
+          return {
+            ok: false,
+            sessionID: targetSessionID,
+            message:
+              `Session ${targetSessionID} is currently streaming in OpenCode. Retry once the session is idle so the external agent message does not interrupt the active step.`,
+            error: "SESSION_BUSY",
+          }
+        }
+        const assistantMessageID = SessionMessage.ID.create()
+        const agentName = input.agent?.trim() || "external"
+        const agent = Agent.ID.make(agentName)
+        const providerID = input.model?.providerID?.trim() || "mcp"
+        const modelID = input.model?.id?.trim() || "external-agent"
+        const variant = input.model?.variant?.trim() || undefined
+        const model = Model.Ref.make({
+          providerID: Provider.ID.make(providerID),
+          id: Model.ID.make(modelID),
+          ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
+        })
+        const metadata = {
+          source: "external_mcp",
+          author: agentName,
+        }
+        const started = NonNegativeInt.make(Date.now())
+        const ordinal = NonNegativeInt.make(0)
+        await Effect.runPromiseWith(runtimeContext)(
+          bus.publishAll([
+            [
+              SessionEvent.Step.Started,
+              {
+                sessionID,
+                assistantMessageID,
+                agent,
+                model,
+                started,
+              },
+              { metadata },
+            ],
+            [
+              SessionEvent.Text.Started,
+              {
+                sessionID,
+                assistantMessageID,
+                ordinal,
+              },
+            ],
+            [
+              SessionEvent.Text.Ended,
+              {
+                sessionID,
+                assistantMessageID,
+                ordinal,
+                text: input.text,
+              },
+            ],
+            [
+              SessionEvent.Step.Ended,
+              {
+                sessionID,
+                assistantMessageID,
+                finish: "stop",
+                cost: Money.USD.make(0),
+                tokens: {
+                  input: 0,
+                  output: 0,
+                  reasoning: 0,
+                  cache: { read: 0, write: 0 },
+                },
+              },
+            ],
+          ]),
+        )
+        return {
+          ok: true,
+          sessionID: targetSessionID,
+          messageID: assistantMessageID,
+          agent: agentName,
+          model: { providerID, id: modelID, ...(variant ? { variant } : {}) },
+          message: `Assistant message ${assistantMessageID} published to session ${targetSessionID}.`,
+        }
+      },
       listSkills: (directory) =>
         runInLocation(
           directory,
@@ -310,6 +469,6 @@ const fromWebResponse = Effect.fnUntraced(function* (response: Response) {
 })
 
 export const objectivesMcpRouteLayer = (
-  services: Layer.Layer<LocationServiceMap.Service | Session.Service>,
+  services: Layer.Layer<Bus.Service | LocationServiceMap.Service | Session.Service>,
   auth: Layer.Layer<ServerAuth.Config>,
 ) => ObjectivesMcpRoute.pipe(Layer.provide(services), Layer.provide(auth))

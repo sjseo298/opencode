@@ -34,6 +34,7 @@ export type PlanApprovalAction =
   | "same_session"
   | "same_session_compact"
   | "same_session_keep_full"
+  | "approve_only"
   | "back"
   | "refine_plan"
   | "revoke_approval"
@@ -335,8 +336,15 @@ export function DialogPlanApproval(props: {
         description: "Descongela la ejecución en este hilo y arranca SO-1.",
       },
       {
-        action: "refine_plan",
+        action: "approve_only",
         key: "3",
+        title: "✅ Aprobar sin Lanzar Agente (Ejecución Externa / MCP)",
+        description:
+          "Marca el plan como aprobado sin iniciar el agente de OpenCode. Permite que un agente externo (MCP) actualice y cierre el plan, o retomar manualmente cuando quieras.",
+      },
+      {
+        action: "refine_plan",
+        key: "4",
         title: "✏️ Solicitar Ajustes / Refinar el Plan",
         description: "Cierra el diálogo para escribir correcciones al agente en modo borrador.",
       },
@@ -410,6 +418,51 @@ export function DialogPlanApproval(props: {
       } catch (err) {
         setPending(false)
         toast.show({ message: errorMessage(err), variant: "error", duration: 5000 })
+      }
+      return
+    }
+
+    if (choice === "approve_only") {
+      try {
+        const rpc = client.api.rpc(ObjectivesHandoffRpc)
+        const loc = data.session.get(props.sessionID)?.location ?? location.ref
+        const selected = selectedModelRef()
+        const switchingModel = Boolean(selected && modelChanged())
+        const result = await rpc.approveAndHandoff(
+          {
+            sessionID: props.sessionID,
+            mode: "approve_only",
+            ...(selected && switchingModel
+              ? {
+                  executionModel: {
+                    providerID: selected.providerID,
+                    id: selected.id,
+                    ...(selected.variant ? { variant: selected.variant } : {}),
+                  },
+                }
+              : {}),
+          },
+          { location: loc },
+        )
+        if (!result.ok) {
+          setPending(false)
+          toast.show({
+            message: result.error ?? "No se pudo aprobar el plan.",
+            variant: "error",
+            duration: 6000,
+          })
+          return
+        }
+        dialog.clear()
+        toast.show({
+          message:
+            "✅ Plan aprobado sin lanzar agente. Listo para ejecución externa (MCP) o para continuar manualmente.",
+          variant: "success",
+          duration: 5000,
+        })
+      } catch (err) {
+        setPending(false)
+        toast.show({ message: errorMessage(err), variant: "error", duration: 6000 })
       }
       return
     }
@@ -658,6 +711,15 @@ export function DialogPlanApproval(props: {
         group: "Dialog",
         run: () => {
           const opt = options()[2]
+          if (opt) handleSelect(opt.action)
+        },
+      },
+      {
+        bind: "4",
+        title: "Select option 4",
+        group: "Dialog",
+        run: () => {
+          const opt = options()[3]
           if (opt) handleSelect(opt.action)
         },
       },

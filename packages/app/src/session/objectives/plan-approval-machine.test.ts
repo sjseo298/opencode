@@ -71,6 +71,47 @@ describe("plan-approval-machine", () => {
     expect(failed.effects).toEqual([{ type: "toast.error", message: "network error" }])
   })
 
+  test("approve_only submits approve_only.run without context sub-step and closes with approve_only toast", () => {
+    const initial = createPlanApprovalState()
+    const model = { providerID: "anthropic", id: "claude-sonnet-4-5" }
+
+    const selected = transitionPlanApproval(initial, {
+      type: "action.selected",
+      action: "approve_only",
+      sessionID: "ses_1",
+      model,
+    })
+
+    expect(selected.state).toEqual({
+      status: "submitting",
+      attempt: 1,
+      activeIndex: 0,
+      step: "main",
+      action: "approve_only",
+      sessionID: "ses_1",
+    })
+    expect(selected.effects).toEqual([
+      {
+        type: "approve_only.run",
+        attempt: 1,
+        sessionID: "ses_1",
+        timeoutMs: PLAN_APPROVAL_TIMEOUT_MS,
+        model,
+      },
+    ])
+
+    const done = transitionPlanApproval(selected.state, {
+      type: "approve_only.succeeded",
+      attempt: 1,
+    })
+
+    expect(done.state).toEqual({ status: "closed", attempt: 1, activeIndex: 0 })
+    expect(done.effects).toEqual([
+      { type: "dialog.close" },
+      { type: "toast.show", kind: "approve_only" },
+    ])
+  })
+
   test("same_session enters context sub-step defaulting to compact, supports keep_full and back, and preserves execution model", () => {
     const initial = createPlanApprovalState()
     const model = { providerID: "anthropic", id: "claude-sonnet-4-5", variant: "high" }

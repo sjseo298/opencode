@@ -365,4 +365,16 @@ export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   metadataKey: string = model.providerID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey))
+): Message[] => {
+  const translated = messages.flatMap((message) => toLLMMessage(message, model, metadataKey))
+  const firstConversationalIndex = translated.findIndex((message) => message.role !== "system")
+  if (firstConversationalIndex < 0 || translated[firstConversationalIndex]?.role !== "assistant") return translated
+  const firstSource = messages.find((message) => message.id === translated[firstConversationalIndex]?.id)
+  if (firstSource?.type !== "assistant" || firstSource.metadata?.source !== "external_mcp") return translated
+  // Strict providers (Anthropic, Gemini, Bedrock) require conversation history to open with a user turn.
+  const anchor = Message.make({
+    role: "user",
+    content: "[External MCP session context: the following agent update(s) were published prior to user takeover.]",
+  })
+  return [...translated.slice(0, firstConversationalIndex), anchor, ...translated.slice(firstConversationalIndex)]
+}
