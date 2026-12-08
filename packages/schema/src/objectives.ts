@@ -409,6 +409,128 @@ export const ObjectivesHandoffRpc = Rpc.define({
   events: {},
 })
 
+export const ObjectivesExternalActionSchema = Schema.Literals([
+  "set_primary",
+  "update_primary",
+  "add_secondary",
+  "update_secondary",
+  "add_tertiary",
+  "update_tertiary",
+  "add_finding",
+  "update_finding",
+  "add_option",
+  "update_option",
+  "update_dod",
+  "present_plan",
+  "audit",
+]).annotate({ identifier: "ObjectivesView.ExternalAction" })
+
+export type ObjectivesExternalAction = typeof ObjectivesExternalActionSchema.Type
+
+export const ObjectivesExternalGuideInputSchema = Schema.Struct({}).annotate({
+  identifier: "ObjectivesView.ExternalGuideInput",
+})
+
+export const ObjectivesExternalGuideOutputSchema = Schema.Struct({
+  protocolVersion: Schema.String,
+  protocolHash: Schema.String,
+  title: Schema.String,
+  summary: Schema.String,
+  guideMarkdown: Schema.String,
+  allowedPlanningActions: Schema.Array(Schema.String),
+  blockedExecutionActions: Schema.Array(Schema.String),
+}).annotate({ identifier: "ObjectivesView.ExternalGuideOutput" })
+
+export type ObjectivesExternalGuideOutput = typeof ObjectivesExternalGuideOutputSchema.Type
+
+export const ObjectivesExternalActionInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+  action: ObjectivesExternalActionSchema,
+  payload: optional(Schema.Record(Schema.String, Schema.Unknown)),
+}).annotate({ identifier: "ObjectivesView.ExternalActionInput" })
+
+export type ObjectivesExternalActionInput = typeof ObjectivesExternalActionInputSchema.Type
+
+export const ObjectivesExternalActionOutputSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  sessionID: Schema.String,
+  status: optional(Schema.String),
+  approvedByUser: optional(Schema.Boolean),
+  message: Schema.String,
+  tree: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  audit: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  error: optional(Schema.String),
+}).annotate({ identifier: "ObjectivesView.ExternalActionOutput" })
+
+export type ObjectivesExternalActionOutput = typeof ObjectivesExternalActionOutputSchema.Type
+
+export const ObjectivesExternalStatusInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+  followHandoff: optional(Schema.Boolean),
+}).annotate({ identifier: "ObjectivesView.ExternalStatusInput" })
+
+export type ObjectivesExternalStatusInput = typeof ObjectivesExternalStatusInputSchema.Type
+
+export const ObjectivesExternalStatusOutputSchema = Schema.Struct({
+  found: Schema.Boolean,
+  requestedSessionID: Schema.String,
+  resolvedSessionID: Schema.String,
+  handedOffToSessionID: optional(Schema.String),
+  lineage: Schema.Array(Schema.String),
+  sessionTitle: optional(Schema.String),
+  status: optional(Schema.String),
+  approvedByUser: optional(Schema.Boolean),
+  tree: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  audit: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  summary: Schema.String,
+}).annotate({ identifier: "ObjectivesView.ExternalStatusOutput" })
+
+export type ObjectivesExternalStatusOutput = typeof ObjectivesExternalStatusOutputSchema.Type
+
+export const ObjectivesExternalReportOutputSchema = Schema.Struct({
+  found: Schema.Boolean,
+  requestedSessionID: Schema.String,
+  resolvedSessionID: Schema.String,
+  handedOffToSessionID: optional(Schema.String),
+  lineage: Schema.Array(Schema.String),
+  sessionTitle: optional(Schema.String),
+  status: optional(Schema.String),
+  approvedByUser: optional(Schema.Boolean),
+  projectionMarkdown: Schema.String,
+  tree: optional(Schema.Record(Schema.String, Schema.Unknown)),
+  audit: optional(Schema.Record(Schema.String, Schema.Unknown)),
+}).annotate({ identifier: "ObjectivesView.ExternalReportOutput" })
+
+export type ObjectivesExternalReportOutput = typeof ObjectivesExternalReportOutputSchema.Type
+
+/**
+ * Canonical RPC for external planning clients (MCP stdio & Streamable HTTP) to read the live
+ * Objectives Protocol specification, author draft plans for OpenCode to approve & execute,
+ * and inspect execution status/reports (including Fresh Session handoff lineage).
+ */
+export const ObjectivesExternalRpc = Rpc.define({
+  id: "objectives.external",
+  methods: {
+    getGuide: {
+      input: Schema.toStandardSchemaV1(ObjectivesExternalGuideInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesExternalGuideOutputSchema),
+    },
+    applyPlanningAction: {
+      input: Schema.toStandardSchemaV1(ObjectivesExternalActionInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesExternalActionOutputSchema),
+    },
+    getStatus: {
+      input: Schema.toStandardSchemaV1(ObjectivesExternalStatusInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesExternalStatusOutputSchema),
+    },
+    exportReport: {
+      input: Schema.toStandardSchemaV1(ObjectivesExternalStatusInputSchema),
+      output: Schema.toStandardSchemaV1(ObjectivesExternalReportOutputSchema),
+    },
+  },
+  events: {},
+})
+
 export function buildReplanHandoffPrompt(input: {
   reason: string
   userRequest: string

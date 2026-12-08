@@ -8,6 +8,7 @@ import {
   isExplicitNewPlanPrompt,
   isObjectivesExecutionPhase,
   normalizeModelVariant,
+  ObjectivesExternalRpc,
   ObjectivesHandoffRpc,
   readPendingReplanRequest,
   readSessionRoleModels,
@@ -7144,6 +7145,30 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
         },
         async cancelReplan(input: { sessionID: string }) {
           return cancelMechanicalReplan(input.sessionID, ctx)
+        },
+      },
+    )
+
+    // Register external planning & inspection RPC used by the Objectives MCP server (stdio + Streamable HTTP)
+    const externalObjectives = await import("./objectives-external.js")
+    await (ctx as { rpc?: { register?: (def: unknown, handlers: unknown) => Promise<unknown> | unknown } }).rpc?.register?.(
+      ObjectivesExternalRpc,
+      {
+        async getGuide() {
+          return externalObjectives.buildExternalProtocolGuide()
+        },
+        async applyPlanningAction(input: {
+          sessionID: string
+          action: Parameters<typeof externalObjectives.executeExternalPlanningAction>[0]["action"]
+          payload?: Record<string, unknown>
+        }) {
+          return externalObjectives.executeExternalPlanningAction(input, ctx as never)
+        },
+        async getStatus(input: { sessionID: string; followHandoff?: boolean }) {
+          return externalObjectives.getExternalObjectivesStatus(input, ctx as never)
+        },
+        async exportReport(input: { sessionID: string; followHandoff?: boolean }) {
+          return externalObjectives.exportExternalObjectivesReport(input, ctx as never)
         },
       },
     )

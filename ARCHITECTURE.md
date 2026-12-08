@@ -228,6 +228,20 @@ Para evitar invocaciones involuntarias a APIs pagas/remotas cuando existe genera
 - **Paridad YOLO en TUI y Web/Desktop (`packages/tui/src/routes/session/index.tsx`, `packages/app/src/session/requests/{auto-approve.ts,model.ts}`)**:
   - En modo interactivo (`remote_policy: "ask"`), el bloqueo usa `Form.Service` (`kind: "question"`) con `metadata.autoApproveAnswer: { decision: "approve_remote_once" }`. Cuando YOLO está activo, TUI y Web auto-aprueban ese formulario sin bloquear, manteniendo intactas las preguntas normales de `QuestionTool`.
 
+### 6.4 Exposición MCP del Protocolo de Objetivos (`stdio` + Streamable HTTP)
+
+Para permitir que clientes/CLIs externos realicen la fase de investigación y planeación contra OpenCode —dejando el plan congelado y listo para aprobación/ejecución dentro de OpenCode— y posteriormente inspeccionen el resultado implementado sin duplicar documentación ni skills:
+
+- **Contrato único en `@opencode/schema` (`packages/schema/src/objectives.ts`)**: `ObjectivesExternalRpc` (`id: "objectives.external"`) expone `getGuide`, `applyPlanningAction`, `getStatus` y `exportReport`.
+- **Motor externo y documentación viva en Core (`packages/core/src/plugin/builtin/objectives-external.ts`, registrado en `hierarchical-objectives.ts`)**:
+  - `buildExternalProtocolGuide()` genera en vivo la especificación normativa directamente desde `PROTOCOLO_OBJETIVOS_INSTRUCTIONS` y `objectives-model.ts`, devolviendo `protocolVersion` y `protocolHash` SHA-256.
+  - `executeExternalPlanningAction()` reutiliza el motor de `hierarchical-objectives.ts` restringido a acciones de planeación en borrador (`approvedByUser: false`, `unattended: false`); rechaza mecánicamente transiciones de ejecución (`EXECUTION_TRANSITION_BLOCKED`) y mutaciones sobre sesiones ya aprobadas (`EXECUTION_OWNED_BY_OPENCODE`), sincronizando cada cambio a `session.metadata.objectives` (visible en vivo por SSE en TUI y Web/Desktop).
+  - `getExternalObjectivesStatus()` y `exportExternalObjectivesReport()` siguen automáticamente el linaje de *Fresh Session* (`originSessionID`) para que una consulta con el `sessionID` original devuelva el progreso real, `validationProof`, `dodCriteria.proofRef`, auditoría y proyección `EXPLORATION`.
+- **Servidor MCP compartido (`packages/core/src/mcp/objectives-server.ts`)**: expone `instructions` en `initialize`, el recurso `objectives://protocol/guide`, la herramienta `objectives_get_protocol_guide`, gestión de sesiones, herramientas incrementales de planeación e inspección, protegidas por un **gate mecánico *read-before-write*** (`READ_BEFORE_WRITE_REQUIRED`) que exige leer la guía viva (y enviar su `protocolHash` en HTTP stateless) antes de escribir.
+- **Doble transporte**:
+  - **Streamable HTTP (`packages/server/src/objectives-mcp-route.ts`, montado en `packages/server/src/routes.ts`)**: `POST/GET/DELETE /api/experimental/mcp/objectives`, protegido por `ServerAuth` y sin bloquear por activación de plugins.
+  - **Stdio CLI (`packages/cli/src/commands/handlers/mcp/serve.ts`, comando `opencode mcp serve`)**: se conecta automáticamente al servidor local vía `ServerConnection.resolve` + `@opencode/client` y espera la carga de plugins del lado cliente (`waitForPlugins`).
+
 ---
 
 ## 7. Build, checks y tests
@@ -263,6 +277,7 @@ Para evitar invocaciones involuntarias a APIs pagas/remotas cuando existe genera
 | ¿Dónde está la extensión por plugins/MCP? | `packages/plugin/src/*`; `core/src/{plugin.ts,tool/,agent.ts,mcp/}` |
 | ¿Cómo funciona la cuota de Alibaba Token Plan en footer? | `packages/schema/src/{alibaba-usage.ts,config/alibaba.ts}`; `packages/core/src/plugin/builtin/alibaba-usage.ts`; `packages/tui/src/feature-plugins/prompt/footer.tsx`; `packages/app/src/composer/status-footer.tsx` |
 | ¿Cómo funciona el bloqueo mecánico de imágenes/videos remotos? | `packages/schema/src/media-gate.ts`; `packages/core/src/tool/media-remote-gate.ts`; `packages/core/src/tool/plugin/{image-generate,video-generate}.ts`; `packages/tui/src/routes/session/index.tsx`; `packages/app/src/session/requests/auto-approve.ts` |
+| ¿Cómo se expone el Protocolo de Objetivos vía MCP? | `packages/schema/src/objectives.ts` (`ObjectivesExternalRpc`); `packages/core/src/plugin/builtin/objectives-external.ts`; `packages/core/src/mcp/objectives-server.ts`; `packages/server/src/objectives-mcp-route.ts`; `packages/cli/src/commands/handlers/mcp/serve.ts` |
 | ¿Orden de builds y tareas CI? | `turbo.json`; scripts en `package.json` raíz |
 
 ---

@@ -796,6 +796,23 @@ opencode --objectives-max-actions-without-sync 20 --objectives-repeated-action-t
 opencode run --objectives-config ./session-objectives.json "Execute migration plan"
 ```
 
+### 11.4 External Planning & Post-Execution Review via MCP (`stdio` + Streamable HTTP)
+
+OpenCode exposes the Protocolo de Objetivos as an **MCP server** so external CLIs (e.g., Claude Code, Codex, Gemini CLI, Cursor) can perform research and populate a session with a complete, grounded plan that the user then approves and executes inside OpenCode — and later inspect the implemented plan and validation proofs:
+
+- **Single Source of Truth & Mechanical Read-Before-Write Gate**:
+  - The MCP server dynamically serves the live authoritative specification from OpenCode Core (`PROTOCOLO_OBJETIVOS_INSTRUCTIONS` + `objectives-model.ts`) via both resource `objectives://protocol/guide` and tool `objectives_get_protocol_guide`, returning a `protocolVersion` and SHA-256 `protocolHash`.
+  - External clients do **not** maintain separate skills or local copies of the protocol. Any planning write tool called before reading the live guide (or without the current `protocolHash` on stateless HTTP) is mechanically rejected with `READ_BEFORE_WRITE_REQUIRED`.
+- **Strict Control Boundary (Planning & Inspection Only)**:
+  - Allowed external tools: `objectives_get_protocol_guide`, `objectives_list_sessions`, `objectives_create_session`, `objectives_set_primary`, `objectives_update_primary`, `objectives_add_secondary`, `objectives_update_secondary`, `objectives_add_tertiary`, `objectives_update_tertiary`, `objectives_add_finding`, `objectives_update_finding`, `objectives_add_option`, `objectives_update_option`, `objectives_update_dod`, `objectives_present_plan`, `objectives_audit`, `objectives_get_status`, `objectives_export_report`.
+  - Execution & approval actions (`resume_plan`, `approve_plan`, `handoff_plan`, `complete_primary`, `request_replan`) are **never exposed**. Transitions out of `pending` (`EXECUTION_TRANSITION_BLOCKED`) and writes to already-approved sessions (`EXECUTION_OWNED_BY_OPENCODE`) are mechanically rejected.
+  - Calling `objectives_present_plan` freezes the tree in `presented_awaiting_confirmation` (`approvedByUser: false`) and syncs `session.metadata.objectives` over SSE so OpenCode's TUI and Web/Desktop immediately show the plan and `DialogPlanApproval`.
+- **Automatic Fresh Session Lineage Resolution**:
+  - When the user approves the plan in OpenCode using *Fresh Session*, `objectives_get_status` and `objectives_export_report` automatically follow `originSessionID` from the original planning session to the child execution session, returning full `lineage`, `validationProof`, `dodCriteria.proofRef`, compliance `audit`, and the canonical `EXPLORATION`-style markdown projection.
+- **Dual Transports**:
+  - **Stdio (`opencode mcp serve [--directory <path>]`)**: `packages/cli/src/commands/handlers/mcp/serve.ts` (connects to the local OpenCode server via `ServerConnection.resolve` + `@opencode/client`).
+  - **Streamable HTTP (`/api/experimental/mcp/objectives`)**: `packages/server/src/objectives-mcp-route.ts` (protected by `ServerAuth`).
+
 ---
 
 ## 12. Quick Reference & Anti-Pattern Matrix
