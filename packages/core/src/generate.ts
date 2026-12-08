@@ -205,9 +205,15 @@ export const layer = Layer.effect(
         .resolveImage(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
+      const rawPrompts = input.providerOptions?.prompts
+      const promptCount = Array.isArray(rawPrompts) && rawPrompts.length > 0 ? rawPrompts.length : 1
+      const perImageMinutes = Option.isSome(configOption)
+        ? readImageTimeoutPerImageMinutes(yield* configOption.value.entries())
+        : 5
+      // Local SD backends (e.g. llamacpp) don't send HTTP headers until all diffusion steps and VAE decode finish.
+      // Scale timeout linearly with prompt count (+ 2 min model-load grace) while preserving a 30-min floor for single large images.
+      const timeoutMs = Math.max(1_800_000, (promptCount * perImageMinutes + 2) * 60_000)
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
-      // Local SD backends (e.g. llamacpp) don't send HTTP headers until all diffusion steps and VAE decode finish,
-      // which routinely exceeds the 5-minute default header timeout; align with ImageGenerateTool's 30-minute budget.
       const response = yield* ai.image
         .generate({
           model,
@@ -217,7 +223,7 @@ export const layer = Layer.effect(
           aspect: input.aspect,
           resolution: input.resolution,
           native: input.providerOptions,
-          http: { timeout: { headers: 1_800_000, total: 1_800_000 } },
+          http: { timeout: { headers: timeoutMs, total: timeoutMs } },
         })
         .pipe(
           Effect.provideService(AI.Service, llm),
@@ -346,6 +352,19 @@ export const layer = Layer.effect(
 // Provider metadata may hold undefined fields, which the JSON response schema rejects.
 function plainJson(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value))
+}
+
+function readImageTimeoutPerImageMinutes(entries: readonly { readonly type: string; readonly info?: { readonly experimental?: { readonly image_generate?: unknown } } }[]): number {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]
+    if (entry.type !== "document") continue
+    const cfg = entry.info?.experimental?.image_generate
+    if (cfg && typeof cfg === "object" && "timeout_per_image_minutes" in cfg) {
+      const value = (cfg as { timeout_per_image_minutes?: unknown }).timeout_per_image_minutes
+      if (typeof value === "number" && Number.isInteger(value) && value >= 1) return value
+    }
+  }
+  return 5
 }
 
 function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: ModelResolver.Error) {

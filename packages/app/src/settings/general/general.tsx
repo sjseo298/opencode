@@ -978,6 +978,28 @@ export const MediaGenerationSettingsSection: Component<{
     })),
   )
 
+  const batchPromptOptions = createMemo(() => {
+    const current = props.controller.current().image_max_batch_prompts
+    const base = [1, 2, 4, 6, 8, 12, 16, 24, 32]
+    const values = base.includes(current) ? base : [...base, current].sort((a, b) => a - b)
+
+    return values.map((v) => ({
+      value: v,
+      label: `${v} prompt${v === 1 ? "" : "s"}${v === 8 ? " (default)" : ""}`,
+    }))
+  })
+
+  const imageTimeoutOptions = createMemo(() => {
+    const current = props.controller.current().image_timeout_per_image_minutes
+    const base = [2, 3, 5, 10, 15, 20, 30, 60]
+    const values = base.includes(current) ? base : [...base, current].sort((a, b) => a - b)
+
+    return values.map((v) => ({
+      value: v,
+      label: `${v} min/img${v === 5 ? " (default)" : ""}`,
+    }))
+  })
+
   const runDescription = () => {
     const current = status()
 
@@ -1042,6 +1064,43 @@ export const MediaGenerationSettingsSection: Component<{
               onChange={(checked) => props.controller.update("image_local_only", checked)}
             />
           </div>
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.mediaGeneration.row.imageMaxBatchPrompts.title")}
+          description={language.t("settings.mediaGeneration.row.imageMaxBatchPrompts.description")}
+        >
+          <Select
+            data-action="settings-media-image-max-batch-prompts"
+            options={batchPromptOptions()}
+            current={
+              batchPromptOptions().find((option) => option.value === props.controller.current().image_max_batch_prompts) ??
+              batchPromptOptions()[4]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(option) => String(option.value)}
+            label={(option) => option.label}
+            onSelect={(option) => option && props.controller.update("image_max_batch_prompts", option.value)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.mediaGeneration.row.imageTimeoutPerImage.title")}
+          description={language.t("settings.mediaGeneration.row.imageTimeoutPerImage.description")}
+        >
+          <Select
+            data-action="settings-media-image-timeout-per-image"
+            options={imageTimeoutOptions()}
+            current={
+              imageTimeoutOptions().find(
+                (option) => option.value === props.controller.current().image_timeout_per_image_minutes,
+              ) ?? imageTimeoutOptions()[2]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(option) => String(option.value)}
+            label={(option) => option.label}
+            onSelect={(option) => option && props.controller.update("image_timeout_per_image_minutes", option.value)}
+          />
         </SettingsRow>
         <SettingsRow
           title={language.t("settings.mediaGeneration.row.videoLocalOnly.title")}

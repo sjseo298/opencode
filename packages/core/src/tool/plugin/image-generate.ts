@@ -32,8 +32,9 @@ import { collectBoundedResponseBody } from "../http-body.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
+export const DEFAULT_MAX_BATCH_PROMPTS = 8
+export const DEFAULT_TIMEOUT_PER_IMAGE_MINUTES = 5
 const DOWNLOAD_TIMEOUT = Duration.seconds(30)
-const GENERATE_TIMEOUT = Duration.minutes(30)
 
 /** The completion notice for a background image job, tagged with its job ID like `<background-result kind="shell" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
@@ -54,7 +55,7 @@ export const description = [
   "- Edit an existing image (or use style/subject references): PASS `images` with 1-8 local file paths or http(s) URLs (routes to /images/edits) and choose an edit-capable/edit model (e.g. an `*-edit*` model on llamacpp).",
   "You MUST always pass `model` explicitly (`providerID/modelID` or `providerID/modelID#variant`) so you consciously know which local or remote AI model you are invoking. Look up available models first with the models tool using type: \"image\".",
   "Only call this when the user asks you to create or edit an image. If you think an image would help but the user didn't ask for one, ask them first instead of generating it.",
-  "Each call makes one image. For several images, call it once per image.",
+  "For a single image, pass `prompt`. For several distinct images (creation or multiple edits of the same input image), pass `prompts` (an array of prompts, up to the configured batch limit, default 8) in ONE call instead of calling the tool repeatedly — on local providers (llamacpp) this keeps sd-server loaded across the entire batch without unloading/reloading the chat model between images, and lets the user review all prompts in a single form.",
   "Set width and height together (e.g. both 512 or 768) when the user asks for an exact image size; OpenAI-compatible providers such as llamacpp honor it. Omitting both defaults to 1024x1024, which takes ~5-6 minutes on local SD — prefer 512x512 or 768x768 for faster local iterations unless the user asks for high resolution.",
   "Variation controls (diffusion equivalents of temperature): omit `seed` for a fresh random variation each call, or pass a specific `seed` to reproduce/vary deterministically; adjust `cfg_scale` (lower = more creative/varied, higher = stricter prompt adherence), `steps`, `negative_prompt`, `sampler_name`, and `strength` (0.0-1.0 for edits).",
   "It runs in the background: the call starts a job and returns right away, and you are notified automatically when the image is saved, with its path. Never poll, sleep, or check for the file while you wait.",
@@ -63,9 +64,15 @@ export const description = [
 ].join("\n")
 
 export const Input = Schema.Struct({
-  prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))).annotate({
     description:
-      "What to create, or for edits, what to change. Be specific about subject, style, composition and any text that should appear in the image.",
+      "What to create, or for edits, what to change (for a single image). Omit when passing `prompts` for a multi-prompt batch. Be specific about subject, style, composition and any text that should appear in the image.",
+  }),
+  prompts: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+  ).annotate({
+    description:
+      "Multiple distinct prompts to generate or edit in a single batch call (default max 8, configurable in settings). Preferred over multiple separate tool calls, especially on local providers (llamacpp) so the image model stays loaded across all prompts.",
   }),
   images: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
@@ -352,6 +359,22 @@ export const Plugin = {
             Effect.gen(function* () {
               if ((input.width === undefined) !== (input.height === undefined))
                 return yield* new ToolFailure({ message: "Set width and height together (e.g. both 512 for 512x512)." })
+              const entries = yield* config.entries()
+              const maxBatchPrompts = configuredMaxBatchPrompts(entries)
+              const timeoutPerImageMinutes = configuredTimeoutPerImageMinutes(entries)
+              const requestedPrompts = input.prompts
+                ? input.prompts.map((item) => item.trim()).filter((item) => item.length > 0)
+                : input.prompt?.trim()
+                  ? [input.prompt.trim()]
+                  : []
+              if (requestedPrompts.length === 0)
+                return yield* new ToolFailure({
+                  message: "Provide either `prompt` (single image) or `prompts` (array of prompts for batch generation/editing).",
+                })
+              if (requestedPrompts.length > maxBatchPrompts)
+                return yield* new ToolFailure({
+                  message: `Too many prompts (${requestedPrompts.length}); maximum allowed is ${maxBatchPrompts} (configurable via experimental.image_generate.max_batch_prompts).`,
+                })
               const isEdit = input.images !== undefined
               const resolved = yield* resolveModel(input.model, context.sessionID, isEdit)
               const reviewed = yield* MediaRemoteGate.reviewImageGeneration(
@@ -361,7 +384,8 @@ export const Plugin = {
                   available: resolved.available,
                   compatible: (candidate) => !isEdit || acceptsImages(candidate),
                   operation: isEdit ? "edit" : "create",
-                  prompt: input.prompt,
+                  prompt: requestedPrompts[0],
+                  prompts: requestedPrompts,
                   width: input.width,
                   height: input.height,
                   seed: input.seed,
@@ -375,6 +399,13 @@ export const Plugin = {
                 },
                 { forms, providers, sessions },
               )
+              const effectivePrompts = reviewed.prompts
+              if (effectivePrompts.length > maxBatchPrompts)
+                return yield* new ToolFailure({
+                  message: `Too many prompts (${effectivePrompts.length}); maximum allowed is ${maxBatchPrompts} (configurable via experimental.image_generate.max_batch_prompts).`,
+                })
+              const effectivePrompt = reviewed.prompt
+              const isBatch = effectivePrompts.length > 1
               const gated = yield* MediaRemoteGate.enforce(
                 {
                   kind: "image",
@@ -386,7 +417,7 @@ export const Plugin = {
                     isEdit ? MediaGate.isEditImageModel(candidate) : !MediaGate.isEditImageModel(candidate),
                   operation: isEdit ? "edit" : "create",
                   sourceImages: input.images,
-                  prompt: reviewed.prompt,
+                  prompt: isBatch ? `[${effectivePrompts.length} images] ${effectivePrompt}` : effectivePrompt,
                   sessionID: context.sessionID,
                   tool: { messageID: context.messageID, id: context.id },
                 },
@@ -394,22 +425,19 @@ export const Plugin = {
               )
               const model = gated.model
               const variant = gated.variant
-              const effectivePrompt = reviewed.prompt
               const note = `${resolved.note ?? ""}${reviewed.note ?? ""}${gated.note ?? ""}`
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const id = `image_${Identifier.create(false)}`
               const notificationID = SessionMessage.ID.create()
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
+              const defaultDir = MediaRemoteGate.defaultMediaOutputDir(location.directory)
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
               const stem = target
                 ? target.absolute.slice(
                     0,
                     target.absolute.length - target.environment.path.extname(target.absolute).length,
                   )
-                : path.join(
-                    MediaRemoteGate.defaultMediaOutputDir(location.directory),
-                    MediaRemoteGate.defaultMediaFilename(effectivePrompt, id),
-                  )
+                : path.join(defaultDir, MediaRemoteGate.defaultMediaFilename(effectivePrompt, id))
               const base = target ? FileAccess.parent(target) : undefined
               const stemProbe =
                 target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
@@ -419,7 +447,12 @@ export const Plugin = {
                 action: name,
                 resources: [ref],
                 save: ["*"],
-                metadata: { ...input, prompt: effectivePrompt, model: ref },
+                metadata: {
+                  ...input,
+                  prompt: effectivePrompt,
+                  ...(isBatch ? { prompts: effectivePrompts } : {}),
+                  model: ref,
+                },
                 ...Permission.invocation(context),
               })
               if (target && stemProbe) {
@@ -434,6 +467,10 @@ export const Plugin = {
               const images = input.images
                 ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
                 : undefined
+
+              const jobTitle = isBatch ? `[${effectivePrompts.length} images] ${effectivePrompt}` : effectivePrompt
+              const batchTimeoutMinutes = effectivePrompts.length * timeoutPerImageMinutes + 2
+              const generateTimeout = Duration.minutes(batchTimeoutMinutes)
 
               // Cancelling or timing out a local job must also stop the proxy's backend, or it keeps computing orphaned.
               const cancelLocalBackend = Effect.gen(function* () {
@@ -452,6 +489,12 @@ export const Plugin = {
                 const url = `${baseURL.replace(/\/+$/, "")}/images/progress`
                 const ProgressBody = Schema.Struct({
                   active: Schema.Boolean,
+                  job: Schema.optional(
+                    Schema.Struct({
+                      item_index: Schema.optional(Schema.Number),
+                      item_count: Schema.optional(Schema.Number),
+                    }),
+                  ),
                   progress: Schema.optional(
                     Schema.Struct({
                       step: Schema.optional(Schema.Number),
@@ -466,8 +509,12 @@ export const Plugin = {
                   Effect.flatMap(HttpClientResponse.schemaBodyJson(ProgressBody)),
                   Effect.flatMap((body) => {
                     if (!body.active || !body.progress) return Effect.void
+                    const j = body.job
                     const p = body.progress
                     const parts = [
+                      j?.item_count !== undefined && j.item_count > 1 && j.item_index !== undefined
+                        ? `image ${j.item_index}/${j.item_count}`
+                        : "",
                       p.step !== undefined && p.total_steps !== undefined ? `step ${p.step}/${p.total_steps}` : "",
                       p.fraction !== undefined ? `${Math.round(p.fraction * 100)}%` : "",
                       p.eta_s !== undefined ? `ETA ~${Math.round(p.eta_s)}s` : "",
@@ -475,8 +522,8 @@ export const Plugin = {
                     if (parts.length === 0) return Effect.void
                     return jobs.updateProgress!({
                       id,
-                      title: `${effectivePrompt} (${parts.join(" · ")})`,
-                      metadata: { progress: p },
+                      title: `${jobTitle} (${parts.join(" · ")})`,
+                      metadata: { progress: p, ...(j ? { job: j } : {}) },
                     })
                   }),
                   Effect.ignore,
@@ -498,7 +545,7 @@ export const Plugin = {
                     yield* jobs
                       .updateProgress({
                         id,
-                        title: `${effectivePrompt} (waiting for turn to finish)`,
+                        title: `${jobTitle} (waiting for turn to finish)`,
                         metadata: { phase: "waiting_idle" },
                       })
                       .pipe(Effect.ignore)
@@ -510,13 +557,13 @@ export const Plugin = {
                     yield* jobs
                       .updateProgress({
                         id,
-                        title: effectivePrompt,
+                        title: jobTitle,
                         metadata: { phase: "generating" },
                       })
                       .pipe(Effect.ignore)
                   }
                 }
-                const providerOptions: Record<string, unknown> = {
+                const baseProviderOptions: Record<string, unknown> = {
                   ...(reviewed.width !== undefined && reviewed.height !== undefined
                     ? { size: `${reviewed.width}x${reviewed.height}` }
                     : {}),
@@ -528,65 +575,115 @@ export const Plugin = {
                   ...(reviewed.sampler_name !== undefined ? { sampler_name: reviewed.sampler_name } : {}),
                 }
                 const progressFiber = yield* Effect.forkDetach(pollLocalProgress)
-                const result = yield* generate
-                  .image({
-                    model: Model.Ref.make({
-                      providerID: model.providerID,
-                      id: model.id,
-                      ...(variant ? { variant } : {}),
-                    }),
+                const modelRef = Model.Ref.make({
+                  providerID: model.providerID,
+                  id: model.id,
+                  ...(variant ? { variant } : {}),
+                })
+                const runGeneration = Effect.gen(function* () {
+                  if (isBatch && !deferUntilIdle) {
+                    // Remote providers do not accept a multi-prompt `prompts` array; execute each prompt sequentially in one job.
+                    const collected: Array<{ readonly data: string }> = []
+                    for (let idx = 0; idx < effectivePrompts.length; idx += 1) {
+                      if (jobs.updateProgress) {
+                        yield* jobs
+                          .updateProgress({
+                            id,
+                            title: `${jobTitle} (image ${idx + 1}/${effectivePrompts.length})`,
+                            metadata: { phase: "generating", item_index: idx + 1, item_count: effectivePrompts.length },
+                          })
+                          .pipe(Effect.ignore)
+                      }
+                      const single = yield* generate.image({
+                        model: modelRef,
+                        prompt: effectivePrompts[idx],
+                        n: 1,
+                        ...(images ? { images } : {}),
+                        ...(Object.keys(baseProviderOptions).length > 0 ? { providerOptions: baseProviderOptions } : {}),
+                      })
+                      const first = single.images[0]
+                      if (!first) return yield* Effect.fail(new Error(`${ref} returned no image for prompt ${idx + 1}.`))
+                      collected.push(first)
+                    }
+                    return { images: collected, native: undefined as Record<string, unknown> | undefined }
+                  }
+                  const providerOptions: Record<string, unknown> = {
+                    ...baseProviderOptions,
+                    ...(isBatch ? { prompts: effectivePrompts } : {}),
+                  }
+                  const singleOrLocalBatch = yield* generate.image({
+                    model: modelRef,
                     prompt: effectivePrompt,
                     n: 1,
                     ...(images ? { images } : {}),
                     ...(Object.keys(providerOptions).length > 0 ? { providerOptions } : {}),
                   })
-                  .pipe(
-                    Effect.timeoutOrElse({
-                      duration: GENERATE_TIMEOUT,
-                      orElse: () =>
-                        cancelLocalBackend.pipe(
-                          Effect.andThen(Effect.fail(new Error("Image generation timed out after 30 minutes."))),
+                  return { images: singleOrLocalBatch.images, native: singleOrLocalBatch.native }
+                }).pipe(
+                  Effect.timeoutOrElse({
+                    duration: generateTimeout,
+                    orElse: () =>
+                      cancelLocalBackend.pipe(
+                        Effect.andThen(
+                          Effect.fail(new Error(`Image generation timed out after ${batchTimeoutMinutes} minutes.`)),
                         ),
-                    }),
-                    Effect.ensuring(Fiber.interrupt(progressFiber)),
-                  )
-                const image = result.images[0]
-                if (!image) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                const bytes = Buffer.from(image.data, "base64")
-                const mime = Mime.detectMedia(bytes)
-                const file = stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png")
-                // The edit prompt covered the requested path. Re-check deny rules before writing once the background
-                // call finishes, and ask before replacing a different existing file.
-                const saved = target
-                  ? yield* Effect.gen(function* () {
-                      const changed = file !== target.absolute
-                      const actual =
-                        changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                      if (actual.externalDirectory) {
-                        yield* permission.assertNotDenied({
-                          action: "external_directory",
-                          resources: [actual.externalDirectory.resource],
+                      ),
+                  }),
+                  Effect.ensuring(Fiber.interrupt(progressFiber)),
+                )
+                const result = yield* runGeneration
+                if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
+
+                const savedPaths: string[] = []
+                for (let idx = 0; idx < result.images.length; idx += 1) {
+                  const image = result.images[idx]
+                  const bytes = Buffer.from(image.data, "base64")
+                  const mime = Mime.detectMedia(bytes)
+                  const ext = EXTENSIONS[mime ?? "image/png"] ?? ".png"
+                  const itemStem = !isBatch
+                    ? stem
+                    : target
+                      ? `${stem}-${idx + 1}`
+                      : path.join(
+                          defaultDir,
+                          MediaRemoteGate.defaultMediaFilename(effectivePrompts[idx] ?? effectivePrompt, `${id}_${idx + 1}`),
+                        )
+                  const file = itemStem + ext
+                  // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                  // call finishes, and ask before replacing a different existing file.
+                  const saved = target
+                    ? yield* Effect.gen(function* () {
+                        const changed = file !== target.absolute
+                        const actual =
+                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                        if (actual.externalDirectory) {
+                          yield* permission.assertNotDenied({
+                            action: "external_directory",
+                            resources: [actual.externalDirectory.resource],
+                            ...Permission.invocation(context),
+                          })
+                        }
+                        const replaces =
+                          changed &&
+                          (yield* files.stat(actual.absolute).pipe(
+                            Effect.as(true),
+                            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                          ))
+                        const request = {
+                          action: "edit",
+                          resources: [actual.resource],
                           ...Permission.invocation(context),
-                        })
-                      }
-                      const replaces =
-                        changed &&
-                        (yield* files.stat(actual.absolute).pipe(
-                          Effect.as(true),
-                          Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                        ))
-                      const request = {
-                        action: "edit",
-                        resources: [actual.resource],
-                        ...Permission.invocation(context),
-                      }
-                      yield* replaces
-                        ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                        : permission.assertNotDenied(request)
-                      return actual.absolute
-                    })
-                  : file
-                yield* files.write(saved, bytes)
+                        }
+                        yield* replaces
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                          : permission.assertNotDenied(request)
+                        return actual.absolute
+                      })
+                    : file
+                  yield* files.write(saved, bytes)
+                  savedPaths.push(saved)
+                }
+
                 const sd = (
                   result.native?.[model.providerID] as
                     | { sdMetrics?: { duration_s?: number; steps?: number; seconds_per_step?: number } }
@@ -606,9 +703,17 @@ export const Plugin = {
                   : undefined
                 const viewHint =
                   chatModel && !acceptsImages(chatModel)
-                    ? "Share this file path with the user so they can open it. Do NOT call the read tool on this image because your active chat model does not support image input."
-                    : "Use the read tool on this path to view the image."
-                return `Image request finished. Saved image: ${saved} (${ref}).${timing}\n${viewHint}`
+                    ? "Share these file paths with the user so they can open them. Do NOT call the read tool on these images because your active chat model does not support image input."
+                    : "Use the read tool on these paths to view the images."
+                if (!isBatch) {
+                  const singleHint =
+                    chatModel && !acceptsImages(chatModel)
+                      ? "Share this file path with the user so they can open it. Do NOT call the read tool on this image because your active chat model does not support image input."
+                      : "Use the read tool on this path to view the image."
+                  return `Image request finished. Saved image: ${savedPaths[0]} (${ref}).${timing}\n${singleHint}`
+                }
+                const listed = savedPaths.map((p, i) => `${i + 1}. ${p}`).join("\n")
+                return `Image batch finished (${savedPaths.length}/${effectivePrompts.length} images, ${ref}).${timing}\nSaved images:\n${listed}\n${viewHint}`
               }).pipe(
                 Effect.onInterrupt(() => cancelLocalBackend),
                 // The job keeps this text, so a restart can still deliver the outcome.
@@ -618,30 +723,44 @@ export const Plugin = {
                 id,
                 notificationID,
                 type: name,
-                title: input.prompt,
-                metadata: { sessionID: context.sessionID, path: stem, model: ref },
+                title: jobTitle,
+                metadata: {
+                  sessionID: context.sessionID,
+                  path: stem,
+                  model: ref,
+                  ...(isBatch ? { count: effectivePrompts.length } : {}),
+                },
                 recovery: { kind: "image", sessionID: context.sessionID, path: stem, model: ref },
                 background: true,
                 run,
               })
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
+              const queueHeadline = isBatch
+                ? `Image batch job ${id} (${effectivePrompts.length} images, timeout ${batchTimeoutMinutes} min) ${deferUntilIdle ? "queued" : "started"} in the background with ${ref}. Files will be saved under ${target ? `${stem}-1..${effectivePrompts.length}` : defaultDir} with their real format extension; the notice gives the exact paths.${note}`
+                : `Image job ${id} ${deferUntilIdle ? "queued" : "started"} in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`
               return {
                 output: (deferUntilIdle
                   ? [
-                      `Image job ${id} queued in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
+                      queueHeadline,
                       "IMPORTANT: Because this local image model shares memory with your active chat model, image generation will NOT start until you finish your current turn and hand back the session (idle).",
                       "Briefly tell the user what you queued and end your response right away so generation can begin immediately.",
                       "You will be notified automatically when it finishes or fails.",
                       "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                     ]
                   : [
-                      `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${note}`,
+                      queueHeadline,
                       "You will be notified automatically when it finishes or fails.",
                       "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                       "Work on other tasks, or briefly tell the user what you started and end your response.",
                     ]
                 ).join("\n"),
-                metadata: { path: stem, model: ref, jobID: id, ...(deferUntilIdle ? { deferredUntilIdle: true } : {}) },
+                metadata: {
+                  path: stem,
+                  model: ref,
+                  jobID: id,
+                  ...(isBatch ? { count: effectivePrompts.length } : {}),
+                  ...(deferUntilIdle ? { deferredUntilIdle: true } : {}),
+                },
               }
             }).pipe(Effect.mapError(toolFailure("Unable to generate image"))),
         })
@@ -676,6 +795,22 @@ function imageGenerate(entries: readonly Entry[]) {
 function configuredModel(entries: readonly Entry[]) {
   const value = imageGenerate(entries)
   return typeof value === "object" ? value.model : undefined
+}
+
+function configuredMaxBatchPrompts(entries: readonly Entry[]): number {
+  const value = imageGenerate(entries)
+  if (typeof value === "object" && typeof value.max_batch_prompts === "number") {
+    return Math.max(1, Math.min(32, Math.trunc(value.max_batch_prompts)))
+  }
+  return DEFAULT_MAX_BATCH_PROMPTS
+}
+
+function configuredTimeoutPerImageMinutes(entries: readonly Entry[]): number {
+  const value = imageGenerate(entries)
+  if (typeof value === "object" && typeof value.timeout_per_image_minutes === "number") {
+    return Math.max(1, Math.min(60, Math.trunc(value.timeout_per_image_minutes)))
+  }
+  return DEFAULT_TIMEOUT_PER_IMAGE_MINUTES
 }
 
 function acceptsImages(model: Model.Info) {

@@ -60,6 +60,18 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
         description:
           'Policy for remote image generation APIs: "ask" (default, prompt for approval or local fallback), "local_only" (always force local models), or "allow".',
       }),
+      max_batch_prompts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(32))
+        .pipe(optional)
+        .annotate({
+          description:
+            "Maximum number of prompts accepted in a single multi-prompt generate_image call (creation or edit). Defaults to 8.",
+        }),
+      timeout_per_image_minutes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(60))
+        .pipe(optional)
+        .annotate({
+          description:
+            "Timeout budget in minutes per image in a generate_image call (scaled linearly by prompt count, e.g. 8 prompts × 5 min = 40 min). Defaults to 5.",
+        }),
     }),
   ])
     .pipe(optional)

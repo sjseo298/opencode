@@ -2225,6 +2225,12 @@ export const dict = {
   "settings.mediaGeneration.row.imageLocalOnly.title": "Local-only image generation",
   "settings.mediaGeneration.row.imageLocalOnly.description":
     "Permanently force local-only image models and block remote image APIs (default: off — ask per session)",
+  "settings.mediaGeneration.row.imageMaxBatchPrompts.title": "Max image batch prompts",
+  "settings.mediaGeneration.row.imageMaxBatchPrompts.description":
+    "Maximum number of prompts accepted in one multi-prompt generate_image call for creation or editing (default: 8; scales batch timeout)",
+  "settings.mediaGeneration.row.imageTimeoutPerImage.title": "Image timeout per image",
+  "settings.mediaGeneration.row.imageTimeoutPerImage.description":
+    "Timeout budget in minutes per image in generate_image, multiplied by prompt count (e.g. 8 prompts × 5 min = 40 min; default: 5 min)",
   "settings.mediaGeneration.row.videoLocalOnly.title": "Local-only video generation",
   "settings.mediaGeneration.row.videoLocalOnly.description":
     "Permanently force local-only video models and block remote video APIs (default: off — ask per session)",

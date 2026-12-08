@@ -83,4 +83,18 @@ describe("experimental_image_progress", () => {
       expect(JSON.stringify(result.content)).toContain("No local image job")
     }),
   )
+
+  it.effect("reports batch item index and count when running a multi-prompt job", () =>
+    Effect.gen(function* () {
+      const fake = yield* fakeProxy({
+        active: true,
+        job: { id: "j2", kind: "generation", model: "sd/x.json", width: 512, height: 512, item_index: 2, item_count: 4 },
+        progress: { step: 4, total_steps: 8, fraction: 0.5, seconds_per_step: 6, eta_s: 24 },
+      })
+      const { run } = yield* setup(fake.baseURL)
+      const result = yield* run()
+      expect(result.output.active).toBe(true)
+      expect(JSON.stringify(result.content)).toContain("[image 2/4]")
+    }),
+  )
 })

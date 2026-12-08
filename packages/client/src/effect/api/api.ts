@@ -3245,7 +3245,11 @@ export type ExperimentalConfigUpdateInput = {
         readonly home_memory?: boolean | null | undefined
         readonly home_memory_idle_minutes?: number | null | undefined
         readonly image_generate?:
-          | { readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined }
+          | {
+              readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined
+              readonly max_batch_prompts?: number | null | undefined
+              readonly timeout_per_image_minutes?: number | null | undefined
+            }
           | undefined
         readonly video_generate?:
           | { readonly remote_policy?: ("ask" | "local_only" | "allow") | null | undefined }

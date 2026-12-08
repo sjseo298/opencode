@@ -811,6 +811,32 @@ export const settings: Setting[] = [
     keywords: ["image", "local", "remote", "generate_image", "media", "remote_policy", "llamacpp"],
   },
   {
+    title: "Max image batch prompts",
+    category: "Media Generation",
+    path: ["experimental", "image_generate", "max_batch_prompts"],
+    description:
+      "Maximum prompts accepted in one multi-prompt generate_image call (creation or edit, default: 8; scales batch timeout)",
+    default: 8,
+    step: 1,
+    min: 1,
+    max: 32,
+    format: (value) => `${value} prompts (def: 8)`,
+    keywords: ["image", "batch", "prompts", "generate_image", "media", "max_batch_prompts", "llamacpp"],
+  },
+  {
+    title: "Image timeout per image",
+    category: "Media Generation",
+    path: ["experimental", "image_generate", "timeout_per_image_minutes"],
+    description:
+      "Timeout budget in minutes per image in generate_image (multiplied by prompt count, e.g. 8 × 5 min = 40 min; default: 5 min)",
+    default: 5,
+    step: 1,
+    min: 1,
+    max: 60,
+    format: (value) => `${value} min/img (def: 5 min)`,
+    keywords: ["image", "timeout", "batch", "generate_image", "media", "timeout_per_image_minutes", "llamacpp"],
+  },
+  {
     title: "Local-only video generation",
     category: "Media Generation",
     path: ["experimental", "video_generate", "remote_policy"],
@@ -969,13 +995,20 @@ export function DialogConfig(props: { current?: string }) {
   const serverMediaLocalOnly = createMemo(() => {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     let image = false
+    let imageMaxBatchPrompts = 8
+    let imageTimeoutPerImageMinutes = 5
     let video = false
     let homeMemory = true
     let homeMemoryIdleMinutes = 10
     for (const entry of entries) {
       if (entry.type !== "document" || !entry.info.experimental) continue
       const img = entry.info.experimental.image_generate
-      if (typeof img === "object" && img.remote_policy !== undefined) image = img.remote_policy === "local_only"
+      if (typeof img === "object") {
+        if (img.remote_policy !== undefined) image = img.remote_policy === "local_only"
+        if (img.max_batch_prompts !== undefined) imageMaxBatchPrompts = img.max_batch_prompts
+        if (img.timeout_per_image_minutes !== undefined)
+          imageTimeoutPerImageMinutes = img.timeout_per_image_minutes
+      }
       const vid = entry.info.experimental.video_generate
       if (typeof vid === "object" && vid.remote_policy !== undefined) video = vid.remote_policy === "local_only"
       if (entry.info.experimental.home_memory !== undefined) homeMemory = entry.info.experimental.home_memory === true
@@ -984,6 +1017,8 @@ export function DialogConfig(props: { current?: string }) {
     }
     return {
       image_generate: image,
+      image_max_batch_prompts: imageMaxBatchPrompts,
+      image_timeout_per_image_minutes: imageTimeoutPerImageMinutes,
       video_generate: video,
       home_memory: homeMemory,
       home_memory_idle_minutes: homeMemoryIdleMinutes,
@@ -1076,6 +1111,12 @@ export function DialogConfig(props: { current?: string }) {
     ) {
       return serverMediaLocalOnly()[setting.path[1]]
     }
+    if (setting.path.join(".") === "experimental.image_generate.max_batch_prompts") {
+      return serverMediaLocalOnly().image_max_batch_prompts
+    }
+    if (setting.path.join(".") === "experimental.image_generate.timeout_per_image_minutes") {
+      return serverMediaLocalOnly().image_timeout_per_image_minutes
+    }
     if (setting.path[0] === "antigravity" && setting.path[1]) {
       const field = setting.path[1] as keyof AntigravitySettings
       return localAntigravity()[field] ?? antigravityConfig()?.[field] ?? setting.default
@@ -1137,6 +1178,8 @@ export function DialogConfig(props: { current?: string }) {
       setting.path[0] === "experimental" &&
       (setting.path[1] === "image_generate" || setting.path[1] === "video_generate") &&
       setting.path[2] === "remote_policy"
+    const isImageMaxBatchSetting = setting.path.join(".") === "experimental.image_generate.max_batch_prompts"
+    const isImageTimeoutSetting = setting.path.join(".") === "experimental.image_generate.timeout_per_image_minutes"
     const isAntigravitySetting = setting.path[0] === "antigravity" && Boolean(setting.path[1])
     if (isAntigravitySetting) {
       const field = setting.path[1] as keyof AntigravitySettings
@@ -1225,6 +1268,24 @@ export function DialogConfig(props: { current?: string }) {
             client.api.experimental.config.update({
               experimental: {
                 [setting.path[1]!]: { remote_policy: next === true ? "local_only" : "ask" },
+              },
+            }),
+          ]
+        : []),
+      ...(isImageMaxBatchSetting && client
+        ? [
+            client.api.experimental.config.update({
+              experimental: {
+                image_generate: { max_batch_prompts: Number(next) },
+              },
+            }),
+          ]
+        : []),
+      ...(isImageTimeoutSetting && client
+        ? [
+            client.api.experimental.config.update({
+              experimental: {
+                image_generate: { timeout_per_image_minutes: Number(next) },
               },
             }),
           ]

@@ -46,9 +46,14 @@ export const Plugin = {
                 Effect.flatMap(HttpClientResponse.schemaBodyJson(Progress)),
                 Effect.mapError(toolFailure("Unable to read local image progress")),
               )
+            const job = body.job as { item_index?: number; item_count?: number } | undefined
             const progress = body.progress as { fraction?: number; eta_s?: number; step?: number; total_steps?: number } | undefined
+            const batchPart =
+              job?.item_count !== undefined && job.item_count > 1 && job.item_index !== undefined
+                ? ` [image ${job.item_index}/${job.item_count}]`
+                : ""
             const summary = body.active
-              ? `Local image job running${progress?.step !== undefined ? `: step ${progress.step}/${progress.total_steps}` : ""}${progress?.fraction !== undefined ? ` (${Math.round(progress.fraction * 100)}%)` : ""}${progress?.eta_s !== undefined ? `, ETA ~${Math.round(progress.eta_s)}s` : ""}.`
+              ? `Local image job running${batchPart}${progress?.step !== undefined ? `: step ${progress.step}/${progress.total_steps}` : ""}${progress?.fraction !== undefined ? ` (${Math.round(progress.fraction * 100)}%)` : ""}${progress?.eta_s !== undefined ? `, ETA ~${Math.round(progress.eta_s)}s` : ""}.`
               : "No local image job is currently running."
             return { output: body, content: summary, metadata: { active: body.active } }
           }).pipe(Effect.mapError(toolFailure("Unable to read local image progress"))),

@@ -147,6 +147,12 @@ export const Patch = Schema.Struct({
     home_memory_idle_minutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))).pipe(optional),
     image_generate: Schema.Struct({
       remote_policy: Schema.NullOr(MediaGate.RemotePolicy).pipe(optional),
+      max_batch_prompts: Schema.NullOr(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(32)),
+      ).pipe(optional),
+      timeout_per_image_minutes: Schema.NullOr(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(60)),
+      ).pipe(optional),
     }).pipe(optional),
     video_generate: Schema.Struct({
       remote_policy: Schema.NullOr(MediaGate.RemotePolicy).pipe(optional),

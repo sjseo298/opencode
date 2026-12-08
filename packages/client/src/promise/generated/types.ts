@@ -2920,6 +2920,8 @@ export type ConfigEntry =
             | {
                 model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
                 remote_policy?: MediaGateRemotePolicy
+                max_batch_prompts?: number
+                timeout_per_image_minutes?: number
               }
           subagent_depth?: number
           home_memory_idle_minutes?: number
@@ -5499,7 +5501,11 @@ export type ExperimentalConfigUpdateInput = {
     | {
         readonly home_memory?: boolean | null
         readonly home_memory_idle_minutes?: number | null
-        readonly image_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
+        readonly image_generate?: {
+          readonly remote_policy?: ("ask" | "local_only" | "allow") | null
+          readonly max_batch_prompts?: number | null
+          readonly timeout_per_image_minutes?: number | null
+        }
         readonly video_generate?: { readonly remote_policy?: ("ask" | "local_only" | "allow") | null }
       }
     | undefined

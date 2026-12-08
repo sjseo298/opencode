@@ -659,4 +659,42 @@ describe("media tool guidance for local providers", () => {
     expect(VideoGenerateTool.description).toContain("llamacpp")
     expect(VideoGenerateTool.description).toContain("far slower than cloud")
   })
+
+  it.live("sends multi-prompt batch in one local llamacpp call, saves numbered files, and enforces max_batch_prompts", () =>
+    Effect.gen(function* () {
+      const { run, notice, directory } = yield* setup("llamacpp")
+      yield* imageModel("llamacpp", "sd/qwen-image")
+      yield* configure({ max_batch_prompts: 3, timeout_per_image_minutes: 4 })
+
+      // Rejects batches exceeding configured max_batch_prompts
+      const overLimit = yield* run({
+        prompts: ["one", "two", "three", "four"],
+        model: "llamacpp/sd/qwen-image",
+      })
+      expect(failure(overLimit)).toContain("Too many prompts (4); maximum allowed is 3")
+
+      // Returns 2 images from a single local proxy request
+      fixture.result = {
+        images: [
+          { type: "image", data: PNG, mime: "image/png" },
+          { type: "image", data: PNG, mime: "image/png" },
+        ],
+        native: { llamacpp: { sdMetrics: { duration_s: 120, steps: 16, seconds_per_step: 7.5 } } },
+      }
+      const started = yield* run({
+        prompts: ["a red fox", "a blue whale"],
+        model: "llamacpp/sd/qwen-image",
+        path: "batch/scene.png",
+      })
+      expect(started.output).toContain("Image batch job")
+      expect(started.output).toContain("timeout 10 min")
+
+      const completed = yield* notice(started)
+      expect(completed).toContain("Image batch finished (2/2 images")
+      expect(fixture.requests).toHaveLength(1)
+      expect(fixture.requests[0].providerOptions).toMatchObject({ prompts: ["a red fox", "a blue whale"] })
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "batch/scene-1.png")).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "batch/scene-2.png")).exists())).toBe(true)
+    }),
+  )
 })

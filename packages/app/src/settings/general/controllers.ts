@@ -739,13 +739,19 @@ export type MediaGenerationSettingsValues = {
   home_memory: boolean
   home_memory_idle_minutes: number
   image_local_only: boolean
+  image_max_batch_prompts: number
+  image_timeout_per_image_minutes: number
   video_local_only: boolean
 }
 
 type MediaGenerationPatch = {
   home_memory?: boolean
   home_memory_idle_minutes?: number
-  image_generate?: { remote_policy: "local_only" | "ask" }
+  image_generate?: {
+    remote_policy?: "local_only" | "ask"
+    max_batch_prompts?: number
+    timeout_per_image_minutes?: number
+  }
   video_generate?: { remote_policy: "local_only" | "ask" }
 }
 
@@ -753,6 +759,8 @@ export const DEFAULT_MEDIA_GENERATION_UI_CONFIG: MediaGenerationSettingsValues =
   home_memory: true,
   home_memory_idle_minutes: 10,
   image_local_only: false,
+  image_max_batch_prompts: 8,
+  image_timeout_per_image_minutes: 5,
   video_local_only: false,
 }
 
@@ -797,8 +805,18 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
         if (entry.type !== "document" || !entry.info.experimental) continue
         const img = entry.info.experimental.image_generate
 
-        if (img && img !== true && img.remote_policy !== undefined) {
-          merged.image_local_only = img.remote_policy === "local_only"
+        if (img && img !== true) {
+          if (img.remote_policy !== undefined) {
+            merged.image_local_only = img.remote_policy === "local_only"
+          }
+
+          if (img.max_batch_prompts !== undefined) {
+            merged.image_max_batch_prompts = img.max_batch_prompts
+          }
+
+          if (img.timeout_per_image_minutes !== undefined) {
+            merged.image_timeout_per_image_minutes = img.timeout_per_image_minutes
+          }
         }
 
         const vid = entry.info.experimental.video_generate
@@ -827,7 +845,24 @@ export function createServerMediaGenerationController(server: Accessor<ServerCon
       const experimental: MediaGenerationPatch = {}
 
       if (value.image_local_only !== lastSynced.image_local_only) {
-        experimental.image_generate = { remote_policy: value.image_local_only ? "local_only" : "ask" }
+        experimental.image_generate = {
+          ...experimental.image_generate,
+          remote_policy: value.image_local_only ? "local_only" : "ask",
+        }
+      }
+
+      if (value.image_max_batch_prompts !== lastSynced.image_max_batch_prompts) {
+        experimental.image_generate = {
+          ...experimental.image_generate,
+          max_batch_prompts: value.image_max_batch_prompts,
+        }
+      }
+
+      if (value.image_timeout_per_image_minutes !== lastSynced.image_timeout_per_image_minutes) {
+        experimental.image_generate = {
+          ...experimental.image_generate,
+          timeout_per_image_minutes: value.image_timeout_per_image_minutes,
+        }
       }
 
       if (value.video_local_only !== lastSynced.video_local_only) {

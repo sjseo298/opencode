@@ -119,6 +119,7 @@ export interface ImageReviewInput {
   readonly compatible?: (model: Model.Info) => boolean
   readonly operation: "create" | "edit"
   readonly prompt: string
+  readonly prompts?: readonly string[]
   readonly width?: number
   readonly height?: number
   readonly seed?: number
@@ -135,6 +136,7 @@ export interface ImageReviewResult {
   readonly model: Model.Info
   readonly variant?: Model.VariantID
   readonly prompt: string
+  readonly prompts: readonly string[]
   readonly width?: number
   readonly height?: number
   readonly seed?: number
@@ -168,10 +170,15 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
   input: ImageReviewInput,
   services: Pick<EnforceServices, "forms" | "providers" | "sessions">,
 ): Effect.fn.Return<ImageReviewResult, ToolFailure> {
+  const initialPrompts = input.prompts && input.prompts.length > 0 ? input.prompts : [input.prompt]
+  const isBatch = initialPrompts.length > 1
+  const defaultPromptText = isBatch ? initialPrompts.join("\n") : initialPrompts[0]
+
   const passthrough: ImageReviewResult = {
     model: input.model,
     variant: input.variant,
-    prompt: input.prompt,
+    prompt: initialPrompts[0],
+    prompts: initialPrompts,
     width: input.width,
     height: input.height,
     seed: input.seed,
@@ -245,11 +252,13 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     },
     {
       key: "prompt",
-      title: "Prompt de generación",
-      description: "Revisa o ajusta el prompt que se enviará al modelo de imágenes:",
+      title: isBatch ? `Prompts de generación (${initialPrompts.length} imágenes)` : "Prompt de generación",
+      description: isBatch
+        ? `Un prompt por línea (${initialPrompts.length} imágenes en un solo lote); revisa o ajusta antes de continuar:`
+        : "Revisa o ajusta el prompt que se enviará al modelo de imágenes:",
       type: "string" as const,
       required: true,
-      default: input.prompt,
+      default: defaultPromptText,
     },
     {
       key: "size",
@@ -321,13 +330,19 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
   const state = yield* services.forms
     .ask({
       sessionID: input.sessionID,
-      title: input.operation === "edit" ? "Configurar edición de imagen" : "Configurar generación de imagen",
+      title: isBatch
+        ? input.operation === "edit"
+          ? `Configurar edición de ${initialPrompts.length} imágenes`
+          : `Configurar generación de ${initialPrompts.length} imágenes`
+        : input.operation === "edit"
+          ? "Configurar edición de imagen"
+          : "Configurar generación de imagen",
       metadata: {
         kind: "question",
         gate: "configure_image_generation",
         [MediaGate.AUTO_APPROVE_ANSWER_KEY]: {
           model: `${input.model.providerID}/${input.model.id}`,
-          prompt: input.prompt,
+          prompt: defaultPromptText,
           ...(defaultSize ? { size: defaultSize } : {}),
           ...(input.negative_prompt !== undefined ? { negative_prompt: input.negative_prompt } : {}),
           ...(input.seed !== undefined ? { seed: input.seed } : {}),
@@ -354,10 +369,17 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
 
   const chosenVariant = chosen.isProposed ? input.variant : undefined
   const finalRef = formatRef(chosen.model, chosenVariant)
-  const editedPrompt =
-    typeof state.answer.prompt === "string" && state.answer.prompt.trim().length > 0
-      ? state.answer.prompt.trim()
-      : input.prompt
+  const rawEditedPrompt = typeof state.answer.prompt === "string" ? state.answer.prompt : ""
+  const editedPrompts = isBatch
+    ? rawEditedPrompt
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+    : rawEditedPrompt.trim().length > 0
+      ? [rawEditedPrompt.trim()]
+      : []
+  const finalPrompts = editedPrompts.length > 0 ? editedPrompts : initialPrompts
+  const editedPrompt = finalPrompts[0]
   const parsedSize = parseWxH(state.answer.size)
   const editedNegative =
     typeof state.answer.negative_prompt === "string" && state.answer.negative_prompt.trim().length > 0
@@ -387,6 +409,7 @@ export const reviewImageGeneration = Effect.fn("MediaRemoteGate.reviewImageGener
     model: chosen.model,
     variant: chosenVariant,
     prompt: editedPrompt,
+    prompts: finalPrompts,
     width: parsedSize ? parsedSize.width : state.answer.size === undefined ? input.width : undefined,
     height: parsedSize ? parsedSize.height : state.answer.size === undefined ? input.height : undefined,
     seed: editedSeed,
