@@ -12,6 +12,7 @@ import {
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { Spinner } from "../../component/spinner"
+import { useClient } from "../../context/client"
 import { useTheme } from "../../context/theme"
 import { DialogHeader, DialogLayout, useDialog } from "../../ui/dialog"
 
@@ -57,6 +58,7 @@ function formatManualLoginDescription(url: string, port: number): string {
 }
 
 function AlibabaUsageDialog(props: { context: Plugin.Context }) {
+  const client = useClient()
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
   const rpc = props.context.client.rpc(AlibabaUsageRpc)
@@ -101,7 +103,10 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
   async function ensureLoginSession() {
     const existing = loginSession()
     if (existing) return existing
-    const started = await rpc.startLogin({}, location())
+    const started = await rpc.startLogin(
+      { ...(client.url ? { callbackOrigin: client.url } : {}) },
+      location(),
+    )
     setLoginSession(started)
     return started
   }
@@ -363,41 +368,48 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
-              <Show when={session().tunnelConfigured}>
+              <Show when={session().callbackMode === "main-channel"}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth activo sobre la conexión de OpenCode (127.0.0.1:{session().port})
+                </text>
+              </Show>
+              <Show when={session().tunnelConfigured && session().callbackMode !== "main-channel"}>
                 <text fg={theme.text.feedback.success.base} wrapMode="word">
                   Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
                   {session().bindPort ?? session().port}
                 </text>
               </Show>
-              <Show when={session().isContainer && !session().tunnelConfigured}>
+              <Show when={(session().isRemote || session().isContainer) && !session().tunnelConfigured}>
                 <text fg={theme.text.feedback.warning.base} wrapMode="word">
-                  Devcontainer detectado sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
-                  {session().bindPort ?? session().port}). Reenvía el puerto, usa una URL con ?notice=IP:PUERTO o pega
-                  el token manualmente.
+                  {session().isContainer ? "Devcontainer" : "Servidor remoto"} detectado sin canal OAuth fijo (
+                  {session().bindHost ?? "127.0.0.1"}:{session().bindPort ?? session().port}). Reenvía el puerto, usa
+                  una URL con ?notice=IP:PUERTO o pega el token manualmente.
                 </text>
               </Show>
-              {(() => {
-                const cmds = buildOAuthPortCommands(session().port)
-                return (
-                  <box flexDirection="column" gap={0}>
-                    <text fg={theme.text.muted} wrapMode="word">
-                      Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      macOS/Linux check: {cmds.unixCheck}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      macOS/Linux free:  {cmds.unixFree}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      Windows PS check:  {cmds.windowsCheck}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      Windows PS free:   {cmds.windowsFree}
-                    </text>
-                  </box>
-                )
-              })()}
+              <Show when={!session().tunnelConfigured && session().callbackMode !== "main-channel"}>
+                {(() => {
+                  const cmds = buildOAuthPortCommands(session().port)
+                  return (
+                    <box flexDirection="column" gap={0}>
+                      <text fg={theme.text.muted} wrapMode="word">
+                        Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        macOS/Linux check: {cmds.unixCheck}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        macOS/Linux free:  {cmds.unixFree}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        Windows PS check:  {cmds.windowsCheck}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        Windows PS free:   {cmds.windowsFree}
+                      </text>
+                    </box>
+                  )
+                })()}
+              </Show>
               <Show when={loginStatusText()}>
                 {(msg) => (
                   <box flexDirection="row" gap={1}>
@@ -561,6 +573,7 @@ function AlibabaUsageDialog(props: { context: Plugin.Context }) {
 }
 
 function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
+  const client = useClient()
   const dialog = useDialog()
   const theme = useTheme().surface("dialog")
   const rpc = props.context.client.rpc(AlibabaUsageRpc)
@@ -605,7 +618,10 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
   async function ensureLoginSession() {
     const existing = loginSession()
     if (existing) return existing
-    const started = await rpc.startLogin({}, location())
+    const started = await rpc.startLogin(
+      { ...(client.url ? { callbackOrigin: client.url } : {}) },
+      location(),
+    )
     setLoginSession(started)
     return started
   }
@@ -830,41 +846,48 @@ function AlibabaDiscountsDialog(props: { context: Plugin.Context }) {
               <text fg={theme.text.base} wrapMode="word">
                 {session().url}
               </text>
-              <Show when={session().tunnelConfigured}>
+              <Show when={session().callbackMode === "main-channel"}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth activo sobre la conexión de OpenCode (127.0.0.1:{session().port})
+                </text>
+              </Show>
+              <Show when={session().tunnelConfigured && session().callbackMode !== "main-channel"}>
                 <text fg={theme.text.feedback.success.base} wrapMode="word">
                   Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
                   {session().bindPort ?? session().port}
                 </text>
               </Show>
-              <Show when={session().isContainer && !session().tunnelConfigured}>
+              <Show when={(session().isRemote || session().isContainer) && !session().tunnelConfigured}>
                 <text fg={theme.text.feedback.warning.base} wrapMode="word">
-                  Devcontainer detectado sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
-                  {session().bindPort ?? session().port}). Reenvía el puerto, usa una URL con ?notice=IP:PUERTO o pega
-                  el token manualmente.
+                  {session().isContainer ? "Devcontainer" : "Servidor remoto"} detectado sin canal OAuth fijo (
+                  {session().bindHost ?? "127.0.0.1"}:{session().bindPort ?? session().port}). Reenvía el puerto, usa
+                  una URL con ?notice=IP:PUERTO o pega el token manualmente.
                 </text>
               </Show>
-              {(() => {
-                const cmds = buildOAuthPortCommands(session().port)
-                return (
-                  <box flexDirection="column" gap={0}>
-                    <text fg={theme.text.muted} wrapMode="word">
-                      Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      macOS/Linux check: {cmds.unixCheck}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      macOS/Linux free:  {cmds.unixFree}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      Windows PS check:  {cmds.windowsCheck}
-                    </text>
-                    <text fg={theme.text.base} wrapMode="word">
-                      Windows PS free:   {cmds.windowsFree}
-                    </text>
-                  </box>
-                )
-              })()}
+              <Show when={!session().tunnelConfigured && session().callbackMode !== "main-channel"}>
+                {(() => {
+                  const cmds = buildOAuthPortCommands(session().port)
+                  return (
+                    <box flexDirection="column" gap={0}>
+                      <text fg={theme.text.muted} wrapMode="word">
+                        Ensure local port {cmds.port} is free before authenticating so the browser redirects cleanly to 127.0.0.1:{cmds.port}:
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        macOS/Linux check: {cmds.unixCheck}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        macOS/Linux free:  {cmds.unixFree}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        Windows PS check:  {cmds.windowsCheck}
+                      </text>
+                      <text fg={theme.text.base} wrapMode="word">
+                        Windows PS free:   {cmds.windowsFree}
+                      </text>
+                    </box>
+                  )
+                })()}
+              </Show>
               <Show when={loginStatusText()}>
                 {(msg) => (
                   <box flexDirection="row" gap={1}>

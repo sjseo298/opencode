@@ -16,7 +16,7 @@ import { Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
-import { AlibabaOAuthPortCommands } from "./oauth-port-commands"
+import { AlibabaOAuthPortCommands, resolveAlibabaCallbackOrigin } from "./oauth-port-commands"
 
 export function DialogAlibabaUsage(props: { directory?: string; sessionID?: string }) {
   const sdk = useServerSDK()
@@ -70,7 +70,11 @@ export function DialogAlibabaUsage(props: { directory?: string; sessionID?: stri
     setCopiedUrl(false)
 
     try {
-      const started = await rpc().startLogin({}, callOpts())
+      const started = await rpc().startLogin(
+        { callbackOrigin: resolveAlibabaCallbackOrigin(sdk.url) },
+        callOpts(),
+      )
+
       setLoginSession(started)
 
       if (openBrowser) platform.openExternal(started.url)
@@ -527,7 +531,9 @@ export function DialogAlibabaUsage(props: { directory?: string; sessionID?: stri
                 bindHost={session().bindHost}
                 bindPort={session().bindPort}
                 isContainer={session().isContainer}
+                isRemote={session().isRemote}
                 tunnelConfigured={session().tunnelConfigured}
+                callbackMode={session().callbackMode}
               />
 
               <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5 text-12-regular">

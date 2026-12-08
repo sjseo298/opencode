@@ -104,7 +104,10 @@ export function DialogAlibabaAuthGate(props: {
     setErrorText(undefined)
     setStatusText("Iniciando servidor de callback OAuth…")
     try {
-      const started = await rpc.startLogin({}, callOpts())
+      const started = await rpc.startLogin(
+        { ...(client.url ? { callbackOrigin: client.url } : {}) },
+        callOpts(),
+      )
       setLoginSession(started)
       setStatusText("Esperando autenticación OAuth en el navegador…")
 
@@ -257,17 +260,22 @@ export function DialogAlibabaAuthGate(props: {
               <text fg={theme.text.muted} wrapMode="word">
                 Puerto callback local: {session().port}
               </text>
-              <Show when={session().tunnelConfigured}>
+              <Show when={session().callbackMode === "main-channel"}>
+                <text fg={theme.text.feedback.success.base} wrapMode="word">
+                  Canal OAuth activo sobre la conexión de OpenCode (127.0.0.1:{session().port})
+                </text>
+              </Show>
+              <Show when={session().tunnelConfigured && session().callbackMode !== "main-channel"}>
                 <text fg={theme.text.feedback.success.base} wrapMode="word">
                   Canal OAuth remoto listo: 127.0.0.1:{session().port} → {session().bindHost ?? "0.0.0.0"}:
                   {session().bindPort ?? session().port}
                 </text>
               </Show>
-              <Show when={session().isContainer && !session().tunnelConfigured}>
+              <Show when={(session().isRemote || session().isContainer) && !session().tunnelConfigured}>
                 <text fg={theme.text.feedback.warning.base} wrapMode="word">
-                  Devcontainer sin canal OAuth fijo ({session().bindHost ?? "127.0.0.1"}:
-                  {session().bindPort ?? session().port}). Reenvía el puerto, usa ?notice=IP:PUERTO o pega el token
-                  manualmente ([m]).
+                  {session().isContainer ? "Devcontainer" : "Servidor remoto"} sin canal OAuth fijo (
+                  {session().bindHost ?? "127.0.0.1"}:{session().bindPort ?? session().port}). Reenvía el puerto, usa
+                  ?notice=IP:PUERTO o pega el token manualmente ([m]).
                 </text>
               </Show>
             </box>

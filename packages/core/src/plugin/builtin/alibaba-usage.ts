@@ -39,10 +39,11 @@ import { existsSync } from "node:fs"
 import http from "node:http"
 import { Model } from "@opencode/core/model"
 import { define } from "@opencode/plugin/effect/plugin"
-import { AlibabaUsage, AlibabaUsageRpc, buildAlibabaLoginUrl } from "@opencode/schema/alibaba-usage"
+import { AlibabaUsage, AlibabaUsageRpc, buildAlibabaLoginUrl, parseCallbackOrigin } from "@opencode/schema/alibaba-usage"
 import { Session } from "@opencode/schema/session"
 import { Clock, Effect, Option, Schema } from "effect"
 import { ProviderRefresh } from "../provider/refresh.js"
+import { AlibabaOAuthBridge } from "./alibaba-oauth-bridge.js"
 import PROMPT_ALIBABA_LOGIN from "./alibaba-login.txt"
 
 export const CONSOLE_ORIGIN = "https://modelstudio.console.alibabacloud.com"
@@ -761,7 +762,7 @@ type PendingLogin = {
   state: string
   status: "pending" | "complete" | "expired" | "error"
   message?: string
-  server: http.Server
+  server?: http.Server
   timer: ReturnType<typeof setTimeout>
   close: () => void
 }
@@ -1041,7 +1042,7 @@ export const Plugin = define({
     })
     yield* ProviderRefresh.registerDemand(TOKEN_PLAN_PROVIDER, refreshMedia())
 
-    const startLogin = Effect.fn("AlibabaUsagePlugin.startLogin")(function* () {
+    const startLogin = Effect.fn("AlibabaUsagePlugin.startLogin")(function* (input?: { callbackOrigin?: string }) {
       const previous = [...pendingLogins.values()]
       pendingLogins.clear()
       if (previous.length > 0) {
@@ -1052,6 +1053,11 @@ export const Plugin = define({
                 (existing) =>
                   new Promise<void>((resolve) => {
                     clearTimeout(existing.timer)
+                    AlibabaOAuthBridge.unregister(existing.state)
+                    if (!existing.server) {
+                      resolve()
+                      return
+                    }
                     existing.server.close(() => resolve())
                     existing.server.closeAllConnections()
                   }),
@@ -1062,18 +1068,117 @@ export const Plugin = define({
       }
 
       const callbackConfig = resolveLoginCallbackConfig()
+      const isContainer = detectContainerEnvironment()
+      const isRemote = detectRemoteEnvironment()
       const state = randomBytes(16).toString("hex")
 
-      const isAllowedOrigin = (origin: string | undefined) => {
-        if (!origin) return true
-        return origin === CONSOLE_ORIGIN || /^https:\/\/[a-z0-9-]+\.alibabacloud\.com$/i.test(origin)
+      const parseCallbackPayload = (url: URL, rawBody: string, contentType: string) =>
+        parseSearchParamsCallback(url.searchParams) ??
+        parseManualLoginInput(rawBody) ??
+        (() => {
+          const mpToken =
+            parseMultipartField(rawBody, contentType, "access_token") ??
+            parseMultipartField(rawBody, contentType, "accessToken")
+          if (!mpToken) return undefined
+          const mpAgent =
+            parseMultipartField(rawBody, contentType, "console_switch_agent") ??
+            parseMultipartField(rawBody, contentType, "switchAgent")
+          return {
+            accessToken: mpToken,
+            region:
+              parseMultipartField(rawBody, contentType, "console_region") ??
+              parseMultipartField(rawBody, contentType, "consoleRegion"),
+            switchAgent: parseAgentNumber(mpAgent),
+          }
+        })()
+
+      const completeFromCallback = async (
+        url: URL,
+        rawBody: string,
+        contentType: string,
+      ): Promise<{ status: number; contentType: string; body: string }> => {
+        if (url.searchParams.get("state") !== state) {
+          return { status: 400, contentType: "text/plain; charset=utf-8", body: "Invalid state" }
+        }
+        const parsed = parseCallbackPayload(url, rawBody, contentType)
+        if (!parsed?.accessToken) {
+          return { status: 400, contentType: "text/plain; charset=utf-8", body: "Missing access token" }
+        }
+
+        const sessionToSave: StoredSession = {
+          accessToken: parsed.accessToken,
+          region: parsed.region || GATEWAY_REGION,
+          ...(parsed.switchAgent !== undefined ? { switchAgent: parsed.switchAgent } : {}),
+        }
+        await Effect.runPromise(saveSession(sessionToSave))
+
+        const entry = pendingLogins.get(state)
+        if (entry) {
+          entry.status = "complete"
+          clearTimeout(entry.timer)
+          AlibabaOAuthBridge.unregister(state)
+          const server = entry.server
+          if (server) {
+            setTimeout(() => {
+              server.close()
+              server.closeAllConnections()
+            }, 250)
+          }
+        }
+
+        return {
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          body: "<html><body><h3>Alibaba Cloud connected to OpenCode. You can close this window.</h3></body></html>",
+        }
+      }
+
+      const mainChannelOrigin = callbackConfig.port === 0 ? parseCallbackOrigin(input?.callbackOrigin) : undefined
+      if (mainChannelOrigin) {
+        const unregister = AlibabaOAuthBridge.register(state, async (request) => {
+          const result = await completeFromCallback(request.url, request.body, request.contentType ?? "")
+          return {
+            status: result.status,
+            headers: { "Content-Type": result.contentType },
+            body: result.body,
+          }
+        })
+
+        const entry: PendingLogin = {
+          state,
+          status: "pending",
+          timer: setTimeout(() => {
+            if (entry.status === "pending") entry.status = "expired"
+            entry.close()
+          }, LOGIN_TIMEOUT_MS),
+          close: () => {
+            clearTimeout(entry.timer)
+            unregister()
+          },
+        }
+        pendingLogins.set(state, entry)
+
+        const url = buildAlibabaLoginUrl({
+          state,
+          noticePort: mainChannelOrigin.port,
+          noticeHost: mainChannelOrigin.host,
+        })
+        return {
+          url,
+          state,
+          port: mainChannelOrigin.port,
+          isContainer,
+          isRemote,
+          tunnelConfigured: true,
+          callbackMode: "main-channel" as const,
+        }
       }
 
       const server = http.createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store")
         res.setHeader("Vary", "Origin, Access-Control-Request-Private-Network")
         const origin = req.headers.origin
-        if (!isAllowedOrigin(origin)) {
+        if (!AlibabaOAuthBridge.isAllowedAlibabaOrigin(origin)) {
           res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" })
           res.end("Origin not allowed")
           return
@@ -1094,62 +1199,14 @@ export const Plugin = define({
         }
 
         const url = new URL(req.url ?? "/", "http://127.0.0.1")
-        if (url.searchParams.get("state") !== state) {
-          res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
-          res.end("Invalid state")
-          return
-        }
-
         const rawBody =
           req.method === "POST" || req.method === "PUT" || req.method === "PATCH"
             ? await readRequestBody(req).catch(() => "")
             : ""
         const contentType = String(req.headers["content-type"] ?? "")
-        const parsed =
-          parseSearchParamsCallback(url.searchParams) ??
-          parseManualLoginInput(rawBody) ??
-          (() => {
-            const mpToken =
-              parseMultipartField(rawBody, contentType, "access_token") ??
-              parseMultipartField(rawBody, contentType, "accessToken")
-            if (!mpToken) return undefined
-            const mpAgent =
-              parseMultipartField(rawBody, contentType, "console_switch_agent") ??
-              parseMultipartField(rawBody, contentType, "switchAgent")
-            return {
-              accessToken: mpToken,
-              region:
-                parseMultipartField(rawBody, contentType, "console_region") ??
-                parseMultipartField(rawBody, contentType, "consoleRegion"),
-              switchAgent: parseAgentNumber(mpAgent),
-            }
-          })()
-
-        if (!parsed?.accessToken) {
-          res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" })
-          res.end("Missing access token")
-          return
-        }
-
-        const sessionToSave: StoredSession = {
-          accessToken: parsed.accessToken,
-          region: parsed.region || GATEWAY_REGION,
-          ...(parsed.switchAgent !== undefined ? { switchAgent: parsed.switchAgent } : {}),
-        }
-        await Effect.runPromise(saveSession(sessionToSave))
-
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-        res.end("<html><body><h3>Alibaba Cloud connected to OpenCode. You can close this window.</h3></body></html>")
-
-        const entry = pendingLogins.get(state)
-        if (entry) {
-          entry.status = "complete"
-          clearTimeout(entry.timer)
-          setTimeout(() => {
-            server.close()
-            server.closeAllConnections()
-          }, 250)
-        }
+        const result = await completeFromCallback(url, rawBody, contentType)
+        res.writeHead(result.status, { "Content-Type": result.contentType })
+        res.end(result.body)
       })
 
       const boundPort = yield* Effect.tryPromise({
@@ -1190,14 +1247,17 @@ export const Plugin = define({
         noticePort: port,
         noticeHost: callbackConfig.publicHost,
       })
+      const tunnelConfigured = callbackConfig.port > 0
       return {
         url,
         state,
         port,
         bindHost: callbackConfig.host,
         bindPort: boundPort,
-        isContainer: detectContainerEnvironment(),
-        tunnelConfigured: callbackConfig.port > 0,
+        isContainer,
+        isRemote,
+        tunnelConfigured,
+        callbackMode: tunnelConfigured ? ("dedicated-tunnel" as const) : ("local-ephemeral" as const),
       }
     })
 
@@ -1213,7 +1273,7 @@ export const Plugin = define({
         tokenPlan: (input) => fetchUsage(input.refresh),
         sessionQuota: (input) => pollSessionQuota(input),
         discountedModels: (input) => fetchDiscountedModels(input.refresh),
-        startLogin: () => startLogin(),
+        startLogin: (input) => startLogin(input),
         loginStatus: (input) =>
           Effect.sync(() => {
             const entry = pendingLogins.get(input.state)
@@ -1378,6 +1438,21 @@ export function detectContainerEnvironment(
 ): boolean {
   if (env.REMOTE_CONTAINERS || env.DEVCONTAINER || env.CODESPACES || env.container) return true
   return hasDockerEnv()
+}
+
+// Detects whether the OpenCode server is running in any remote or headless environment
+// (container, SSH session, explicitly named remote server, or headless Linux without a display),
+// where an ephemeral loopback callback port on the server cannot be reached by the user's browser.
+export function detectRemoteEnvironment(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  hasDockerEnv: () => boolean = () => existsSync("/.dockerenv"),
+): boolean {
+  if (detectContainerEnvironment(env, hasDockerEnv)) return true
+  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return true
+  if (env.OPENCODE_SERVER_NAME?.trim() || env.OPENCODE_MACHINE_NAME?.trim()) return true
+  if (platform === "linux" && !env.DISPLAY?.trim() && !env.WAYLAND_DISPLAY?.trim()) return true
+  return false
 }
 
 function parseCallbackPort(raw: string | undefined): number | undefined {

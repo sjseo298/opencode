@@ -11,6 +11,7 @@ import {
   hasAlibabaTokenPlanModel,
   isAlibabaTokenPlanProvider,
   normalizeSessionQuota,
+  parseCallbackOrigin,
   reconcileSessionQuota,
   resolveModelDiscount,
   stripDiscountNameSuffix,
@@ -147,6 +148,16 @@ test("buildAlibabaLoginUrl formats default and custom notice host/port", () => {
   expect(buildAlibabaLoginUrl({ state: "abc123", noticeHost: "bad host/path", noticePort: 70000 })).toBe(
     "https://modelstudio.console.alibabacloud.com/console-login?notice=127.0.0.1:65535?state=abc123",
   )
+})
+
+test("parseCallbackOrigin extracts host and port and normalizes localhost to 127.0.0.1", () => {
+  expect(parseCallbackOrigin("http://127.0.0.1:49390")).toEqual({ host: "127.0.0.1", port: 49390 })
+  expect(parseCallbackOrigin("http://localhost:49390/sessions")).toEqual({ host: "127.0.0.1", port: 49390 })
+  expect(parseCallbackOrigin("https://opencode.internal")).toEqual({ host: "opencode.internal", port: 443 })
+  expect(parseCallbackOrigin("http://192.168.1.20")).toEqual({ host: "192.168.1.20", port: 80 })
+  expect(parseCallbackOrigin("ws://127.0.0.1:49390")).toBeUndefined()
+  expect(parseCallbackOrigin("not-a-url")).toBeUndefined()
+  expect(parseCallbackOrigin(undefined)).toBeUndefined()
 })
 
 test("resolves Alibaba model discounts for picker names and footer badges", () => {

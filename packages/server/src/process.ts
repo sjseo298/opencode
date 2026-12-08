@@ -2,6 +2,7 @@ export * as ServerProcess from "./process"
 
 import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
+import { AlibabaOAuthBridge } from "@opencode/core/plugin/builtin/alibaba-oauth-bridge"
 import { Bus } from "@opencode/core/bus"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
@@ -91,6 +92,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
         RequestSite.middleware(options),
         HttpMiddleware.compression(),
         HttpMiddleware.cors({ allowedOrigins: (origin) => isAllowedCorsOrigin(origin, options), maxAge: 86_400 }),
+        alibabaOAuthCallbackMiddleware,
       ),
       errorResponseLogger,
     )
@@ -247,6 +249,39 @@ function dispatch(
       return unauthorizedResponse(request)
     if (ready) return yield* app.value
     return unavailable(state)
+  })
+}
+
+function alibabaOAuthCallbackMiddleware<E, R>(
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, E, R | HttpServerRequest.HttpServerRequest> {
+  return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const url = rawRequestURL(request.url)
+    if (!url || (url.pathname !== "/" && url.pathname !== "/callback")) return yield* app
+    const state = url.searchParams.get("state")
+    if (!state || !AlibabaOAuthBridge.hasPending(state)) return yield* app
+
+    const body =
+      request.method === "POST" || request.method === "PUT" || request.method === "PATCH"
+        ? yield* request.text.pipe(Effect.orElseSucceed(() => ""))
+        : ""
+    const result = yield* Effect.promise(() =>
+      AlibabaOAuthBridge.handle({
+        state,
+        method: request.method,
+        url,
+        origin: request.headers.origin,
+        contentType: request.headers["content-type"],
+        body,
+        requestPrivateNetwork: request.headers["access-control-request-private-network"] === "true",
+      }),
+    )
+    if (!result) return yield* app
+    return HttpServerResponse.text(result.body, {
+      status: result.status,
+      headers: result.headers,
+    })
   })
 }
 

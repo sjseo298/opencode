@@ -52,6 +52,14 @@ export type DiscountedModels = typeof DiscountedModelsSchema.Type
 
 export const ALIBABA_CONSOLE_ORIGIN = "https://modelstudio.console.alibabacloud.com"
 
+export const LoginCallbackModeSchema = Schema.Literals([
+  "main-channel",
+  "dedicated-tunnel",
+  "local-ephemeral",
+]).annotate({ identifier: "AlibabaUsage.LoginCallbackMode" })
+
+export type LoginCallbackMode = typeof LoginCallbackModeSchema.Type
+
 export const LoginStartSchema = Schema.Struct({
   url: Schema.String,
   state: Schema.String,
@@ -59,10 +67,30 @@ export const LoginStartSchema = Schema.Struct({
   bindHost: optional(Schema.String),
   bindPort: optional(Schema.Number),
   isContainer: optional(Schema.Boolean),
+  isRemote: optional(Schema.Boolean),
   tunnelConfigured: optional(Schema.Boolean),
+  callbackMode: optional(LoginCallbackModeSchema),
 }).annotate({ identifier: "AlibabaUsage.LoginStart" })
 
 export type LoginStart = typeof LoginStartSchema.Type
+
+/**
+ * Parses an HTTP(S) origin or URL (e.g. `http://127.0.0.1:49390`) into a host and port
+ * suitable for Alibaba's `notice=<host>:<port>` callback parameter. Normalizes `localhost`
+ * to `127.0.0.1` so IPv4 SSH tunnels are reached reliably.
+ */
+export function parseCallbackOrigin(raw: string | undefined): { readonly host: string; readonly port: number } | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed) return undefined
+  const parsed = URL.parse(trimmed)
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) return undefined
+  const rawHost = parsed.hostname.trim()
+  if (!rawHost || !/^[A-Za-z0-9.:_-]+$/.test(rawHost)) return undefined
+  const host = rawHost.toLowerCase() === "localhost" ? "127.0.0.1" : rawHost
+  const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
+  return { host, port }
+}
 
 /**
  * Builds an Alibaba Cloud Model Studio console-login URL targeting a specific callback
@@ -157,7 +185,11 @@ export const AlibabaUsageRpc = Rpc.define({
       output: Schema.toStandardSchemaV1(DiscountedModelsSchema),
     },
     startLogin: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      input: Schema.toStandardSchemaV1(
+        Schema.Struct({
+          callbackOrigin: optional(Schema.String),
+        }),
+      ),
       output: Schema.toStandardSchemaV1(LoginStartSchema),
     },
     loginStatus: {

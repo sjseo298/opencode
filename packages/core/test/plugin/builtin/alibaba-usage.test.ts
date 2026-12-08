@@ -8,6 +8,7 @@ import {
   buildModelsGatewayEndpoint,
   buildModelsGatewayParams,
   detectContainerEnvironment,
+  detectRemoteEnvironment,
   extractCapturedToken,
   parseGatewayModelsResponse,
   parseGatewayUsageResponse,
@@ -15,6 +16,7 @@ import {
   parseTokenPlanMediaModels,
   resolveLoginCallbackConfig,
 } from "../../../src/plugin/builtin/alibaba-usage.js"
+import { AlibabaOAuthBridge } from "../../../src/plugin/builtin/alibaba-oauth-bridge.js"
 
 describe("AlibabaUsagePlugin native gateway helpers", () => {
   test("builds international Singapore gateway endpoint and params", () => {
@@ -391,6 +393,68 @@ describe("AlibabaUsagePlugin OAuth callback bind config", () => {
     expect(detectContainerEnvironment({ REMOTE_CONTAINERS: "true" }, () => false)).toBe(true)
     expect(detectContainerEnvironment({ DEVCONTAINER: "1" }, () => false)).toBe(true)
     expect(detectContainerEnvironment({}, () => true)).toBe(true)
+  })
+
+  test("detects remote host environments including SSH, named servers, and headless Linux", () => {
+    expect(detectRemoteEnvironment({}, "darwin", () => false)).toBe(false)
+    expect(detectRemoteEnvironment({ DISPLAY: ":0" }, "linux", () => false)).toBe(false)
+    expect(detectRemoteEnvironment({ WAYLAND_DISPLAY: "wayland-0" }, "linux", () => false)).toBe(false)
+    expect(detectRemoteEnvironment({}, "linux", () => false)).toBe(true)
+    expect(detectRemoteEnvironment({ SSH_CONNECTION: "10.0.0.2 50000 10.0.0.1 22" }, "darwin", () => false)).toBe(true)
+    expect(detectRemoteEnvironment({ OPENCODE_SERVER_NAME: "host" }, "darwin", () => false)).toBe(true)
+    expect(detectRemoteEnvironment({}, "darwin", () => true)).toBe(true)
+  })
+
+  test("bridges main-channel Alibaba OAuth preflight and POST callbacks with origin checks", async () => {
+    AlibabaOAuthBridge.clear()
+    let receivedBody = ""
+    const unregister = AlibabaOAuthBridge.register("state-123", async (req) => {
+      receivedBody = req.body
+      return {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+        body: "ok",
+      }
+    })
+
+    expect(AlibabaOAuthBridge.hasPending("state-123")).toBe(true)
+    expect(AlibabaOAuthBridge.hasPending("unknown")).toBe(false)
+
+    const preflight = await AlibabaOAuthBridge.handle({
+      state: "state-123",
+      method: "OPTIONS",
+      url: new URL("http://127.0.0.1:49390/?state=state-123"),
+      origin: "https://modelstudio.console.alibabacloud.com",
+      body: "",
+      requestPrivateNetwork: true,
+    })
+    expect(preflight?.status).toBe(204)
+    expect(preflight?.headers["Access-Control-Allow-Origin"]).toBe("https://modelstudio.console.alibabacloud.com")
+    expect(preflight?.headers["Access-Control-Allow-Private-Network"]).toBe("true")
+
+    const rejected = await AlibabaOAuthBridge.handle({
+      state: "state-123",
+      method: "POST",
+      url: new URL("http://127.0.0.1:49390/?state=state-123"),
+      origin: "https://evil.example.com",
+      body: '{"access_token":"tok"}',
+    })
+    expect(rejected?.status).toBe(403)
+    expect(receivedBody).toBe("")
+
+    const accepted = await AlibabaOAuthBridge.handle({
+      state: "state-123",
+      method: "POST",
+      url: new URL("http://127.0.0.1:49390/?state=state-123"),
+      origin: "https://modelstudio.console.alibabacloud.com",
+      body: '{"access_token":"tok_123456789012"}',
+    })
+    expect(accepted?.status).toBe(200)
+    expect(accepted?.headers["Access-Control-Allow-Origin"]).toBe("https://modelstudio.console.alibabacloud.com")
+    expect(receivedBody).toBe('{"access_token":"tok_123456789012"}')
+
+    unregister()
+    expect(AlibabaOAuthBridge.hasPending("state-123")).toBe(false)
   })
 
   test("ignores invalid or out-of-range port values", () => {

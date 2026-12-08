@@ -13,7 +13,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { Show, createSignal, onCleanup, onMount } from "solid-js"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
-import { AlibabaOAuthPortCommands } from "./oauth-port-commands"
+import { AlibabaOAuthPortCommands, resolveAlibabaCallbackOrigin } from "./oauth-port-commands"
 
 export const DEFAULT_COMPACTION_HANDOFF_TIMEOUT_MS = 30 * 60_000
 
@@ -140,7 +140,11 @@ export function DialogAlibabaAuthGate(props: {
     setCopiedUrl(false)
 
     try {
-      const started = await rpc().startLogin({}, callOpts())
+      const started = await rpc().startLogin(
+        { callbackOrigin: resolveAlibabaCallbackOrigin(sdk.url) },
+        callOpts(),
+      )
+
       setLoginSession(started)
 
       if (openBrowser) platform.openExternal(started.url)
@@ -264,7 +268,9 @@ export function DialogAlibabaAuthGate(props: {
                   bindHost={session().bindHost}
                   bindPort={session().bindPort}
                   isContainer={session().isContainer}
+                  isRemote={session().isRemote}
                   tunnelConfigured={session().tunnelConfigured}
+                  callbackMode={session().callbackMode}
                 />
 
                 <div class="flex flex-col gap-1.5">
