@@ -1,7 +1,10 @@
 import { Show } from "solid-js"
+import type { SessionInfo } from "@opencode/client/promise"
 import { Menu } from "@opencode/ui/menu"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useOptionalPluginAttachment } from "@/runtime/plugin/attachment"
+import { PluginSlot } from "@/runtime/plugin/render"
 import { ServerConnection } from "@/runtime/server/registry"
 import type { LocalProject } from "@/shell/state/layout"
 import { fileManagerApp } from "./file-manager"
@@ -16,6 +19,8 @@ export function ProjectMenuItems(props: {
   importingSession?: boolean
   canRevealProject: (server: ServerConnection.Any) => boolean
   onOpenProjectNewSession: (server: ServerConnection.Any, directory: string) => void
+  creatingProjectSession?: (server: ServerConnection.Any, directory: string) => boolean
+  onOpenProjectSession?: (server: ServerConnection.Any, directory: string) => Promise<SessionInfo | undefined>
   onImportSession: (server: ServerConnection.Any, project: LocalProject) => void
   onEditProject: (server: ServerConnection.Any, project: LocalProject) => void
   onRevealProject: (server: ServerConnection.Any, project: LocalProject) => void
@@ -26,11 +31,36 @@ export function ProjectMenuItems(props: {
 
   const platform = usePlatform()
 
+  const attachment = useOptionalPluginAttachment()
+
+  const pluginServer = () => attachment?.server(ServerConnection.key(props.server))
+
   return (
     <>
       <Menu.Item onSelect={() => props.onOpenProjectNewSession(props.server, props.project.worktree)}>
         {language.t("command.session.new")}
       </Menu.Item>
+      <Show when={props.onOpenProjectSession && pluginServer()} keyed>
+        {(server) => (
+          <PluginSlot
+            at="home.project.menu"
+            input={{
+              server,
+              directory: props.project.worktree,
+              get busy() {
+                return props.creatingProjectSession?.(props.server, props.project.worktree)
+              },
+              async openSession() {
+                const created = await props.onOpenProjectSession?.(props.server, props.project.worktree)
+
+                if (!created) return undefined
+
+                return attachment?.session(ServerConnection.key(props.server), created.id)
+              },
+            }}
+          />
+        )}
+      </Show>
       <Show when={props.onViewHistory} keyed>
         {(open) => (
           <Menu.Item

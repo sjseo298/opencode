@@ -1249,6 +1249,12 @@ export function createPluginAttachment(apis: HostApis) {
     attach: () => apis.attach(mounted),
     /** The routed `MountedSession`. */
     current,
+    /** The live `ServerRef` for a connected server key, when its controller is ready. */
+    server,
+    /** The `SessionRef` for an open session tab on a server, if present. */
+    session(serverID: string, sessionID: string) {
+      return untrack(sessions).find((item) => item.key === `${serverID}\n${sessionID}`)
+    },
     /**
      * What a send to a session waits for before its request goes out: the `BuiltinPromptGate` of every plugin that
      * ships with the app, which prepares the session for its next step. A session no open tab owns has no gate.

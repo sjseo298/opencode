@@ -104,6 +104,8 @@ export function createHomeProjectsController(
       },
       add: home.project.add,
       openNewSession: actions.openNewSession,
+      creatingSession: actions.creatingSession,
+      openSession: actions.openSession,
       canImportSession: actions.canImportSession,
       importingSession: actions.importingSession,
       importSession: actions.importSession,

@@ -1,5 +1,10 @@
-import { startTransition } from "solid-js"
+import { batch, startTransition } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
+import {
+  getExecutionModelDefault,
+  getPlanModelDefault,
+  toSessionModelMetadata,
+} from "@/providers/models/role-models"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useTabs, type Tab } from "./tabs"
@@ -30,6 +35,65 @@ export function createProjectSessionActions() {
     openProjectNewSession(conn: ServerConnection.Any, directory: string) {
       global.serverCtx(ServerConnection.key(conn))?.projects.touch(directory)
       void tabs.newDraft({ server: ServerConnection.key(conn), directory })
+    },
+    async createProjectSession(conn: ServerConnection.Any, directory: string) {
+      const serverKey = ServerConnection.key(conn)
+      const ctx = global.serverCtx(serverKey)
+
+      if (!ctx) return undefined
+
+      const planDefault = getPlanModelDefault()
+      const execDefault = getExecutionModelDefault()
+
+      const model = planDefault
+        ? { id: planDefault.modelID, providerID: planDefault.providerID, variant: planDefault.variant }
+        : undefined
+
+      const session = await ctx.data.session.create({ location: { directory }, model }).request
+
+      const metadataEntries: Array<[string, Record<string, string>]> = []
+
+      if (planDefault) {
+        metadataEntries.push([
+          "planModel",
+          toSessionModelMetadata({
+            providerID: planDefault.providerID,
+            id: planDefault.modelID,
+            variant: planDefault.variant,
+          }),
+        ])
+      }
+
+      if (execDefault) {
+        metadataEntries.push([
+          "executionModel",
+          toSessionModelMetadata({
+            providerID: execDefault.providerID,
+            id: execDefault.modelID,
+            variant: execDefault.variant,
+          }),
+        ])
+      }
+
+      if (metadataEntries.length > 0) {
+        await ctx.sdk.api.session
+          .update({
+            sessionID: session.id,
+            metadata: Object.fromEntries(metadataEntries),
+          })
+          .catch(() => undefined)
+      }
+
+      batch(() => {
+        ctx.data.session.remember(ctx.data.session.get(session.id) ?? session)
+        ctx.projects.touch(directory)
+
+        const tab = tabs.addSessionTab({ server: serverKey, sessionId: session.id })
+
+        tabs.select(tab)
+      })
+
+      return session
     },
     openProjectSession(
       conn: ServerConnection.Any,

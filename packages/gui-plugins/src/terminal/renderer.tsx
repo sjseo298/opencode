@@ -57,7 +57,7 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
 
   // `new` selects the terminal and asks it to take focus, unless the user moved on while it was created. Then opening
   // its tab, which asks for focus again, gives that up.
-  const create = (session: MountedSession, terminal: TerminalSession) =>
+  const create = (session: SessionRef, terminal: TerminalSession) =>
     void terminal.new().then((id) => {
       if (!id || ctx.signal.aborted) return
       const focused = terminal.focusRequested(id)
@@ -66,6 +66,25 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
 
       if (!focused) terminal.cancelFocus()
     })
+
+  ctx.add(BuiltinSlot, {
+    at: "home.project.menu",
+    render: (input) => (
+      <Show when={model.available(input.server)}>
+        <Menu.Item
+          disabled={input.busy}
+          onSelect={() => {
+            void input.openSession().then((session) => {
+              if (!session || ctx.signal.aborted) return
+              create(session, model.load(session))
+            })
+          }}
+        >
+          {ctx.t("location.open")}
+        </Menu.Item>
+      </Show>
+    ),
+  })
 
   ctx.add(BuiltinSlot, {
     at: "session.location.branch.menu",

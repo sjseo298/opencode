@@ -681,4 +681,29 @@ describe("terminal model", () => {
       jest.useRealTimers()
     }
   })
+
+  test("a newly created project session opens a focused terminal in the project directory when supported", async () => {
+    const server = fakeServer()
+    server.state.directory = "/workspace/my-project"
+    const { model, session } = setup(server)
+    expect(model.available(server.ref)).toBe(true)
+
+    const projectSession: SessionRef = {
+      ...session,
+      id: "ses_project_term",
+      key: `${server.ref.id}\nses_project_term`,
+      location: { directory: "/workspace/my-project" },
+    }
+
+    const terminal = model.load(projectSession)
+    const id = await terminal.new()
+    await flush()
+
+    expect(id).toBe("pty_new1")
+    expect(server.calls.create).toEqual([
+      expect.objectContaining({ sessionID: "ses_project_term", cwd: "/workspace/my-project", title: "Terminal 1" }),
+    ])
+    expect(terminal.active()).toBe("pty_new1")
+    expect(terminal.focusRequested("pty_new1")).toBe(true)
+  })
 })

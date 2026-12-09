@@ -16,6 +16,7 @@ import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { Tooltip } from "@opencode/ui/tooltip"
+import type { SessionInfo } from "@opencode/client/promise"
 import type { HomeProjectSelection, LocalProject } from "@/shell/state/layout"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -72,6 +73,8 @@ export type HomeProjectsViewProps = {
   onHideServer: (server: ServerConnection.Any) => void
   onSelectProject: (server: ServerConnection.Any, directory: string) => void
   onOpenProjectNewSession: (server: ServerConnection.Any, directory: string) => void
+  creatingProjectSession?: (server: ServerConnection.Any, directory: string) => boolean
+  onOpenProjectSession?: (server: ServerConnection.Any, directory: string) => Promise<SessionInfo | undefined>
   canImportSession: boolean
   importingSession?: boolean
   onImportSession: (server: ServerConnection.Any, project: LocalProject) => void

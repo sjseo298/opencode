@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import type { SessionInfo } from "@opencode/client/promise"
 import { useLocation } from "@solidjs/router"
 import { createSignal, onCleanup, untrack } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -59,6 +60,7 @@ export function createProjectActions() {
 
   const currentPath = () => location.pathname + location.search
   const [importState, setImportState] = createSignal(INITIAL_PROJECT_IMPORT_STATE)
+  const [creatingSessions, setCreatingSessions] = createSignal(new Set<string>())
   let pendingToast: number | undefined
 
   const dispatchImport = (event: ProjectImportEvent) => {
@@ -159,6 +161,43 @@ export function createProjectActions() {
     openNewSession(conn: ServerConnection.Any, directory: string) {
       if (authenticate(conn, (next) => sessions.openProjectNewSession(next, directory))) return
       sessions.openProjectNewSession(conn, directory)
+    },
+    creatingSession(conn: ServerConnection.Any, directory: string) {
+      return creatingSessions().has(`${ServerConnection.key(conn)}:${directory}`)
+    },
+    openSession(conn: ServerConnection.Any, directory: string): Promise<SessionInfo | undefined> {
+      const key = `${ServerConnection.key(conn)}:${directory}`
+
+      if (creatingSessions().has(key)) return Promise.resolve(undefined)
+
+      const run = (target: ServerConnection.Any) => {
+        setCreatingSessions((prev) => new Set([...prev, key]))
+
+        return sessions
+          .createProjectSession(target, directory)
+          .catch((cause: unknown) => {
+            showToast({
+              title: language.t("common.requestFailed"),
+              description: errorMessage(cause, language.t("common.requestFailed")),
+            })
+
+            return undefined
+          })
+          .finally(() =>
+            setCreatingSessions((prev) => {
+              const next = new Set(prev)
+              next.delete(key)
+
+              return next
+            }),
+          )
+      }
+
+      const auth = Promise.withResolvers<SessionInfo | undefined>()
+
+      if (authenticate(conn, (next) => void run(next).then(auth.resolve))) return auth.promise
+
+      return run(conn)
     },
     canImportSession: !!platform.openAttachmentPickerDialog,
     importingSession: () => selectProjectImporting(importState()),

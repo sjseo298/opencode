@@ -4,7 +4,7 @@
 import type { Schema } from "effect"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Cleanup, type Contract, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
-import type { Desktop, Layout, Locale, OpenOptions, SessionRef, StorageScope, StoreOptions } from "./host-apis.js"
+import type { Desktop, Layout, Locale, OpenOptions, ServerRef, SessionRef, StorageScope, StoreOptions } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
@@ -165,6 +165,17 @@ export interface BuiltinSlotMap extends SlotMap {
   readonly "session.panel.new": NewTabSlotInput
   /** In the side panel's New tab view, under its launchers and above the recently closed tabs. */
   readonly "session.panel.new.list": NewTabSlotInput
+  /** Items after New session in a project's Home menu. */
+  readonly "home.project.menu": {
+    /** The server that owns the project. */
+    readonly server: ServerRef
+    /** The project's root worktree directory. */
+    readonly directory: string
+    /** Whether a session creation is already in flight for this project. */
+    readonly busy?: boolean
+    /** Creates and opens a real session in this project, returning its `SessionRef` once its tab is open. */
+    openSession(): Promise<SessionRef | undefined>
+  }
 }
 
 /** What the slots of the side panel's New tab view pass to `render`. */
