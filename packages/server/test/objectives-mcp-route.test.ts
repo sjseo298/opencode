@@ -59,9 +59,18 @@ describe("Streamable HTTP Objectives MCP route", () => {
 
   it.live("publishes external agent messages as assistant messages (never user messages)", () =>
     Effect.gen(function* () {
-      const handler = yield* ServerFetch.make({})
-      const callMcp = (id: number, name: string, args: Record<string, unknown>) =>
-        Effect.promise(async () => {
+      const handler = yield* ServerFetch.make({
+        models: { fetch: false },
+        // Isolate from the user's global config: without this, llamacpp discovery from
+        // ~/.config/opencode/opencode.jsonc phones home over mDNS during plugin activation.
+        config: { directory: process.cwd(), claude: false, content: JSON.stringify({}) },
+      })
+      const callMcp = (id: number, name: string, args: Record<string, unknown>): Promise<{
+        result?: { content: Array<{ text: string }>; isError?: boolean }
+        error?: { code: number; message: string }
+      }> =>
+        Effect.runPromise(
+          Effect.promise(async () => {
           const response = await handler(
             new Request(`http://opencode.local${OBJECTIVES_MCP_PATH}`, {
               method: "POST",
@@ -83,21 +92,59 @@ describe("Streamable HTTP Objectives MCP route", () => {
             .map((entry) => entry.trim())
             .find((entry) => entry.startsWith("data:"))
           const json = line ? line.slice(5).trim() : raw.trim()
-          return JSON.parse(json) as { result: { content: Array<{ text: string }>; isError?: boolean } }
-        })
+          return JSON.parse(json) as { result?: { content: Array<{ text: string }>; isError?: boolean }; error?: { code: number; message: string } }
+          }),
+        )
 
-      const created = yield* callMcp(1, "objectives_create_session", { title: "Agent Message Session" })
-      const createdPayload = JSON.parse(created.result.content[0].text) as { session: { id: string } }
+      // The external objectives RPC is registered asynchronously during plugin load (same warm-up
+      // strategy as the CLI stdio bridge's waitForPlugins); retry until available on the real clock.
+      const callMcpReady = async (id: number, name: string, args: Record<string, unknown>) => {
+        let res: Awaited<ReturnType<typeof callMcp>> | undefined
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          res = await callMcp(id, name, args)
+          // The route answers JSON-RPC -32603 while the objectives plugin/RPC has not loaded yet.
+          if (res.result || res.error?.code !== -32603) return res
+          await Bun.sleep(50 * (attempt + 1))
+        }
+        throw new Error(
+          `objectives MCP RPC still unavailable after retries: ${name} (${JSON.stringify(res).slice(0, 200)})`,
+        )
+      }
+
+      const guideRes = yield* Effect.promise(() => callMcpReady(4, "objectives_get_protocol_guide", {}))
+      const guidePayload = JSON.parse(guideRes.result!.content[0].text) as { protocolHash: string }
+      const listRes = yield* Effect.promise(() => callMcpReady(5, "objectives_list_sessions", {}))
+      const listPayload = JSON.parse(listRes.result!.content[0].text) as {
+        sessionSelectionToken: string
+        eligibleCount: number
+      }
+      const created = yield* Effect.promise(() =>
+        callMcpReady(6, "objectives_create_session", {
+          title: "Agent Message Session",
+          protocolHash: guidePayload.protocolHash,
+          sessionSelectionToken: listPayload.sessionSelectionToken,
+          ...(listPayload.eligibleCount > 0
+            ? {
+                userConfirmedNewSession: true,
+                userDecisionEvidence:
+                  "User asked for a dedicated fresh session for this agent-message verification task.",
+              }
+            : {}),
+        }),
+      )
+      const createdPayload = JSON.parse(created.result!.content[0].text) as { session: { id: string } }
       const sessionID = createdPayload.session.id
 
-      const posted = yield* callMcp(2, "objectives_post_message", {
-        sessionID,
-        text: "## Actualización externa\n\nSO-1 completado y verificado.",
-        agent: "antigravity",
-        model: { providerID: "mcp", id: "gemini-4" },
-      })
-      expect(posted.result.isError).toBeUndefined()
-      const postedPayload = JSON.parse(posted.result.content[0].text) as {
+      const posted = yield* Effect.promise(() =>
+        callMcp(7, "objectives_post_message", {
+          sessionID,
+          text: "## Actualización externa\n\nSO-1 completado y verificado.",
+          agent: "antigravity",
+          model: { providerID: "mcp", id: "gemini-4" },
+        }),
+      )
+      expect(posted.result!.isError).toBeUndefined()
+      const postedPayload = JSON.parse(posted.result!.content[0].text) as {
         ok: boolean
         sessionID: string
         messageID: string

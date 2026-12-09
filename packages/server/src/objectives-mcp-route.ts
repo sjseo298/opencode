@@ -1,5 +1,6 @@
 import { Bus } from "@opencode/core/bus"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Plugin } from "@opencode/core/plugin/service"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Mcp } from "@opencode/core/mcp/index"
@@ -34,7 +35,7 @@ import { Provider } from "@opencode/schema/provider"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import { Skill as SkillSchema } from "@opencode/schema/skill"
-import { DateTime, Effect, Layer } from "effect"
+import { Context, DateTime, Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "./auth"
 import { requestRef } from "./location"
@@ -100,14 +101,21 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
       )
     }
 
-    const callRpc = <A>(directory: string, method: string, input: unknown): Promise<A> =>
-      runInLocation(
-        directory,
+    const callRpc = <A>(directory: string, method: string, input: unknown): Promise<A> => {
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+      return Effect.runPromiseWith(runtimeContext)(
+        // Boot the full Location context (worktree.ts pattern): building it runs the plugin
+        // supervisor's first activation; then wait for readiness and run the RPC in that context.
+        // A bare rpc.call on a cold Location fails with 'RPC is unavailable: objectives.external'
+        // before built-in plugins register their RPCs.
         Effect.gen(function* () {
-          const rpc = yield* Rpc.Service
+          const context = yield* locations.contextEffect(ref)
+          yield* Context.get(context, Plugin.Service).awaitActivation
+          const rpc = Context.get(context, Rpc.Service)
           return (yield* rpc.call(ObjectivesExternalRpc.id, method, input)) as A
-        }),
+        }).pipe(Effect.scoped) as Effect.Effect<A, unknown, never>,
       )
+    }
 
     const makeAdapter = (defaultDirectory: string): ObjectivesMcpAdapter => ({
       defaultDirectory,

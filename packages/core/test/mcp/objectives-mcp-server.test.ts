@@ -153,26 +153,13 @@ describe("Objectives Protocol MCP Server", () => {
     const resources = await callMcpJsonRpc(handler, "resources/list")
     expect(resources.result.resources.map((r: { uri: string }) => r.uri)).toContain(OBJECTIVES_PROTOCOL_RESOURCE_URI)
 
-    const created = await callMcpJsonRpc(handler, "tools/call", {
+    // Attempt create_session BEFORE reading the guide -> mechanically rejected (read-before-write covers creation)
+    const blockedCreate = await callMcpJsonRpc(handler, "tools/call", {
       name: "objectives_create_session",
-      arguments: { title: "External Research Plan" },
+      arguments: { title: "Premature Session" },
     })
-    const createdPayload = JSON.parse(created.result.content[0].text)
-    const sessionID = createdPayload.session.id as string
-    createdSessionIDs.push(sessionID)
-
-    // Attempt write BEFORE reading guide -> must be rejected mechanically
-    const blocked = await callMcpJsonRpc(handler, "tools/call", {
-      name: "objectives_set_primary",
-      arguments: {
-        sessionID,
-        title: "Add MCP Objectives endpoint",
-        definitionOfDone: "All tests pass and endpoint serves live docs",
-      },
-    })
-    expect(blocked.result.isError).toBe(true)
-    const blockedBody = JSON.parse(blocked.result.content[0].text)
-    expect(blockedBody.error).toBe("READ_BEFORE_WRITE_REQUIRED")
+    expect(blockedCreate.result.isError).toBe(true)
+    expect(JSON.parse(blockedCreate.result.content[0].text).error).toBe("READ_BEFORE_WRITE_REQUIRED")
 
     // Read live protocol guide
     const guideRes = await callMcpJsonRpc(handler, "tools/call", {
@@ -190,12 +177,76 @@ describe("Objectives Protocol MCP Server", () => {
     })
     expect(resourceRead.result.contents[0].text).toContain(guide.protocolHash)
 
-    // Now write WITH protocolHash -> succeeds in investigating (approvedByUser: false)
+    // Attempt create_session AFTER guide but WITHOUT listing sessions -> SESSION_LIST_REQUIRED
+    const unlistedCreate = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: { title: "Unlisted Session", protocolHash: guide.protocolHash },
+    })
+    expect(unlistedCreate.result.isError).toBe(true)
+    expect(JSON.parse(unlistedCreate.result.content[0].text).error).toBe("SESSION_LIST_REQUIRED")
+
+    // List sessions first (empty directory -> eligibleCount 0, token issued)
+    const listFirst = JSON.parse(
+      (await callMcpJsonRpc(handler, "tools/call", { name: "objectives_list_sessions", arguments: {} })).result
+        .content[0].text,
+    )
+    expect(listFirst.sessionSelectionToken).toBeString()
+    expect(listFirst.eligibleCount).toBe(0)
+
+    // Create session with valid token -> allowed (no eligible sessions, no user confirmation needed)
+    const created = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: {
+        title: "External Research Plan",
+        protocolHash: guide.protocolHash,
+        sessionSelectionToken: listFirst.sessionSelectionToken,
+      },
+    })
+    const createdPayload = JSON.parse(created.result.content[0].text)
+    const sessionID = createdPayload.session.id as string
+    createdSessionIDs.push(sessionID)
+
+    // Attempt set_primary on a DIFFERENT session without any plan-init listing -> SESSION_LIST_REQUIRED
+    // (create_session consumed the token; each new plan requires a fresh objectives_list_sessions)
+    const unlistedPlan = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_set_primary",
+      arguments: {
+        sessionID: "sess-unlisted",
+        protocolHash: guide.protocolHash,
+        title: "Plan sin listar",
+        definitionOfDone: "Debe rechazarse por SESSION_LIST_REQUIRED.",
+      },
+    })
+    expect(unlistedPlan.result.isError).toBe(true)
+    expect(JSON.parse(unlistedPlan.result.content[0].text).error).toBe("SESSION_LIST_REQUIRED")
+
+    // Re-list to re-arm the token for plan initialization
+    const listAgain = JSON.parse(
+      (await callMcpJsonRpc(handler, "tools/call", { name: "objectives_list_sessions", arguments: {} })).result
+        .content[0].text,
+    )
+
+    // Attempt write WITHOUT protocolHash -> must still be rejected mechanically
+    const blocked = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_set_primary",
+      arguments: {
+        sessionID,
+        sessionSelectionToken: listAgain.sessionSelectionToken,
+        title: "Add MCP Objectives endpoint",
+        definitionOfDone: "All tests pass and endpoint serves live docs",
+      },
+    })
+    expect(blocked.result.isError).toBe(true)
+    const blockedBody = JSON.parse(blocked.result.content[0].text)
+    expect(blockedBody.error).toBe("READ_BEFORE_WRITE_REQUIRED")
+
+    // Now write WITH protocolHash + sessionSelectionToken -> succeeds in investigating (approvedByUser: false)
     const setPrimary = await callMcpJsonRpc(handler, "tools/call", {
       name: "objectives_set_primary",
       arguments: {
         sessionID,
         protocolHash: guide.protocolHash,
+        sessionSelectionToken: listAgain.sessionSelectionToken,
         title: "Implement feature X",
         definitionOfDone: "Feature X implemented and verified by bun test",
         plannedSecondaryCount: 1,
@@ -770,6 +821,11 @@ describe("Objectives Protocol MCP Server", () => {
     expect(guide.guideMarkdown).toContain("Option D")
     expect(guide.guideMarkdown).toContain("replaceActivePlan")
     const protocolHash = guide.protocolHash as string
+    const reList = async () =>
+      JSON.parse(
+        (await callMcpJsonRpc(handler, "tools/call", { name: "objectives_list_sessions", arguments: {} })).result
+          .content[0].text,
+      )
 
     // 2. List all sessions with derived eligibility fields
     const allList = JSON.parse(
@@ -824,12 +880,69 @@ describe("Objectives Protocol MCP Server", () => {
     )
     expect(queryList.sessions.map((s: { id: string }) => s.id)).toEqual(["ses_no_plan"])
 
+    // 3b. Mechanical session-selection gate on objectives_create_session
+    expect(allList.eligibleCount).toBe(3)
+    expect(allList.sessionSelectionToken).toBeString()
+
+    // Stale token (from an earlier listing) is rejected with SESSION_LIST_REQUIRED
+    const staleCreate = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: { title: "Stale", protocolHash, sessionSelectionToken: allList.sessionSelectionToken + "f" },
+    })
+    expect(staleCreate.result.isError).toBe(true)
+    expect(JSON.parse(staleCreate.result.content[0].text).error).toBe("SESSION_LIST_REQUIRED")
+
+    // Fresh listing + eligible sessions exist -> creating without user confirmation is blocked
+    const freshList = await reList()
+    const unconfirmedCreate = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: {
+        title: "Unconfirmed",
+        protocolHash,
+        sessionSelectionToken: freshList.sessionSelectionToken,
+      },
+    })
+    expect(unconfirmedCreate.result.isError).toBe(true)
+    const unconfirmedBody = JSON.parse(unconfirmedCreate.result.content[0].text)
+    expect(unconfirmedBody.error).toBe("USER_SESSION_CHOICE_REQUIRED")
+    expect(unconfirmedBody.eligibleCount).toBe(3)
+
+    // Placeholder evidence is rejected even with userConfirmedNewSession: true
+    const placeholderCreate = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: {
+        title: "Placeholder",
+        protocolHash,
+        sessionSelectionToken: (await reList()).sessionSelectionToken,
+        userConfirmedNewSession: true,
+        userDecisionEvidence: "ok",
+      },
+    })
+    expect(placeholderCreate.result.isError).toBe(true)
+    expect(JSON.parse(placeholderCreate.result.content[0].text).error).toBe("USER_SESSION_CHOICE_REQUIRED")
+
+    // Explicit non-placeholder user decision -> allowed
+    const confirmedCreate = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_create_session",
+      arguments: {
+        title: "Confirmed",
+        protocolHash,
+        sessionSelectionToken: (await reList()).sessionSelectionToken,
+        userConfirmedNewSession: true,
+        userDecisionEvidence:
+          "User said: none of the listed sessions fit this task, please create a brand new session for it.",
+      },
+    })
+    expect(confirmedCreate.result.isError).toBeUndefined()
+    expect(JSON.parse(confirmedCreate.result.content[0].text).session.id).toBe("ses_new")
+
     // 4. Busy session guard
     const busyRes = await callMcpJsonRpc(handler, "tools/call", {
       name: "objectives_set_primary",
       arguments: {
         sessionID: "ses_busy",
         protocolHash,
+        sessionSelectionToken: (await reList()).sessionSelectionToken,
         title: "Plan en sesion ocupada",
         definitionOfDone: "Debe rechazarse por SESSION_BUSY.",
       },
@@ -846,6 +959,7 @@ describe("Objectives Protocol MCP Server", () => {
           arguments: {
             sessionID: reuseSid,
             protocolHash,
+            sessionSelectionToken: (await reList()).sessionSelectionToken,
             title: "Plan inicial",
             definitionOfDone: "Completar plan inicial.",
             plannedSecondaryCount: 1,
@@ -863,6 +977,7 @@ describe("Objectives Protocol MCP Server", () => {
           arguments: {
             sessionID: reuseSid,
             protocolHash,
+            sessionSelectionToken: (await reList()).sessionSelectionToken,
             title: "Plan inicial revisado",
             definitionOfDone: "Completar plan revisado.",
             plannedSecondaryCount: 1,
@@ -912,6 +1027,7 @@ describe("Objectives Protocol MCP Server", () => {
       arguments: {
         sessionID: reuseSid,
         protocolHash,
+        sessionSelectionToken: (await reList()).sessionSelectionToken,
         title: "Nuevo plan sin confirmacion",
         definitionOfDone: "Debe bloquearse por defecto.",
       },
@@ -928,6 +1044,7 @@ describe("Objectives Protocol MCP Server", () => {
           arguments: {
             sessionID: reuseSid,
             protocolHash,
+            sessionSelectionToken: (await reList()).sessionSelectionToken,
             title: "Plan inicial revisado",
             definitionOfDone: "Plan completamente nuevo tras confirmacion explicita.",
             plannedSecondaryCount: 1,
@@ -1001,6 +1118,7 @@ describe("Objectives Protocol MCP Server", () => {
           arguments: {
             sessionID: reuseSid,
             protocolHash,
+            sessionSelectionToken: (await reList()).sessionSelectionToken,
             title: "Plan inicial revisado",
             definitionOfDone: "Nuevo ciclo tras plan resuelto.",
             plannedSecondaryCount: 1,

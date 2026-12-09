@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type {
   CallToolResult,
   ReadResourceResult,
@@ -27,6 +28,51 @@ export type ObjectivesMcpSessionPlanEligibility =
   | "active_approved_plan"
 
 export type ObjectivesMcpSessionFilter = "all" | "eligible" | "active" | "no_plan" | "resolved"
+
+/** Minimum non-placeholder length for userDecisionEvidence proof of an explicit user session choice. */
+const MIN_USER_DECISION_EVIDENCE_LENGTH = 20
+
+/** How long a sessionSelectionToken stays valid after objectives_list_sessions (ms). */
+const SESSION_SELECTION_TTL_MS = 15 * 60 * 1000
+
+/** Clock-skew tolerance for token freshness checks (ms). */
+const SESSION_SELECTION_CLOCK_SKEW_MS = 5 * 1000
+
+const PLACEHOLDER_EVIDENCE_PATTERNS = [
+  /^ok$/i,
+  /^yes$/i,
+  /^confirmed?$/i,
+  /^user\s+(confirmed|said yes|approved)$/i,
+  /^(na|n\/a|none)$/i,
+  /^t(bd)?c?$/i,
+  /^as usual/i,
+  /^whatever/i,
+  /^same as (before|always)/i,
+]
+
+function isPlaceholderEvidence(value: string): boolean {
+  const normalized = value.trim().replace(/\s+/g, " ")
+  if (normalized.length < MIN_USER_DECISION_EVIDENCE_LENGTH) return true
+  return PLACEHOLDER_EVIDENCE_PATTERNS.some((pattern) => pattern.test(normalized))
+}
+
+/** Deterministic directory-scoped token proving objectives_list_sessions was called recently for this directory. */
+function computeSessionSelectionToken(directory: string, protocolHash: string, issuedAt: number): string {
+  const digest = createHash("sha256")
+    .update(`session-selection:${protocolHash}:${directory}:${issuedAt}`)
+    .digest("hex")
+    .slice(0, 32)
+  return `${issuedAt.toString(16)}:${digest}`
+}
+
+function parseSessionSelectionIssuedAt(token: string, directory: string, protocolHash: string): number | undefined {
+  const separator = token.lastIndexOf(":")
+  if (separator <= 0) return undefined
+  const issuedAt = Number.parseInt(token.slice(0, separator), 16)
+  if (!Number.isFinite(issuedAt)) return undefined
+  if (computeSessionSelectionToken(directory, protocolHash, issuedAt) !== token) return undefined
+  return issuedAt
+}
 
 export interface ObjectivesMcpSessionSummary {
   readonly id: string
@@ -167,7 +213,7 @@ export interface ObjectivesMcpOptions {
 const MCP_INSTRUCTIONS = [
   "OpenCode Objectives Protocol & Gateway MCP Server.",
   "1. OBJECTIVES PROTOCOL: ALWAYS call `objectives_get_protocol_guide` (or read `objectives://protocol/guide`) FIRST before creating or modifying any objective plan. Pass the returned `protocolHash` on planning/execution write tools.",
-  "2. SESSION SELECTION & EXTERNAL BOUNDARY: Before creating a new session, call `objectives_list_sessions(directory, query?, filter?)` to inspect existing sessions (`planEligibility`, `hasActivePlan`, `canStartNewPlan`, `isBusy`) and let the user pick an existing session (by list, by name via `query`, or by `sessionID`), create a new session, or start a new plan on an existing session (checking whether an active unfinished plan exists first; only pass `replaceActivePlan: true` on `objectives_set_primary` after explicit user confirmation). Build and freeze draft plans (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`). Human approval inside OpenCode is mandatory; once approved by the user (e.g. via 'Approve without launching agent'), you may update SO/TO progress (`exploring`/`blocked`/`resolved`/`discarded`/`cancelled` with `validationProof`), attach DoD `proofRef`, close the plan via `objectives_complete_primary`, and publish visible assistant updates in the session via `objectives_post_message`.",
+  "2. SESSION SELECTION & EXTERNAL BOUNDARY (MECHANICALLY GATED): Before creating a new session or initializing a new plan, call `objectives_list_sessions(directory, query?, filter?)` to inspect existing sessions (`planEligibility`, `hasActivePlan`, `canStartNewPlan`, `isBusy`). It returns a directory-scoped `sessionSelectionToken` (valid 15 minutes). `objectives_create_session` rejects with `SESSION_LIST_REQUIRED` without that token plus `protocolHash`, and with `USER_SESSION_CHOICE_REQUIRED` when eligible sessions exist unless you pass `userConfirmedNewSession: true` plus non-placeholder `userDecisionEvidence` quoting the user's explicit choice; let the user pick an existing session (by list, by name via `query`, or by `sessionID`) instead whenever possible. Starting a new plan on an existing session via `objectives_set_primary` also requires the `sessionSelectionToken` (only pass `replaceActivePlan: true` after explicit user confirmation). Build and freeze draft plans (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`). Human approval inside OpenCode is mandatory; once approved by the user (e.g. via 'Approve without launching agent'), you may update SO/TO progress (`exploring`/`blocked`/`resolved`/`discarded`/`cancelled` with `validationProof`), attach DoD `proofRef`, close the plan via `objectives_complete_primary`, and publish visible assistant updates in the session via `objectives_post_message`.",
   "3. SKILLS PROXY (ON-DEMAND): Call `opencode_skills_list(query?)` to discover skills by name/short description without loading full bodies, then `opencode_skill_read(skillID, file?)` only when needed.",
   "4. INSTRUCTIONS PROXY: Call `opencode_instructions_list()` to inspect discovered project/global instructions (pass `includeContent: true` or read `opencode://instructions` to load full text).",
   "5. DOWNSTREAM MCP PROXY: OpenCode proxies all MCP servers it has connected (keeping credentials and control inside OpenCode). Use `opencode_mcp_list_servers`, `opencode_mcp_list_tools(server?, query?, includeSchema?)`, `opencode_mcp_call_tool(server, tool, arguments?)`, `opencode_mcp_list_resources`, and `opencode_mcp_read_resource`.",
@@ -279,7 +325,7 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_list_sessions",
     description:
-      "List OpenCode sessions for a project directory along with their current Objectives Protocol status, title, busy state, plan eligibility, and handoff lineage. Supports searching by name/ID (`query`) and filtering by state (`filter`).",
+      "List OpenCode sessions for a project directory along with their current Objectives Protocol status, title, busy state, plan eligibility, and handoff lineage. Supports searching by name/ID (`query`) and filtering by state (`filter`). Returns a directory-scoped `sessionSelectionToken` that MUST be passed to objectives_create_session (list-before-create) and objectives_set_primary (list-before-plan).",
     inputSchema: {
       type: "object",
       properties: {
@@ -302,12 +348,27 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_create_session",
     description:
-      "Create a new OpenCode session in the target project directory so you can populate it with an Objectives Protocol plan.",
+      "Create a new OpenCode session in the target project directory so you can populate it with an Objectives Protocol plan. Mechanically gated: requires protocolHash (read-before-write), a fresh sessionSelectionToken from objectives_list_sessions (list-before-create), and — when eligible existing sessions exist — userConfirmedNewSession: true plus non-placeholder userDecisionEvidence quoting the user's explicit choice (USER_SESSION_CHOICE_REQUIRED).",
     inputSchema: {
       type: "object",
       properties: {
         directory: DIRECTORY_PROP,
         title: { type: "string", description: "Optional human-readable title for the new session." },
+        protocolHash: PROTOCOL_HASH_PROP,
+        sessionSelectionToken: {
+          type: "string",
+          description:
+            "The sessionSelectionToken returned by your most recent objectives_list_sessions call for this directory (proves existing sessions were inspected first).",
+        },
+        userConfirmedNewSession: {
+          type: "boolean",
+          description:
+            "Set to true ONLY after the user explicitly chose to create a new session while eligible existing sessions existed. Ignored when no eligible sessions exist.",
+        },
+        userDecisionEvidence: {
+          type: "string",
+          description: `Short quote of the user's actual decision (>= ${MIN_USER_DECISION_EVIDENCE_LENGTH} chars, non-placeholder) required together with userConfirmedNewSession when eligible sessions exist.`,
+        },
       },
     },
     annotations: { readOnlyHint: false },
@@ -315,13 +376,18 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_set_primary",
     description:
-      "Initialize the Primary Objective (PO) in 'investigating' status (approvedByUser: false) on a new or existing OpenCode session. Blocks overwriting an approved unfinished plan by default (PLAN_ALREADY_APPROVED) unless replaceActivePlan: true is passed after explicit user confirmation. Requires reading the protocol guide first.",
+      "Initialize the Primary Objective (PO) in 'investigating' status (approvedByUser: false) on a new or existing OpenCode session. Mechanically gated by SESSION_LIST_REQUIRED: pass the sessionSelectionToken from your most recent objectives_list_sessions call to prove session selection happened first. Blocks overwriting an approved unfinished plan by default (PLAN_ALREADY_APPROVED) unless replaceActivePlan: true is passed after explicit user confirmation. Requires reading the protocol guide first.",
     inputSchema: {
       type: "object",
       properties: {
         sessionID: { type: "string", description: "Target OpenCode session ID." },
         directory: DIRECTORY_PROP,
         protocolHash: PROTOCOL_HASH_PROP,
+        sessionSelectionToken: {
+          type: "string",
+          description:
+            "The sessionSelectionToken returned by your most recent objectives_list_sessions call for this directory (proves existing sessions were inspected before starting a new plan).",
+        },
         title: { type: "string", description: "Primary Objective title." },
         definitionOfDone: { type: "string", description: "Verifiable end-to-end Definition of Done." },
         plannedSecondaryCount: {
@@ -832,6 +898,21 @@ export async function createObjectivesMcpServer(
   const exposeMcpTools = options.exposeMcpTools ?? false
   let acknowledgedHash: string | undefined
 
+  // Proof of listing = a cryptographically valid directory+protocolHash token within the TTL window.
+  // The token is self-contained so stateless HTTP clients (fresh instance per request) validate it
+  // without connection state; freshness relies on the server-side clock and the TTL bound, which
+  // also caps how long a stale token from an earlier listing stays usable. Writing a plan does NOT
+  // consume it, so subsequent planning writes on the same session keep working.
+  const isSessionListed = (providedToken: string, directory: string, protocolHash: string) => {
+    if (!providedToken) return false
+    const issuedAt = parseSessionSelectionIssuedAt(providedToken, directory, protocolHash)
+    if (issuedAt === undefined) return false
+    const age = Date.now() - issuedAt
+    if (age > SESSION_SELECTION_TTL_MS) return false
+    if (age < -SESSION_SELECTION_CLOCK_SKEW_MS) return false
+    return true
+  }
+
   const recordAcknowledged = (hash: string) => {
     if (statefulReadGate) acknowledgedHash = hash
     if (options.clientId && options.acknowledgedClients) {
@@ -970,6 +1051,10 @@ export async function createObjectivesMcpServer(
         session.objectivesTitle ?? "",
         session.id,
       ]).slice(0, limit)
+      const guide = await adapter.getGuide(directory)
+      const listedAt = Date.now()
+      const sessionSelectionToken = computeSessionSelectionToken(directory, guide.protocolHash, listedAt)
+      const eligibleCount = enriched.filter((s) => s.canStartNewPlan === true).length
       return jsonToolResult({
         directory,
         total: enriched.length,
@@ -977,11 +1062,58 @@ export async function createObjectivesMcpServer(
         ...(query ? { query } : {}),
         filter,
         sessions: matched,
+        eligibleCount,
+        sessionSelectionToken,
+        nextAction:
+          eligibleCount > 0
+            ? `Present these sessions to the user before creating a new one: ${eligibleCount} existing session(s) are eligible for a new plan. Reuse an eligible session with 'objectives_set_primary' (pass this 'sessionSelectionToken'), or create a new session only after explicit user confirmation via 'objectives_create_session' with 'userConfirmedNewSession: true' and non-placeholder 'userDecisionEvidence'.`
+            : "No existing sessions are eligible for a new plan in this directory; proceed with 'objectives_create_session' (pass this 'sessionSelectionToken').",
       })
     }
 
     if (name === "objectives_create_session") {
       const title = readNonEmptyString(args.title)
+      // Mechanical read-before-write gate for session creation (same live-guide requirement as planning writes).
+      const guide = await adapter.getGuide(directory)
+      const providedHash = readNonEmptyString(args.protocolHash) ?? ""
+      if (!isAcknowledged(providedHash, guide.protocolHash)) {
+        return errorToolResult(
+          "READ_BEFORE_WRITE_REQUIRED",
+          "You must read OpenCode's live Objectives Protocol specification before creating a session. " +
+            "Call `objectives_get_protocol_guide` (or read resource `objectives://protocol/guide`) first, then retry with the returned `protocolHash`.",
+          {
+            requiredAction: "objectives_get_protocol_guide",
+            resourceUri: OBJECTIVES_PROTOCOL_RESOURCE_URI,
+            protocolVersion: guide.protocolVersion,
+          },
+        )
+      }
+      // Mechanical list-before-create gate: the client must have listed sessions for this directory recently.
+      const providedToken = readNonEmptyString(args.sessionSelectionToken) ?? ""
+      if (!isSessionListed(providedToken, directory, guide.protocolHash)) {
+        return errorToolResult(
+          "SESSION_LIST_REQUIRED",
+          "Before creating a new OpenCode session you must inspect existing ones. Call `objectives_list_sessions(directory)` for this directory, present the results (planEligibility, hasActivePlan, canStartNewPlan, isBusy) to the user, then retry with the returned `sessionSelectionToken`.",
+          { requiredAction: "objectives_list_sessions", directory },
+        )
+      }
+      // If eligible existing sessions exist, require explicit user confirmation of the new-session choice.
+      const existingSessions = (await adapter.listSessions(directory, 100)).map(enrichSessionSummary)
+      const eligible = existingSessions.filter((s) => s.canStartNewPlan === true)
+      if (eligible.length > 0) {
+        const userConfirmed = args.userConfirmedNewSession === true
+        const evidence = readNonEmptyString(args.userDecisionEvidence) ?? ""
+        if (!userConfirmed || isPlaceholderEvidence(evidence)) {
+          return errorToolResult(
+            "USER_SESSION_CHOICE_REQUIRED",
+            `${eligible.length} existing session(s) in this directory are eligible for a new plan. Do NOT silently create a duplicate session: ask the user whether to reuse an existing session or start a fresh one. Only after the user explicitly chooses a new session, retry with 'userConfirmedNewSession: true' and 'userDecisionEvidence' quoting the user's actual decision (>= ${MIN_USER_DECISION_EVIDENCE_LENGTH} chars, no placeholders like 'ok'/'confirmed').`,
+            {
+              eligibleSessionIDs: eligible.slice(0, 10).map((s) => s.id),
+              eligibleCount: eligible.length,
+            },
+          )
+        }
+      }
       const session = await adapter.createSession(directory, title)
       return jsonToolResult({
         directory,
@@ -1232,6 +1364,18 @@ export async function createObjectivesMcpServer(
           protocolVersion: guide.protocolVersion,
         },
       )
+    }
+
+    // Mechanical list-before-plan gate: starting a NEW plan requires proof that existing sessions were inspected.
+    if (action === "set_primary") {
+      const providedToken = readNonEmptyString(args.sessionSelectionToken) ?? ""
+      if (!isSessionListed(providedToken, directory, guide.protocolHash)) {
+        return errorToolResult(
+          "SESSION_LIST_REQUIRED",
+          "Before initializing a Primary Objective you must inspect existing sessions for this directory. Call `objectives_list_sessions(directory)` and present the options to the user (reuse an eligible session, or create a new one only after explicit confirmation), then retry `objectives_set_primary` with the returned `sessionSelectionToken`.",
+          { requiredAction: "objectives_list_sessions", directory },
+        )
+      }
     }
 
     const payload = extractPlanningPayload(args)
