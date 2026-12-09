@@ -105,8 +105,14 @@ export function buildExternalProtocolGuide(): ObjectivesExternalGuideOutput {
     "## Recommended External Planning Workflow",
     "",
     "1. Read this guide (`objectives_get_protocol_guide`).",
-    "2. Create a new OpenCode session (`objectives_create_session`) or pick an existing unapproved session (`objectives_list_sessions`).",
-    "3. Initialize the Primary Objective (`objectives_set_primary`) with `title`, `definitionOfDone`, optional structured `dodCriteria`, and `plannedSecondaryCount: N` (status starts in `investigating`, `approvedByUser: false`).",
+    "2. **Select the target OpenCode session (always offer existing sessions before defaulting to a new one)**:",
+    "   Call `objectives_list_sessions(directory, filter?)` to inspect recent sessions along with their `planEligibility` (`no_plan` | `previous_plan_resolved` | `unapproved_draft` | `active_approved_plan`), `hasActivePlan`, `canStartNewPlan`, and `isBusy` flags, and present simple choices to the user:",
+    "   - **Option A — Pick an active/recent existing session**: show the top recent sessions with their title and current plan state so the user can continue there with one choice.",
+    "   - **Option B — Search / specify by session name**: use `objectives_list_sessions(directory, query: '<name>')` to resolve by title/`objectivesTitle` (if 1 eligible match → use it; if multiple → disambiguate; if 0 → offer creating a new session with that title).",
+    "   - **Option C — Direct `sessionID`**: accept an explicit `ses_...` ID and validate its current state.",
+    "   - **Option D — Create a new session**: call `objectives_create_session(directory, title)` when the user wants a fresh conversation.",
+    "   - **Option 'Create new plan' on an existing session**: check `planEligibility` and `hasActivePlan` first. If the session has `no_plan`, `previous_plan_resolved`, or `unapproved_draft` (and `isBusy: false`), call `objectives_set_primary` directly to start the new draft plan. If the session has an **unfinished active approved plan** (`active_approved_plan`), inform the user clearly and ask whether to: (1) add SOs to the active plan, (2) create a new session, or (3) explicitly replace the unfinished plan by calling `objectives_set_primary` with `replaceActivePlan: true` (ONLY after explicit user confirmation; never pass `replaceActivePlan: true` silently). Never mutate a session while `isBusy: true` (`SESSION_BUSY`).",
+    "3. Initialize the Primary Objective (`objectives_set_primary`) with `title`, `definitionOfDone`, optional structured `dodCriteria`, and `plannedSecondaryCount: N` (status starts in `investigating`, `approvedByUser: false`; response includes `previousPlanState` and `previousPlanTitle`).",
     "4. Register initial Secondary Objectives **one by one** (`objectives_add_secondary`) with explicit `rationale`, `delegation: { mode: 'main' | 'subagent', justification }` (>= 10 non-placeholder chars), and optional `affectedResources`.",
     "5. Register concrete reconnaissance discoveries **one by one** (`objectives_add_finding`) using typed evidence (`" +
       FINDING_EVIDENCE_TYPES.join(" | ") +
@@ -188,15 +194,17 @@ export async function executeExternalPlanningAction(
   }
 
   const approved = Boolean(existing?.approvedByUser)
-  if (approved && input.action === "set_primary" && existing?.status !== "resolved") {
+  const replaceActivePlan = payload.replaceActivePlan === true
+  if (approved && input.action === "set_primary" && existing?.status !== "resolved" && !replaceActivePlan) {
     return {
       ok: false,
       sessionID: targetSessionID,
       status: existing?.status,
       approvedByUser: true,
+      ...(existing?.title ? { previousPlanTitle: existing.title } : {}),
       message:
-        `Session ${targetSessionID} already has an approved active plan (status: '${existing?.status}'). ` +
-        "Update or complete the existing plan, revoke approval in OpenCode, or create a new session for a separate plan.",
+        `Session ${targetSessionID} already has an approved unfinished plan ("${existing?.title ?? "untitled"}", status: '${existing?.status}'). ` +
+        "Update or complete the existing plan, create a new session, or — ONLY after explicit user confirmation — retry with replaceActivePlan: true to start a fresh draft plan.",
       error: "PLAN_ALREADY_APPROVED",
     }
   }
@@ -213,7 +221,19 @@ export async function executeExternalPlanningAction(
     }
   }
 
-  const result = runExternalAction(targetSessionID, input.action, payload, approved)
+  const previousPlanState =
+    input.action === "set_primary"
+      ? !existing
+        ? ("none" as const)
+        : existing.status === "resolved"
+          ? ("resolved" as const)
+          : approved
+            ? ("active_replaced" as const)
+            : ("unapproved_draft" as const)
+      : undefined
+  const previousPlanTitle = input.action === "set_primary" ? existing?.title : undefined
+
+  const result = runExternalAction(targetSessionID, input.action, payload, approved, existing)
   if (!result.ok) return result
 
   const updated = getObjectives(targetSessionID)
@@ -226,6 +246,8 @@ export async function executeExternalPlanningAction(
     ...result,
     status: updated?.status,
     approvedByUser: updated?.approvedByUser ?? false,
+    ...(previousPlanState ? { previousPlanState } : {}),
+    ...(previousPlanTitle ? { previousPlanTitle } : {}),
     tree: updated ? toPlainRecord(updated) : undefined,
     audit: audit ? toPlainRecord(audit) : undefined,
   }
@@ -303,6 +325,7 @@ function runExternalAction(
   action: Exclude<ObjectivesExternalAction, "audit">,
   payload: Record<string, unknown>,
   approved: boolean,
+  existing?: PrimaryObjective,
 ): ObjectivesExternalActionOutput {
   switch (action) {
     case "set_primary": {
@@ -320,11 +343,13 @@ function runExternalAction(
       const topicKey = readNonEmptyString(payload.topicKey)
       const dod = readDoDCriteria(payload.dodCriteria ?? payload.dod)
       const delegation = readDelegation(payload.delegation)
+      const reset = existing?.status === "resolved" || payload.replaceActivePlan === true
       const po = setPrimaryObjective(sessionID, title, definitionOfDone, undefined, {
         ...(topicKey ? { topicKey } : {}),
         ...(dod ? { dod } : {}),
         ...(plannedSecondaryCount !== undefined ? { plannedSecondaryCount } : {}),
         ...(delegation ? { delegation } : {}),
+        ...(reset ? { reset: true } : {}),
         // External clients can NEVER auto-approve or bypass OpenCode's approval gate.
         approvedByUser: false,
         unattended: false,

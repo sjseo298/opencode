@@ -458,6 +458,8 @@ export const ObjectivesExternalActionOutputSchema = Schema.Struct({
   sessionID: Schema.String,
   status: optional(Schema.String),
   approvedByUser: optional(Schema.Boolean),
+  previousPlanState: optional(Schema.Literals(["none", "resolved", "unapproved_draft", "active_replaced"])),
+  previousPlanTitle: optional(Schema.String),
   message: Schema.String,
   tree: optional(Schema.Record(Schema.String, Schema.Unknown)),
   audit: optional(Schema.Record(Schema.String, Schema.Unknown)),

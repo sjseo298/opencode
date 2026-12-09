@@ -1682,6 +1682,7 @@ export function setPrimaryObjective(
     plannedSecondaryCount?: number
     approvedByUser?: boolean
     unattended?: boolean
+    reset?: boolean
     config?: Partial<ObjectivesProtocolConfig>
   },
 ): PrimaryObjective {
@@ -1692,7 +1693,7 @@ export function setPrimaryObjective(
   const resolvedCfg = getObjectivesConfig(sessionID)
   const effectiveUnattended = extra?.unattended ?? existing?.unattended ?? (resolvedCfg.unattended ? true : undefined)
   const now = Date.now()
-  const isNewTopic = !existing || (existing.title.trim().toLowerCase() !== title.trim().toLowerCase())
+  const isNewTopic = Boolean(extra?.reset) || !existing || existing.title.trim().toLowerCase() !== title.trim().toLowerCase()
   if (isNewTopic) {
     postCloseSecondaryRemindedSessions.delete(sessionID)
   }

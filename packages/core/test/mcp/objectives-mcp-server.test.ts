@@ -686,4 +686,334 @@ describe("Objectives Protocol MCP Server", () => {
     expect(directProxyCall.tool).toBe("search_code")
     expect(calledTools.at(-1)).toEqual({ server: "github", name: "search_code", args: { q: "transparent" } })
   })
+
+  test("lists sessions with query, filter, eligibility, busy state, and supports safe new-plan creation on existing sessions", async () => {
+    const mockSessions: Array<{
+      id: string
+      title?: string
+      directory?: string
+      updatedAt?: number
+      objectivesStatus?: string
+      objectivesTitle?: string
+      approvedByUser?: boolean
+      isBusy?: boolean
+    }> = [
+      { id: "ses_no_plan", title: "Historia tecnica GCRS_RV", directory: "/repo/test", updatedAt: 400 },
+      {
+        id: "ses_resolved",
+        title: "Migracion OIPA",
+        directory: "/repo/test",
+        updatedAt: 300,
+        objectivesStatus: "resolved",
+        objectivesTitle: "Plan resuelto previo",
+        approvedByUser: true,
+      },
+      {
+        id: "ses_draft",
+        title: "Borrador pendiente",
+        directory: "/repo/test",
+        updatedAt: 200,
+        objectivesStatus: "presented_awaiting_confirmation",
+        objectivesTitle: "Plan borrador",
+        approvedByUser: false,
+      },
+      {
+        id: "ses_active",
+        title: "Feature en ejecucion",
+        directory: "/repo/test",
+        updatedAt: 150,
+        objectivesStatus: "exploring",
+        objectivesTitle: "Plan activo sin terminar",
+        approvedByUser: true,
+      },
+      {
+        id: "ses_busy",
+        title: "Sesion streameando",
+        directory: "/repo/test",
+        updatedAt: 100,
+        isBusy: true,
+      },
+    ]
+
+    const busyIds = new Set(["ses_busy"])
+    const customAdapter: ObjectivesMcpAdapter = {
+      defaultDirectory: "/repo/test",
+      getGuide: async () => buildExternalProtocolGuide(),
+      listSessions: async (_directory, limit = 20) => mockSessions.slice(0, limit),
+      createSession: async (directory, title) => ({ id: "ses_new", title, directory, updatedAt: 500 }),
+      applyPlanningAction: async (_directory, input) => {
+        if (input.action !== "audit" && busyIds.has(input.sessionID)) {
+          return {
+            ok: false,
+            sessionID: input.sessionID,
+            message: `Session ${input.sessionID} is currently executing in OpenCode.`,
+            error: "SESSION_BUSY",
+          }
+        }
+        return executeExternalPlanningAction(input)
+      },
+      getStatus: async (_directory, input) => getExternalObjectivesStatus(input),
+      exportReport: async (_directory, input) => exportExternalObjectivesReport(input),
+    }
+
+    const handler = await createObjectivesMcpWebHandler(customAdapter)
+
+    // 1. Guide documents session selection (Options A-D + Create new plan) and replaceActivePlan
+    const guideRes = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_get_protocol_guide",
+      arguments: {},
+    })
+    const guide = JSON.parse(guideRes.result.content[0].text)
+    expect(guide.guideMarkdown).toContain("Option A")
+    expect(guide.guideMarkdown).toContain("Option B")
+    expect(guide.guideMarkdown).toContain("Option C")
+    expect(guide.guideMarkdown).toContain("Option D")
+    expect(guide.guideMarkdown).toContain("replaceActivePlan")
+    const protocolHash = guide.protocolHash as string
+
+    // 2. List all sessions with derived eligibility fields
+    const allList = JSON.parse(
+      (await callMcpJsonRpc(handler, "tools/call", { name: "objectives_list_sessions", arguments: {} })).result
+        .content[0].text,
+    )
+    expect(allList.count).toBe(5)
+    const byId = new Map<string, Record<string, unknown>>(
+      allList.sessions.map((s: Record<string, unknown>) => [String(s.id), s]),
+    )
+    expect(byId.get("ses_no_plan")?.planEligibility).toBe("no_plan")
+    expect(byId.get("ses_no_plan")?.canStartNewPlan).toBe(true)
+    expect(byId.get("ses_no_plan")?.hasActivePlan).toBe(false)
+
+    expect(byId.get("ses_resolved")?.planEligibility).toBe("previous_plan_resolved")
+    expect(byId.get("ses_resolved")?.canStartNewPlan).toBe(true)
+    expect(byId.get("ses_resolved")?.hasActivePlan).toBe(false)
+
+    expect(byId.get("ses_draft")?.planEligibility).toBe("unapproved_draft")
+    expect(byId.get("ses_draft")?.canStartNewPlan).toBe(true)
+    expect(byId.get("ses_draft")?.hasActivePlan).toBe(true)
+
+    expect(byId.get("ses_active")?.planEligibility).toBe("active_approved_plan")
+    expect(byId.get("ses_active")?.canStartNewPlan).toBe(false)
+    expect(byId.get("ses_active")?.hasActivePlan).toBe(true)
+
+    expect(byId.get("ses_busy")?.isBusy).toBe(true)
+    expect(byId.get("ses_busy")?.canStartNewPlan).toBe(false)
+
+    // 3. Filter eligible + search by name (query)
+    const eligibleList = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_list_sessions",
+          arguments: { filter: "eligible" },
+        })
+      ).result.content[0].text,
+    )
+    expect(eligibleList.sessions.map((s: { id: string }) => s.id)).toEqual([
+      "ses_no_plan",
+      "ses_resolved",
+      "ses_draft",
+    ])
+
+    const queryList = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_list_sessions",
+          arguments: { query: "gcrs_rv" },
+        })
+      ).result.content[0].text,
+    )
+    expect(queryList.sessions.map((s: { id: string }) => s.id)).toEqual(["ses_no_plan"])
+
+    // 4. Busy session guard
+    const busyRes = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_set_primary",
+      arguments: {
+        sessionID: "ses_busy",
+        protocolHash,
+        title: "Plan en sesion ocupada",
+        definitionOfDone: "Debe rechazarse por SESSION_BUSY.",
+      },
+    })
+    expect(busyRes.result.isError).toBe(true)
+    expect(JSON.parse(busyRes.result.content[0].text).error).toBe("SESSION_BUSY")
+
+    // 5. Existing session with no plan -> previousPlanState: 'none', then replace draft -> 'unapproved_draft'
+    const reuseSid = `ses-reuse-${Date.now()}`
+    const firstPlan = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_set_primary",
+          arguments: {
+            sessionID: reuseSid,
+            protocolHash,
+            title: "Plan inicial",
+            definitionOfDone: "Completar plan inicial.",
+            plannedSecondaryCount: 1,
+          },
+        })
+      ).result.content[0].text,
+    )
+    expect(firstPlan.ok).toBe(true)
+    expect(firstPlan.previousPlanState).toBe("none")
+
+    const replacedDraft = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_set_primary",
+          arguments: {
+            sessionID: reuseSid,
+            protocolHash,
+            title: "Plan inicial revisado",
+            definitionOfDone: "Completar plan revisado.",
+            plannedSecondaryCount: 1,
+          },
+        })
+      ).result.content[0].text,
+    )
+    expect(replacedDraft.ok).toBe(true)
+    expect(replacedDraft.previousPlanState).toBe("unapproved_draft")
+    expect(replacedDraft.previousPlanTitle).toBe("Plan inicial")
+
+    // 6. Approved active unfinished plan: blocked by default, allowed with replaceActivePlan: true
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_add_secondary",
+      arguments: {
+        sessionID: reuseSid,
+        protocolHash,
+        title: "SO activo",
+        rationale: "Tarea pendiente del plan activo.",
+        delegation: { mode: "main", justification: "Ejecucion directa en hilo principal." },
+      },
+    })
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_present_plan",
+      arguments: { sessionID: reuseSid, protocolHash },
+    })
+    const fakeSession = { id: reuseSid, title: "Sesion reutilizada", directory: "/repo/test", metadata: {} as Record<string, unknown> }
+    const approveSession = () =>
+      executeMechanicalPlanHandoff(
+        { sessionID: reuseSid, mode: "approve_only" },
+        {
+          session: {
+            async get() {
+              return fakeSession
+            },
+            async update({ metadata }: { sessionID: string; metadata: Record<string, unknown> }) {
+              fakeSession.metadata = { ...fakeSession.metadata, ...metadata }
+              return fakeSession
+            },
+          },
+        },
+      )
+    await approveSession()
+
+    const blockedActive = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_set_primary",
+      arguments: {
+        sessionID: reuseSid,
+        protocolHash,
+        title: "Nuevo plan sin confirmacion",
+        definitionOfDone: "Debe bloquearse por defecto.",
+      },
+    })
+    expect(blockedActive.result.isError).toBe(true)
+    const blockedBody = JSON.parse(blockedActive.result.content[0].text)
+    expect(blockedBody.error).toBe("PLAN_ALREADY_APPROVED")
+    expect(blockedBody.previousPlanTitle).toBe("Plan inicial revisado")
+
+    const forcedNewPlan = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_set_primary",
+          arguments: {
+            sessionID: reuseSid,
+            protocolHash,
+            title: "Plan inicial revisado",
+            definitionOfDone: "Plan completamente nuevo tras confirmacion explicita.",
+            plannedSecondaryCount: 1,
+            replaceActivePlan: true,
+          },
+        })
+      ).result.content[0].text,
+    )
+    expect(forcedNewPlan.ok).toBe(true)
+    expect(forcedNewPlan.status).toBe("investigating")
+    expect(forcedNewPlan.approvedByUser).toBe(false)
+    expect(forcedNewPlan.previousPlanState).toBe("active_replaced")
+    expect(forcedNewPlan.previousPlanTitle).toBe("Plan inicial revisado")
+    expect(forcedNewPlan.tree.secondaries).toEqual([])
+
+    // 7. Resolved plan -> new plan starts cleanly with previousPlanState: 'resolved'
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_add_secondary",
+      arguments: {
+        sessionID: reuseSid,
+        protocolHash,
+        title: "SO unico",
+        rationale: "Tarea para cerrar el plan.",
+        delegation: { mode: "main", justification: "Ejecucion directa en hilo principal." },
+      },
+    })
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_present_plan",
+      arguments: { sessionID: reuseSid, protocolHash },
+    })
+    await approveSession()
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_update_secondary",
+      arguments: {
+        sessionID: reuseSid,
+        protocolHash,
+        id: "SO-1",
+        status: "exploring",
+        delegation: { mode: "main", justification: "Ejecucion directa en hilo principal." },
+      },
+    })
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_update_secondary",
+      arguments: {
+        sessionID: reuseSid,
+        protocolHash,
+        id: "SO-1",
+        status: "resolved",
+        validationProof: "bun test -> 1 pass, 0 fail",
+      },
+    })
+    const completed = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_complete_primary",
+          arguments: {
+            sessionID: reuseSid,
+            protocolHash,
+            validationProof: "Plan cerrado con pruebas verificadas.",
+          },
+        })
+      ).result.content[0].text,
+    )
+    expect(completed.ok).toBe(true)
+    expect(completed.status).toBe("resolved")
+
+    const afterResolved = JSON.parse(
+      (
+        await callMcpJsonRpc(handler, "tools/call", {
+          name: "objectives_set_primary",
+          arguments: {
+            sessionID: reuseSid,
+            protocolHash,
+            title: "Plan inicial revisado",
+            definitionOfDone: "Nuevo ciclo tras plan resuelto.",
+            plannedSecondaryCount: 1,
+          },
+        })
+      ).result.content[0].text,
+    )
+    expect(afterResolved.ok).toBe(true)
+    expect(afterResolved.status).toBe("investigating")
+    expect(afterResolved.approvedByUser).toBe(false)
+    expect(afterResolved.previousPlanState).toBe("resolved")
+    expect(afterResolved.previousPlanTitle).toBe("Plan inicial revisado")
+    expect(afterResolved.tree.secondaries).toEqual([])
+    clearSessionObjectives(reuseSid)
+  })
 })

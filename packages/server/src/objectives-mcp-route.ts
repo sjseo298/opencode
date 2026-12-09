@@ -116,7 +116,9 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
         const listed = await Effect.runPromiseWith(runtimeContext)(
           sessions.list({ directory: AbsolutePath.make(directory), limit: limit ?? 20 }),
         )
-        return listed.data.map(summarizeSession)
+        return Promise.all(
+          listed.data.map(async (entry) => summarizeSession(entry, await isSessionActive(entry.id))),
+        )
       },
       createSession: async (directory, title) => {
         const created = await Effect.runPromiseWith(runtimeContext)(
@@ -420,7 +422,7 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
   }),
 )
 
-function summarizeSession(entry: Session.Info): ObjectivesMcpSessionSummary {
+function summarizeSession(entry: Session.Info, isBusy = false): ObjectivesMcpSessionSummary {
   const objectives =
     entry.metadata?.objectives && typeof entry.metadata.objectives === "object"
       ? (entry.metadata.objectives as Record<string, unknown>)
@@ -434,6 +436,7 @@ function summarizeSession(entry: Session.Info): ObjectivesMcpSessionSummary {
     objectivesTitle: typeof objectives?.title === "string" ? objectives.title : undefined,
     approvedByUser: typeof objectives?.approvedByUser === "boolean" ? objectives.approvedByUser : undefined,
     originSessionID: typeof objectives?.originSessionID === "string" ? objectives.originSessionID : undefined,
+    isBusy,
   }
 }
 

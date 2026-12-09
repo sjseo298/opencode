@@ -20,6 +20,14 @@ export const OPENCODE_SKILL_RESOURCE_PREFIX = "opencode://skills/"
 
 const SELF_MCP_NAMES = new Set(["opencode-objectives", "opencode_objectives"])
 
+export type ObjectivesMcpSessionPlanEligibility =
+  | "no_plan"
+  | "previous_plan_resolved"
+  | "unapproved_draft"
+  | "active_approved_plan"
+
+export type ObjectivesMcpSessionFilter = "all" | "eligible" | "active" | "no_plan" | "resolved"
+
 export interface ObjectivesMcpSessionSummary {
   readonly id: string
   readonly title?: string
@@ -29,6 +37,10 @@ export interface ObjectivesMcpSessionSummary {
   readonly objectivesTitle?: string
   readonly approvedByUser?: boolean
   readonly originSessionID?: string
+  readonly isBusy?: boolean
+  readonly hasActivePlan?: boolean
+  readonly canStartNewPlan?: boolean
+  readonly planEligibility?: ObjectivesMcpSessionPlanEligibility
 }
 
 export interface ObjectivesMcpSkillSummary {
@@ -155,7 +167,7 @@ export interface ObjectivesMcpOptions {
 const MCP_INSTRUCTIONS = [
   "OpenCode Objectives Protocol & Gateway MCP Server.",
   "1. OBJECTIVES PROTOCOL: ALWAYS call `objectives_get_protocol_guide` (or read `objectives://protocol/guide`) FIRST before creating or modifying any objective plan. Pass the returned `protocolHash` on planning/execution write tools.",
-  "2. EXTERNAL BOUNDARY & HUMAN APPROVAL: Build and freeze draft plans (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`). Human approval inside OpenCode is mandatory; once approved by the user (e.g. via 'Approve without launching agent'), you may update SO/TO progress (`exploring`/`blocked`/`resolved`/`discarded`/`cancelled` with `validationProof`), attach DoD `proofRef`, close the plan via `objectives_complete_primary`, and publish visible assistant updates in the session via `objectives_post_message`.",
+  "2. SESSION SELECTION & EXTERNAL BOUNDARY: Before creating a new session, call `objectives_list_sessions(directory, query?, filter?)` to inspect existing sessions (`planEligibility`, `hasActivePlan`, `canStartNewPlan`, `isBusy`) and let the user pick an existing session (by list, by name via `query`, or by `sessionID`), create a new session, or start a new plan on an existing session (checking whether an active unfinished plan exists first; only pass `replaceActivePlan: true` on `objectives_set_primary` after explicit user confirmation). Build and freeze draft plans (`objectives_set_primary` -> `objectives_add_secondary` -> `objectives_add_finding` -> `objectives_present_plan`). Human approval inside OpenCode is mandatory; once approved by the user (e.g. via 'Approve without launching agent'), you may update SO/TO progress (`exploring`/`blocked`/`resolved`/`discarded`/`cancelled` with `validationProof`), attach DoD `proofRef`, close the plan via `objectives_complete_primary`, and publish visible assistant updates in the session via `objectives_post_message`.",
   "3. SKILLS PROXY (ON-DEMAND): Call `opencode_skills_list(query?)` to discover skills by name/short description without loading full bodies, then `opencode_skill_read(skillID, file?)` only when needed.",
   "4. INSTRUCTIONS PROXY: Call `opencode_instructions_list()` to inspect discovered project/global instructions (pass `includeContent: true` or read `opencode://instructions` to load full text).",
   "5. DOWNSTREAM MCP PROXY: OpenCode proxies all MCP servers it has connected (keeping credentials and control inside OpenCode). Use `opencode_mcp_list_servers`, `opencode_mcp_list_tools(server?, query?, includeSchema?)`, `opencode_mcp_call_tool(server, tool, arguments?)`, `opencode_mcp_list_resources`, and `opencode_mcp_read_resource`.",
@@ -267,12 +279,22 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_list_sessions",
     description:
-      "List OpenCode sessions for a project directory along with their current Objectives Protocol status, title, and handoff lineage.",
+      "List OpenCode sessions for a project directory along with their current Objectives Protocol status, title, busy state, plan eligibility, and handoff lineage. Supports searching by name/ID (`query`) and filtering by state (`filter`).",
     inputSchema: {
       type: "object",
       properties: {
         directory: DIRECTORY_PROP,
-        limit: { type: "number", description: "Maximum number of recent sessions to return (default: 20)." },
+        query: {
+          type: "string",
+          description: "Optional case-insensitive search query matching session title, objectivesTitle, or session ID.",
+        },
+        filter: {
+          type: "string",
+          enum: ["all", "eligible", "active", "no_plan", "resolved"],
+          description:
+            "Optional session filter (default: 'all'). 'eligible' returns idle sessions ready for a new plan or draft; 'active' returns sessions with an unfinished plan; 'no_plan' returns sessions without a plan; 'resolved' returns sessions whose last plan is resolved.",
+        },
+        limit: { type: "number", description: "Maximum number of matching sessions to return (default: 20)." },
       },
     },
     annotations: { readOnlyHint: true, idempotentHint: true },
@@ -293,7 +315,7 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
   {
     name: "objectives_set_primary",
     description:
-      "Initialize the Primary Objective (PO) in 'investigating' status (approvedByUser: false). Requires reading the protocol guide first.",
+      "Initialize the Primary Objective (PO) in 'investigating' status (approvedByUser: false) on a new or existing OpenCode session. Blocks overwriting an approved unfinished plan by default (PLAN_ALREADY_APPROVED) unless replaceActivePlan: true is passed after explicit user confirmation. Requires reading the protocol guide first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -309,6 +331,11 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
         dodCriteria: { type: "array", items: DOD_CRITERION_SCHEMA },
         topicKey: { type: "string", description: "Optional stable topic key for cross-session persistence." },
         delegation: DELEGATION_SCHEMA,
+        replaceActivePlan: {
+          type: "boolean",
+          description:
+            "Optional (default: false). Set to true ONLY after explicit user confirmation to replace an approved unfinished plan in this session with a fresh draft plan.",
+        },
       },
       required: ["sessionID", "title", "definitionOfDone"],
     },
@@ -932,8 +959,25 @@ export async function createObjectivesMcpServer(
 
     if (name === "objectives_list_sessions") {
       const limit = readPositiveInt(args.limit) ?? 20
-      const sessions = await adapter.listSessions(directory, limit)
-      return jsonToolResult({ directory, count: sessions.length, sessions })
+      const query = readNonEmptyString(args.query)
+      const filter = readSessionFilter(args.filter)
+      const fetchLimit = query || filter !== "all" ? Math.max(limit * 4, 100) : limit
+      const rawSessions = await adapter.listSessions(directory, fetchLimit)
+      const enriched = rawSessions.map(enrichSessionSummary)
+      const byFilter = enriched.filter((session) => matchesSessionFilter(session, filter))
+      const matched = filterAndRank(byFilter, query, (session) => [
+        session.title ?? "",
+        session.objectivesTitle ?? "",
+        session.id,
+      ]).slice(0, limit)
+      return jsonToolResult({
+        directory,
+        total: enriched.length,
+        count: matched.length,
+        ...(query ? { query } : {}),
+        filter,
+        sessions: matched,
+      })
     }
 
     if (name === "objectives_create_session") {
@@ -1236,6 +1280,49 @@ export async function serveObjectivesMcpStdio(
   const transport = new StdioServerTransport()
   await server.connect(transport)
   return { server, transport }
+}
+
+function readSessionFilter(value: unknown): ObjectivesMcpSessionFilter {
+  if (value === "eligible" || value === "active" || value === "no_plan" || value === "resolved") return value
+  return "all"
+}
+
+function classifyPlanEligibility(session: ObjectivesMcpSessionSummary): {
+  readonly planEligibility: ObjectivesMcpSessionPlanEligibility
+  readonly hasActivePlan: boolean
+  readonly canStartNewPlan: boolean
+} {
+  const busy = session.isBusy === true
+  if (!session.objectivesStatus) {
+    return { planEligibility: "no_plan", hasActivePlan: false, canStartNewPlan: !busy }
+  }
+  if (session.objectivesStatus === "resolved") {
+    return { planEligibility: "previous_plan_resolved", hasActivePlan: false, canStartNewPlan: !busy }
+  }
+  if (session.approvedByUser === true) {
+    return { planEligibility: "active_approved_plan", hasActivePlan: true, canStartNewPlan: false }
+  }
+  return { planEligibility: "unapproved_draft", hasActivePlan: true, canStartNewPlan: !busy }
+}
+
+function enrichSessionSummary(session: ObjectivesMcpSessionSummary): ObjectivesMcpSessionSummary {
+  const derived = classifyPlanEligibility(session)
+  return {
+    ...session,
+    isBusy: session.isBusy ?? false,
+    hasActivePlan: session.hasActivePlan ?? derived.hasActivePlan,
+    canStartNewPlan: session.canStartNewPlan ?? derived.canStartNewPlan,
+    planEligibility: session.planEligibility ?? derived.planEligibility,
+  }
+}
+
+function matchesSessionFilter(session: ObjectivesMcpSessionSummary, filter: ObjectivesMcpSessionFilter): boolean {
+  if (filter === "all") return true
+  if (filter === "eligible") return session.canStartNewPlan === true
+  if (filter === "active") return session.hasActivePlan === true
+  if (filter === "no_plan") return session.planEligibility === "no_plan"
+  if (filter === "resolved") return session.planEligibility === "previous_plan_resolved"
+  return true
 }
 
 function isSelfMcpServer(name: string): boolean {
