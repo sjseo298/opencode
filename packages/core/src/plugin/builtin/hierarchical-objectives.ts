@@ -1461,8 +1461,19 @@ export const PRE_APPROVAL_MUTATING_TOOLS = new Set([
   "edit",
   "write",
   "apply_diff",
+  "apply_patch",
   "patch",
   "delete_file",
+  "generate_image",
+  "generate_video",
+  "automation.create",
+  "automation.pause",
+  "automation.resume",
+  "automation.delete",
+  "machine.copy",
+  "machine.move",
+  "machine.forward",
+  "machine.unforward",
   "browse_click",
   "browse.click",
   "browse_fill",
@@ -1495,6 +1506,8 @@ export function isPreApprovalMutatingTool(tool: string): boolean {
   // Catch namespaced browse/worktree/artifact mutation variants (e.g. "mcp__browse__click")
   if (/(?:^|[._/])browse[._/](click|fill|type|drag|press|select|upload)$/i.test(norm)) return true
   if (/(?:^|[._/])(worktree_(create|remove)|artifact_(create|update|delete))$/i.test(norm)) return true
+  if (/(?:^|[._/])automation[._/]+(create|pause|resume|delete)$/i.test(norm)) return true
+  if (/(?:^|[._/])machine[._/]+(copy|move|forward|unforward)$/i.test(norm)) return true
   return false
 }
 
@@ -1502,11 +1515,18 @@ const MUTATING_SHELL_CMD_RE =
   /(?:^|[;&|]\s*|\$\(\s*)(?:sudo\s+)?(?:rm|rmdir|mv|cp|mkdir|touch|chmod|chown|chgrp|ln|truncate|dd|tee)\b/i
 const MUTATING_INPLACE_RE = /(?:^|[;&|]\s*)(?:sed|perl)\b[^\n]*\s-[a-zA-Z]*i\b/i
 const MUTATING_GIT_RE =
-  /(?:^|[;&|]\s*)git\s+(?:-[a-zA-Z]\s+\S+\s+)*(?:add|commit|push|pull|merge|rebase|reset|checkout|switch|restore|cherry-pick|revert|stash|clean|rm|mv|branch\s+-[dDmM])\b/i
+  /(?:^|[;&|]\s*)git\s+(?:-[a-zA-Z]\s+\S+\s+)*(?:add|apply|commit|push|pull|merge|rebase|reset|checkout|switch|restore|cherry-pick|revert|stash|clean|rm|mv|tag|init|clone|branch\s+-[dDmM])\b/i
 const MUTATING_PKG_RE =
   /(?:^|[;&|]\s*)(?:bun|npm|pnpm|yarn)\s+(?:install|i|add|remove|rm|uninstall|update|upgrade|publish|link)\b/i
 const MUTATING_CURL_RE =
   /(?:^|[;&|]\s*)curl\b[^\n]*(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s*(?:POST|PUT|PATCH|DELETE)|--data\b|-d\s|-F\s|--upload-file\b|-o\s|-O\b)/i
+// File-transfer, archive-extraction and system-install commands mutate the filesystem.
+const MUTATING_TRANSFER_RE = /(?:^|[;&|]\s*)(?:rsync|unzip|install|patch)\b/i
+// tar with extraction flags (-x, -xf, -xvf, --extract) writes files to disk.
+const MUTATING_TAR_RE = /(?:^|[;&|]\s*)tar\s+(?:-{1,2}x[a-zA-Z]*|-[a-zA-Z]*x[a-zA-Z]*|--extract\b|[a-zA-Z]*x[a-zA-Z]*\s)/i
+// Inline interpreter code (python -c / node -e / bun -e) that writes to disk.
+const INTERPRETER_INLINE_RE = /(?:^|[;&|]\s*)(?:python[\d.]*|node|bun|deno)\s+(?:-{1,2}[a-zA-Z]+\s+)*-{1,2}(?:c|e)\b/i
+const INLINE_WRITE_RE = /(?:write\w*|open\s*\(|fs\s*\.|mkdir|unlink|rmtree|shutil|pathlib|\.dump\(|\.save\(|chmod|chown|rename|truncate|append|remove)/i
 
 export function isMutatingShellCommand(command: string): boolean {
   const raw = (command ?? "").trim()
@@ -1526,6 +1546,10 @@ export function isMutatingShellCommand(command: string): boolean {
   if (MUTATING_GIT_RE.test(unquoted)) return true
   if (MUTATING_PKG_RE.test(unquoted)) return true
   if (MUTATING_CURL_RE.test(unquoted)) return true
+  if (MUTATING_TRANSFER_RE.test(unquoted)) return true
+  if (MUTATING_TAR_RE.test(unquoted)) return true
+  // Inline interpreter payloads live inside quotes, so test the raw command for write tokens.
+  if (INTERPRETER_INLINE_RE.test(raw) && INLINE_WRITE_RE.test(raw)) return true
   return false
 }
 
@@ -6522,6 +6546,44 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
       return false
     }
 
+    // Subagents inherit the read-only lock while their PARENT session is still in Plan
+    // mode/role (unapproved objective tree, Plan agent role, or running on planModel outside
+    // an approved execution phase). Subagents of approved or non-planning parents keep full
+    // tool access, preserving subagent isolation.
+    async function enforcePlanningReadOnlyInheritance(childSessionID: string, event: any): Promise<void> {
+      if (typeof (ctx.session as any)?.get !== "function") return
+      const child = await (ctx.session as any).get({ sessionID: childSessionID }).catch(() => undefined)
+      const parentID =
+        (typeof child?.parentID === "string" && child.parentID.length > 0 && child.parentID) ||
+        (typeof child?.parent_id === "string" && child.parent_id.length > 0 && child.parent_id) ||
+        undefined
+      if (!parentID) return
+      if (isUnattendedEnvironment(childSessionID)) return
+      const parentPO = sessionObjectives.get(parentID) ?? (await hydrateSessionObjectives(parentID))
+      const parentSess = await (ctx.session as any).get({ sessionID: parentID }).catch(() => undefined)
+      const parentRoles = readSessionRoleModels(parentSess?.metadata)
+      const parentInPlanning =
+        Boolean(parentPO && !isPlanApprovedForExecution(parentPO, parentID)) ||
+        String(parentSess?.agent ?? "").trim().toLowerCase() === "plan" ||
+        Boolean(parentRoles.planModel && !isObjectivesExecutionPhase(parentSess?.metadata))
+      if (!parentInPlanning) return
+      const reason =
+        "this subagent inherited read-only mode from its parent session, which is still in Plan mode/role without a user-approved objective plan"
+      if (isPreApprovalMutatingTool(event.tool)) {
+        throw new Error(
+          `⚠️ [Protocol Guard - Plan Approval Required]: Mutating tool '${event.tool}' is prohibited (${reason}). Only read-only exploration commands are permitted; the parent session must create an objective plan via 'objective_manage' (set_primary -> add_secondary ... -> present_plan) and await explicit user approval before delegating edits.`,
+        )
+      }
+      if (event.tool === "shell" || event.tool === "bash") {
+        const cmd = typeof event.input?.command === "string" ? event.input.command : ""
+        if (isMutatingShellCommand(cmd)) {
+          throw new Error(
+            `⚠️ [Protocol Guard - Plan Approval Required]: Mutating shell command is prohibited (${reason}). Only read-only exploration commands are permitted; the parent session must create an objective plan via 'objective_manage' (set_primary -> add_secondary ... -> present_plan) and await explicit user approval before delegating edits.`,
+          )
+        }
+      }
+    }
+
     // 1. Register the objective_manage tool via transform
     if (typeof ctx.tool?.transform === "function") {
       await ctx.tool.transform((editor) => {
@@ -6895,7 +6957,10 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
     await ctx.tool.hook("execute.before", async (event) => {
       const sessionID = event.sessionID
       if (!sessionID) return
-      if (await isSubagentSession(sessionID)) return
+      if (await isSubagentSession(sessionID)) {
+        await enforcePlanningReadOnlyInheritance(sessionID, event)
+        return
+      }
 
       // Hydrate from persistent store / session metadata if not yet in memory so guards
       // and sync messages never fall back to the !po branch when an objective tree exists.
@@ -6985,21 +7050,30 @@ export const HierarchicalObjectivesPlugin: OpenCodePlugin.Plugin = OpenCodePlugi
       }
 
       const isApproved = isPlanApprovedForExecution(po, sessionID)
+      const isPlanAgentStep = String((event as any).agent ?? "").trim().toLowerCase() === "plan"
 
-      // Strict read-only guard before user plan approval:
-      // In exploration / pre-approval mode (po && !isApproved), ZERO mutating operations are allowed:
-      // blocks edit/write/patch, mutating shell commands, and mutating Code Mode tools (browse/worktree/artifact).
-      if (po && !isApproved) {
+      // Strict read-only guard for Plan mode/role. ZERO mutating operations are allowed when:
+      // 1. `!po`: brand-new session without an objective tree (planning role, before set_primary).
+      // 2. `po && !isApproved`: tree exists but the user has not approved it yet.
+      // 3. `event.agent === "plan"`: step running under the upstream Plan agent role.
+      // Unattended environments keep full tool access. Read-only exploration commands and
+      // objective_manage draft actions remain permitted in all cases.
+      if ((!isApproved || isPlanAgentStep) && !isUnattendedEnvironment(sessionID)) {
+        const reason = !po
+          ? "no objective plan exists yet for this session"
+          : isPlanAgentStep && isApproved
+            ? "this step runs under the Plan agent role"
+            : "the objective plan has not been approved by the user yet (approvedByUser: false)"
         if (isPreApprovalMutatingTool(event.tool)) {
           throw new Error(
-            `⚠️ [Protocol Guard - Plan Approval Required]: Mutating tool '${event.tool}' is prohibited during exploration before user approval of the objective plan (approvedByUser: false). Only read-only exploration commands are permitted; present the plan via 'present_plan' and await explicit user confirmation.`,
+            `⚠️ [Protocol Guard - Plan Approval Required]: Mutating tool '${event.tool}' is prohibited in Plan mode/role (${reason}). Only read-only exploration commands are permitted; to edit you MUST create an objective plan via 'objective_manage' (set_primary -> add_secondary ... -> present_plan) and await explicit user approval.`,
           )
         }
-        if (event.tool === "shell") {
+        if (event.tool === "shell" || event.tool === "bash") {
           const cmd = typeof (event.input as any)?.command === "string" ? (event.input as any).command : ""
           if (isMutatingShellCommand(cmd)) {
             throw new Error(
-              `⚠️ [Protocol Guard - Plan Approval Required]: Mutating shell command is prohibited during exploration before user approval of the objective plan (approvedByUser: false). Only read-only shell commands are permitted; present the plan via 'present_plan' and await explicit user confirmation.`,
+              `⚠️ [Protocol Guard - Plan Approval Required]: Mutating shell command is prohibited in Plan mode/role (${reason}). Only read-only exploration commands are permitted; to edit you MUST create an objective plan via 'objective_manage' (set_primary -> add_secondary ... -> present_plan) and await explicit user approval.`,
             )
           }
         }

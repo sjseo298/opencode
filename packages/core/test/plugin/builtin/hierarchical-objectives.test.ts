@@ -6650,4 +6650,167 @@ describe("hierarchical-objectives plugin", () => {
       expect(compactCalls).toBe(1)
     })
   })
+
+  describe("Plan Mode Mechanical Read-Only Guard (bypass regressions)", () => {
+    test("blocks mutating tools and shell/bash commands in a brand-new session without an objective tree (!po)", async () => {
+      const { toolHooks } = await setupPluginInstanceLocal()
+      const sid = uniqueSessionID("no-po-guard")
+      const beforeHook = toolHooks["execute.before"]?.[0]
+      expect(beforeHook).toBeDefined()
+
+      // Read-only exploration remains permitted without a plan
+      await expect(beforeHook!({ sessionID: sid, tool: "read", input: { path: "README.md" } })).resolves.toBeUndefined()
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "git status" } })).resolves.toBeUndefined()
+
+      // Mutating tools are mechanically blocked, including newly covered ones
+      for (const tool of [
+        "edit",
+        "write",
+        "apply_patch",
+        "patch",
+        "delete_file",
+        "generate_image",
+        "generate_video",
+        "automation.create",
+        "machine.copy",
+      ]) {
+        await expect(beforeHook!({ sessionID: sid, tool, input: {} })).rejects.toThrow("Plan Approval Required")
+      }
+
+      // Mutating shell and bash commands are blocked
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "touch newfile.txt" } })).rejects.toThrow("Plan Approval Required")
+      await expect(beforeHook!({ sessionID: sid, tool: "bash", input: { command: "rm -rf tmp" } })).rejects.toThrow("Plan Approval Required")
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "git clone https://example.com/repo" } })).rejects.toThrow("Plan Approval Required")
+
+      // The block message must instruct creating an approved objective plan via objective_manage
+      let blockedMessage = ""
+      try {
+        await beforeHook!({ sessionID: sid, tool: "edit", input: {} })
+      } catch (e) {
+        blockedMessage = String((e as Error).message)
+      }
+      expect(blockedMessage).toContain("objective_manage")
+      expect(blockedMessage).toContain("present_plan")
+
+      // Once a plan exists and is approved by the user, edits are permitted again
+      setPrimaryObjective(sid, "Approved Plan", "Done", undefined, { approvedByUser: true })
+      await expect(beforeHook!({ sessionID: sid, tool: "edit", input: {} })).resolves.toBeUndefined()
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "touch newfile.txt" } })).resolves.toBeUndefined()
+    })
+
+    test("blocks mutating tools under the Plan agent role (agent === 'plan') with and without an approved tree", async () => {
+      const { toolHooks } = await setupPluginInstanceLocal()
+      const sid = uniqueSessionID("plan-agent-role")
+      const beforeHook = toolHooks["execute.before"]?.[0]
+
+      // !po + Plan agent role -> blocked
+      await expect(beforeHook!({ sessionID: sid, tool: "edit", input: {}, agent: "plan" })).rejects.toThrow("Plan Approval Required")
+      await expect(
+        beforeHook!({ sessionID: sid, tool: "shell", input: { command: "echo x > f.txt" }, agent: "plan" }),
+      ).rejects.toThrow("Plan Approval Required")
+
+      // Approved tree + Plan agent role -> still blocked (Plan role is read-only by design)
+      const po = setPrimaryObjective(sid, "Plan Agent Role", "Done", undefined, { approvedByUser: true })
+      po.status = "exploring"
+      await expect(beforeHook!({ sessionID: sid, tool: "write", input: {}, agent: "plan" })).rejects.toThrow("Plan agent role")
+
+      // Read-only tools remain permitted under the Plan agent role
+      await expect(beforeHook!({ sessionID: sid, tool: "read", input: {}, agent: "plan" })).resolves.toBeUndefined()
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "ls -la" }, agent: "plan" })).resolves.toBeUndefined()
+    })
+
+    test("unattended environments keep full tool access without an approved plan", async () => {
+      process.env.OPENCODE_UNATTENDED = "true"
+      const { toolHooks } = await setupPluginInstanceLocal()
+      const sid = uniqueSessionID("unattended-no-po")
+      const beforeHook = toolHooks["execute.before"]?.[0]
+      await expect(beforeHook!({ sessionID: sid, tool: "edit", input: {} })).resolves.toBeUndefined()
+      await expect(beforeHook!({ sessionID: sid, tool: "shell", input: { command: "touch f.txt" } })).resolves.toBeUndefined()
+      await expect(beforeHook!({ sessionID: sid, tool: "write", input: {}, agent: "plan" })).resolves.toBeUndefined()
+    })
+
+    test("subagents inherit the read-only lock from a planning parent and keep access for approved parents", async () => {
+      const { toolHooks, sessionStore } = await setupPluginInstanceLocal()
+      const beforeHook = toolHooks["execute.before"]?.[0]
+
+      // Case 1: parent has an unapproved objective tree
+      const parent1 = uniqueSessionID("parent-unapproved")
+      const child1 = uniqueSessionID("child-of-unapproved")
+      sessionStore[child1] = { id: child1, parentID: parent1 }
+      setPrimaryObjective(parent1, "Planning Parent", "Done", undefined, { approvedByUser: false })
+      await expect(beforeHook!({ sessionID: child1, tool: "edit", input: {} })).rejects.toThrow("Plan Approval Required")
+      await expect(
+        beforeHook!({ sessionID: child1, tool: "shell", input: { command: "rm -rf x" } }),
+      ).rejects.toThrow("Plan Approval Required")
+      await expect(beforeHook!({ sessionID: child1, tool: "read", input: {} })).resolves.toBeUndefined()
+
+      // Case 2: parent runs under the Plan agent role
+      const parent2 = uniqueSessionID("parent-plan-agent")
+      const child2 = uniqueSessionID("child-of-plan-agent")
+      sessionStore[child2] = { id: child2, parentID: parent2 }
+      sessionStore[parent2] = { id: parent2, agent: "plan", metadata: {} }
+      await expect(beforeHook!({ sessionID: child2, tool: "write", input: {} })).rejects.toThrow("Plan Approval Required")
+
+      // Case 3: parent has planModel configured and is not in the execution phase
+      const parent3 = uniqueSessionID("parent-planmodel")
+      const child3 = uniqueSessionID("child-of-planmodel")
+      sessionStore[child3] = { id: child3, parentID: parent3 }
+      sessionStore[parent3] = { id: parent3, metadata: { planModel: { providerID: "llamacpp", id: "plan-model" } } }
+      await expect(beforeHook!({ sessionID: child3, tool: "edit", input: {} })).rejects.toThrow("Plan Approval Required")
+
+      // Case 4: parent is in the approved execution phase -> child keeps full tool access
+      const parent4 = uniqueSessionID("parent-approved")
+      const child4 = uniqueSessionID("child-of-approved")
+      sessionStore[child4] = { id: child4, parentID: parent4 }
+      setPrimaryObjective(parent4, "Approved Parent", "Done", undefined, { approvedByUser: true })
+      sessionStore[parent4] = { id: parent4, metadata: {} }
+      await expect(beforeHook!({ sessionID: child4, tool: "edit", input: {} })).resolves.toBeUndefined()
+      await expect(
+        beforeHook!({ sessionID: child4, tool: "shell", input: { command: "touch f.txt" } }),
+      ).resolves.toBeUndefined()
+    })
+
+    test("expanded mutating shell classifiers cover new git/system commands and inline interpreter writes", () => {
+      expect(isMutatingShellCommand("git apply p.diff")).toBe(true)
+      expect(isMutatingShellCommand("git tag v1")).toBe(true)
+      expect(isMutatingShellCommand("git init")).toBe(true)
+      expect(isMutatingShellCommand("git clone https://example.com/repo")).toBe(true)
+      expect(isMutatingShellCommand("patch -p1 < a.diff")).toBe(true)
+      expect(isMutatingShellCommand("rsync a/ b/")).toBe(true)
+      expect(isMutatingShellCommand("install -m 644 f /usr/local/bin")).toBe(true)
+      expect(isMutatingShellCommand("unzip archive.zip")).toBe(true)
+      expect(isMutatingShellCommand("tar -xf a.tar")).toBe(true)
+      expect(isMutatingShellCommand("tar xvf a.tar")).toBe(true)
+      expect(isMutatingShellCommand("python3 -c \"open('f.txt','w').write('x')\"")).toBe(true)
+      expect(isMutatingShellCommand("node -e \"require('fs').writeFileSync('f.txt','x')\"")).toBe(true)
+      // Read-only counterparts must NOT be flagged
+      expect(isMutatingShellCommand("git status")).toBe(false)
+      expect(isMutatingShellCommand("git log -n 3")).toBe(false)
+      expect(isMutatingShellCommand("tar -tf a.tar")).toBe(false)
+      expect(isMutatingShellCommand("tar tvf a.tar")).toBe(false)
+      expect(isMutatingShellCommand("tar -cvf a.tar b")).toBe(false)
+      expect(isMutatingShellCommand("python3 -c \"print(1)\"")).toBe(false)
+      expect(isMutatingShellCommand("node -e \"console.log(1)\"")).toBe(false)
+    })
+
+    test("expanded mutating tool classifiers cover media/automation/machine tools and namespaced variants", () => {
+      expect(isPreApprovalMutatingTool("apply_patch")).toBe(true)
+      expect(isPreApprovalMutatingTool("generate_image")).toBe(true)
+      expect(isPreApprovalMutatingTool("generate_video")).toBe(true)
+      expect(isPreApprovalMutatingTool("automation.create")).toBe(true)
+      expect(isPreApprovalMutatingTool("automation.pause")).toBe(true)
+      expect(isPreApprovalMutatingTool("automation.resume")).toBe(true)
+      expect(isPreApprovalMutatingTool("automation.delete")).toBe(true)
+      expect(isPreApprovalMutatingTool("mcp__automation__create")).toBe(true)
+      expect(isPreApprovalMutatingTool("machine.copy")).toBe(true)
+      expect(isPreApprovalMutatingTool("machine.move")).toBe(true)
+      expect(isPreApprovalMutatingTool("machine.forward")).toBe(true)
+      expect(isPreApprovalMutatingTool("machine.unforward")).toBe(true)
+      // Read-only counterparts must NOT be flagged
+      expect(isPreApprovalMutatingTool("automation.list")).toBe(false)
+      expect(isPreApprovalMutatingTool("machine.list")).toBe(false)
+      expect(isPreApprovalMutatingTool("read")).toBe(false)
+      expect(isPreApprovalMutatingTool("browse.snapshot")).toBe(false)
+    })
+  })
 })
