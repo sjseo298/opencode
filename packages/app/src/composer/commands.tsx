@@ -68,6 +68,11 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     ))
   }
 
+  const openSubscriptions = async () => {
+    const { DialogSubscriptions } = await import("@/providers/subscriptions/subscriptions-dialog")
+    void dialog.show(() => <DialogSubscriptions directory={workspace().directory} />)
+  }
+
   const openAntigravity = async () => {
     const { DialogAntigravity } = await import("@/providers/antigravity/dialog")
     void dialog.show(() => <DialogAntigravity directory={workspace().directory} />)
@@ -294,6 +299,14 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keywords: "alibaba token plan discounts models night cheap",
       slash: "alibabaDiscounts",
       onSelect: () => void openAlibabaDiscounts(),
+    }),
+    providerCommand({
+      id: "subscriptions.view",
+      title: language.t("command.subscriptions"),
+      description: language.t("command.subscriptions.description"),
+      keywords: "subscriptions alibaba antigravity agy quota token plan",
+      slash: "subscriptions",
+      onSelect: () => void openSubscriptions(),
     }),
     sessionCommand({
       id: "session.prune",

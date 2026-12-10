@@ -65,6 +65,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
   { id: "model.variant.choose", names: ["variants", "thinking", "effort"], surfaces: ["tui", "web"] },
   { id: "model.speed.cycle", names: ["speed"], surfaces: ["tui", "web"] },
   { id: "usage.view", names: ["usage"], surfaces: ["tui", "web"] },
+  { id: "subscriptions.view", names: ["subscriptions"], surfaces: ["tui", "web"] },
   { id: "alibaba.usage", names: ["alibabaUsage"], surfaces: ["tui", "web"] },
   { id: "alibaba.discounts", names: ["alibabaDiscounts"], surfaces: ["tui", "web"] },
   { id: "alibaba.login", names: ["alibabaLogin"], surfaces: ["tui", "web"], serverRegistered: true },

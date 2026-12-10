@@ -6,6 +6,7 @@ import SidebarContext from "../feature-plugins/sidebar/context"
 import SidebarFooter from "../feature-plugins/sidebar/footer"
 import SidebarLimit from "../feature-plugins/sidebar/limit"
 import SidebarMcp from "../feature-plugins/sidebar/mcp"
+import SidebarSubscriptions from "../feature-plugins/sidebar/subscriptions"
 import SidebarTodo from "../feature-plugins/sidebar/todo"
 import DiffViewer from "../feature-plugins/system/diff-viewer"
 import Notifications from "../feature-plugins/system/notifications"
@@ -16,6 +17,7 @@ import Latex from "@opencode/latex/plugin"
 import Merman from "@opencode/merman/plugin"
 import AlibabaUsage from "../feature-plugins/alibaba-usage"
 import Antigravity from "../feature-plugins/antigravity"
+import Subscriptions from "../feature-plugins/subscriptions"
 
 export const builtins = [
   HomeFooter,
@@ -25,6 +27,7 @@ export const builtins = [
   SidebarContext,
   SidebarLimit,
   SidebarMcp,
+  SidebarSubscriptions,
   SidebarTodo,
   SidebarFooter,
   Notifications,
@@ -38,4 +41,5 @@ export const builtins = [
   DiffViewer,
   AlibabaUsage,
   Antigravity,
+  Subscriptions,
 ]

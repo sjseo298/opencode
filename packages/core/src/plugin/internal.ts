@@ -138,6 +138,7 @@ import { WellKnownPlugin } from "../wellknown/plugin.js"
 import { fromPromise } from "./promise.js"
 import {
   AlibabaUsagePlugin,
+  AgyUsagePlugin,
   HierarchicalObjectivesPlugin,
   CompactionTodoPlugin,
   SubagentMandatoryInstructionPlugin,
@@ -236,6 +237,7 @@ const pre = [
   CommandPlugin.Plugin,
   GoalPlugin.Plugin,
   AlibabaUsagePlugin.Plugin,
+  AgyUsagePlugin.Plugin,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,
   ModelsDevPlugin,

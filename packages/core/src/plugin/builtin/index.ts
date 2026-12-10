@@ -4,6 +4,7 @@ export * as SubagentMandatoryInstructionPlugin from "./subagent-mandatory-instru
 export * as LlamaCppContextPlugin from "./llamacpp-context.js"
 export * as LoopGuardPlugin from "./loop-guard.js"
 export * as AlibabaUsagePlugin from "./alibaba-usage.js"
+export * as AgyUsagePlugin from "./agy-usage.js"
 // ── FORK: Google Antigravity OAuth and account management ──
 export * as AntigravityPlugin from "./antigravity/index.js"
 // ── END FORK ───────────────────────────────────────────────
