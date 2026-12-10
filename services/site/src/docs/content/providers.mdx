@@ -685,6 +685,18 @@ Discovery needs a connected console session. Without one, or if the account list
 models already in the catalog and your configuration, so generation still works. Chat models are never replaced by this
 discovery. `/alibabaUsage` and `/alibabaDiscounts` report quota and promotions from the same account.
 
+## Antigravity (agy) quota
+
+If the Antigravity CLI (`agy`) is installed and signed in on the machine running the OpenCode server, the builtin
+`opencode.agy.usage` reads its quota by running `agy usage --json` locally (cached for 60 seconds, 15-second timeout),
+independently of the Antigravity OAuth plugin. `/subscriptions` opens a unified view on both TUI and Web/Desktop that
+pairs the Alibaba Token Plan monthly quota with the per-group `agy` weekly and 5-hour quotas: remaining percentages,
+reset countdowns, and a pace verdict that flags when the current rate would leave weekly quota unused at reset (with
+the minimum daily consumption to avoid wasting it) or risks exhaustion before the reset. The same overview stays
+visible continuously through the Subscriptions section of the TUI session sidebar and the Subscriptions side panel in
+Web/Desktop. A missing or signed-out `agy` collapses to a one-line notice in those views without hiding the other
+subscription.
+
 ## Gateways
 
 OpenRouter uses its native runtime and catalog. Provide `OPENROUTER_API_KEY` to the OpenCode server or connect an
