@@ -248,6 +248,15 @@ Para permitir que clientes/CLIs externos realicen la fase de investigación y pl
   - **Streamable HTTP (`packages/server/src/objectives-mcp-route.ts`, montado en `packages/server/src/routes.ts`)**: `POST/GET/DELETE /api/experimental/mcp/objectives`, protegido por `ServerAuth` y sin bloquear por activación de plugins.
   - **Stdio CLI (`packages/cli/src/commands/handlers/mcp/serve.ts`, comando `opencode mcp serve [--expose-mcp-tools]`)**: actúa como puente stdio → Streamable HTTP contra el servidor local resuelto con `ServerConnection.resolve` (precalentando plugins con `waitForPlugins` y manteniendo 100% de paridad con el gateway HTTP).
 
+### 6.5 Sincronización automática de la versión canónica de `GEMINI.md` (Antigravity ↔ OpenCode)
+
+OpenCode es la fuente de verdad evolutiva de las reglas globales de máquina que Antigravity carga desde `~/.gemini/config/GEMINI.md`:
+
+- **Copia canónica embebida en Core (`packages/core/src/antigravity/gemini-rules.ts`)**: exporta `GEMINI_RULES_MARKDOWN` (reglas del Protocolo de Objetivos por defecto vía MCP `opencode-objectives`, lectura obligatoria de `AGENTS.md` + documentación de arquitectura antes de proponer cambios en sesiones nuevas, oferta de la sesión más reciente como primera opción al conectar, y publicación de mensajes informativos con `objectives_post_message` — especialmente durante la fase de planeación —), `targets(home)` (ruta primaria `~/.gemini/config/GEMINI.md` y legacy `~/.gemini/GEMINI.md`) y `sync()` idempotente (crea el directorio si falta, compara byte a byte, sobrescribe solo cuando falta o difiere, y nunca toca la ruta legacy si no existe).
+- **Disparo en el arranque del servidor (`packages/server/src/process.ts`, `ServerProcess.start`)**: sincroniza antes de enlazar el listener, salvo en modo `simulation`, y los fallos de FS se degradan a `Effect.logWarning` sin bloquear ni hacer fallar el arranque.
+- **Opt-out para tests y máquinas dedicadas**: variable de entorno `OPENCODE_GEMINI_SYNC=off|0|false`; los unit tests (`packages/core/test/antigravity/gemini-rules.test.ts`) usan homes temporales aislados.
+- **Redimensionamiento del panel derecho en TUI**: el divisor `PaneResizeHandle` de `SessionFrame` (`packages/tui/src/component/session-frame.tsx`) es ahora consistente para todo el panel derecho acoplado — Objectives sidebar sin pestañas, pestañas Sidebar/Terminal y paneles de plugins — con ancho por defecto `SESSION_SIDEBAR_WIDTH` (42) en modo solo-sidebar, `mitad` en modo terminal/panel, persistencia unificada en `layout.paneWidth` y doble clic para restablecer el default del modo activo.
+
 ---
 
 ## 7. Build, checks y tests

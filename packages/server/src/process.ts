@@ -3,6 +3,7 @@ export * as ServerProcess from "./process"
 import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { AlibabaOAuthBridge } from "@opencode/core/plugin/builtin/alibaba-oauth-bridge"
+import { GeminiRules } from "@opencode/core/antigravity/gemini-rules"
 import { Bus } from "@opencode/core/bus"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
@@ -61,6 +62,11 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
 ) {
   const password = options.password
   if (!password) return yield* Effect.fail(new Error("Missing server password"))
+  // The canonical Antigravity rules ride with the build; keep the machine copies in sync on every real boot.
+  if (!options.simulation)
+    yield* Effect.promise(() => GeminiRules.sync()).pipe(
+      Effect.catch((cause) => Effect.logWarning("failed to sync canonical GEMINI.md rules", { cause })),
+    )
   const hostname = options.hostname ?? "127.0.0.1"
   const port = Option.fromNullishOr(options.port)
   const shutdown = yield* Latch.make()
