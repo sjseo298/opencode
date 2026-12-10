@@ -25,7 +25,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsageRpc } from "@opencode/schema/agy-usage"
 import { Session } from "@opencode/schema/session"
-import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
+import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Effect, Option } from "effect"
 import { KeyedMutex } from "../../effect/keyed-mutex.js"
 
@@ -43,14 +43,8 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const locks = KeyedMutex.makeUnsafe<Session.ID>()
 
-    const captureTurn = Effect.fn("SubscriptionQuotaPlugin.captureTurn")(function* (
-      sessionID: Session.ID,
-      phase: SubscriptionQuota.CapturePhase,
-    ) {
-      const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
-      if (!session || session.parentID) return
-
-      const [alibaba, agy] = yield* Effect.all(
+    const readProviders = () =>
+      Effect.all(
         [
           optionalRead(ctx.rpc(AlibabaUsageRpc).tokenPlan({ refresh: true })),
           optionalRead(ctx.rpc(AgyUsageRpc).usage({ refresh: true })),
@@ -58,23 +52,47 @@ export const Plugin = define({
         { concurrency: "unbounded" },
       )
 
+    const captureTurn = Effect.fn("SubscriptionQuotaPlugin.captureTurn")(function* (
+      sessionID: Session.ID,
+      phase: SubscriptionQuota.CapturePhase,
+    ): Effect.fn.Return<SubscriptionQuota.RefreshResult> {
+      const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
+      if (!session || session.parentID) {
+        if (phase !== "refresh") return {}
+        const [alibaba, agy] = yield* readProviders()
+        return {
+          ...(alibaba ? { alibaba } : {}),
+          ...(agy ? { agy } : {}),
+        }
+      }
+
+      const [alibaba, agy] = yield* readProviders()
+      const existing = SubscriptionQuota.normalize(session.metadata?.subscriptionQuota)
       const next = SubscriptionQuota.capture({
-        existing: SubscriptionQuota.normalize(session.metadata?.subscriptionQuota),
+        existing,
         phase,
         ...(alibaba ? { alibaba } : {}),
         ...(agy ? { agy } : {}),
       })
-      if (!next) return
 
-      yield* ctx.session
-        .update({
-          sessionID,
-          metadata: {
-            ...(session.metadata ?? {}),
-            [SubscriptionQuota.METADATA_KEY]: next,
-          },
-        })
-        .pipe(Effect.ignore)
+      if (next) {
+        yield* ctx.session
+          .update({
+            sessionID,
+            metadata: {
+              ...(session.metadata ?? {}),
+              [SubscriptionQuota.METADATA_KEY]: next,
+            },
+          })
+          .pipe(Effect.ignore)
+      }
+
+      const quota = next ?? existing
+      return {
+        ...(alibaba ? { alibaba } : {}),
+        ...(agy ? { agy } : {}),
+        ...(quota ? { quota } : {}),
+      }
     })
 
     const queueTurn = (sessionID: Session.ID, phase: SubscriptionQuota.CapturePhase): Effect.Effect<void> =>
@@ -83,6 +101,15 @@ export const Plugin = define({
           .withLock(sessionID)(captureTurn(sessionID, phase))
           .pipe(Effect.catchCause(() => Effect.void), Effect.asVoid),
       ).pipe(Effect.asVoid)
+
+    yield* ctx.rpc
+      .register(SubscriptionQuotaRpc, {
+        refresh: (input) => {
+          const sessionID = Session.ID.make(input.sessionID)
+          return locks.withLock(sessionID)(captureTurn(sessionID, "refresh"))
+        },
+      })
+      .pipe(Effect.orDie)
 
     yield* ctx.session.hook("prompt", (event) => queueTurn(event.sessionID, "spanStart"))
     yield* ctx.session.hook("experimental.idle", (event) => queueTurn(event.sessionID, "spanEnd"))

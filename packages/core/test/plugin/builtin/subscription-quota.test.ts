@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { AlibabaUsage, AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsage, AgyUsageRpc } from "@opencode/schema/agy-usage"
 import { Session } from "@opencode/schema/session"
-import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
+import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Deferred, Effect } from "effect"
 import { SubscriptionQuotaPlugin } from "../../../src/plugin/builtin/subscription-quota.js"
 import { it } from "../../lib/effect.js"
@@ -74,6 +74,7 @@ interface Harness {
   readonly updates: () => number
   readonly prompt: () => Effect.Effect<void>
   readonly idle: () => Effect.Effect<void>
+  readonly refresh: () => Effect.Effect<SubscriptionQuota.RefreshResult>
   readonly settle: () => Effect.Effect<void>
   readonly quota: () => SubscriptionQuota.Info | undefined
 }
@@ -85,6 +86,7 @@ function activate(input: HarnessInput) {
   return Effect.gen(function* () {
     const state = { metadata: { ...(input.initialMetadata ?? {}) }, updates: 0 }
     const hooks = new Map<string, (event: { sessionID: Session.ID }) => Effect.Effect<void>>()
+    let refreshHandler: ((input: SubscriptionQuota.RefreshInput) => Effect.Effect<SubscriptionQuota.RefreshResult>) | undefined
 
     const sessionInfo = {
       id: SESSION_ID,
@@ -118,7 +120,13 @@ function activate(input: HarnessInput) {
     yield* SubscriptionQuotaPlugin.Plugin.effect(
       host({
         rpc: Object.assign(rpcClient, {
-          register: () => Effect.die("unused rpc.register"),
+          register: (
+            definition: unknown,
+            handlers: { refresh: (input: SubscriptionQuota.RefreshInput) => Effect.Effect<SubscriptionQuota.RefreshResult> },
+          ) =>
+            Effect.sync(() => {
+              if (definition === SubscriptionQuotaRpc) refreshHandler = handlers.refresh
+            }),
         }) as never,
         session,
       }),
@@ -142,6 +150,10 @@ function activate(input: HarnessInput) {
       updates: () => state.updates,
       prompt: () => trigger("prompt"),
       idle: () => trigger("experimental.idle"),
+      refresh: () =>
+        refreshHandler
+          ? refreshHandler({ sessionID: SESSION_ID })
+          : Effect.die(new Error("SubscriptionQuotaRpc.refresh was not registered")),
       settle,
       quota: () => SubscriptionQuota.normalize(state.metadata.subscriptionQuota),
     } satisfies Harness
@@ -306,6 +318,40 @@ describe("subscription quota builtin capture", () => {
       expect(info?.alibaba?.anchorPercent).toBe(46)
       expect(info?.alibaba?.consumedPercent).toBe(6)
       expect(info?.alibaba?.open).toBe(false)
+    }),
+  )
+
+  it.effect("SubscriptionQuotaRpc.refresh recalculates idle agy/alibaba deltas and returns fresh snapshots", () =>
+    Effect.gen(function* () {
+      let step = 0
+      const h = yield* activate({
+        alibaba: Effect.suspend(() =>
+          Effect.succeed(step === 0 ? tokenPlan(20, 1_000) : step === 1 ? tokenPlan(22, 2_000) : tokenPlan(23.5, 3_000)),
+        ),
+        agy: Effect.suspend(() =>
+          Effect.succeed(
+            step === 0 ? agyResult(0.9, 0.8, 1_000) : step === 1 ? agyResult(0.88, 0.78, 2_000) : agyResult(0.85, 0.72, 3_000),
+          ),
+        ),
+      })
+
+      yield* h.prompt()
+      yield* h.settle()
+      step = 1
+      yield* h.idle()
+      yield* h.settle()
+      expect(h.quota()?.alibaba?.consumedPercent).toBe(2)
+      expect(h.quota()?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBeCloseTo(2, 6)
+
+      // While OpenCode is idle, agy runs in /terminalAgy and Alibaba gateway reports delayed usage.
+      step = 2
+      const refreshed = yield* h.refresh()
+      expect(refreshed.alibaba?.usedPercent).toBe(23.5)
+      expect(refreshed.agy?.groups[0]?.buckets[0]?.remainingFraction).toBe(0.85)
+      expect(refreshed.quota?.alibaba?.consumedPercent).toBeCloseTo(3.5, 6)
+      expect(refreshed.quota?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBeCloseTo(5, 6)
+      expect(refreshed.quota?.agy?.["Gemini Models"]?.fiveHour?.consumedPercent).toBeCloseTo(8, 6)
+      expect(h.quota()?.alibaba?.open).toBe(false)
     }),
   )
 })

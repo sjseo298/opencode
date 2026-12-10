@@ -7,7 +7,7 @@ import {
   type AlibabaUsage,
   type QuotaHealth,
 } from "@opencode/schema/alibaba-usage"
-import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
+import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import type { RGBA } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, Switch, Match } from "solid-js"
 import { loadSubscriptions } from "../subscriptions"
@@ -61,8 +61,9 @@ function healthColor(theme: QuotaSurface, health: QuotaHealth | AgyQuotaHealth) 
  * processes) keeps countdown labels fresh; the data reload cadence mirrors the
  * existing `alibaba.usage_poll_minutes` config exactly like prompt/footer.tsx.
  */
-export function createSubscriptionsState(context: Plugin.Context) {
+export function createSubscriptionsState(context: Plugin.Context, sessionID?: () => string) {
   const [loading, setLoading] = createSignal(true)
+  const [refreshing, setRefreshing] = createSignal(false)
   const [data, setData] = createSignal<Loaded | undefined>()
   const [now, setNow] = createSignal(Date.now())
 
@@ -95,14 +96,31 @@ export function createSubscriptionsState(context: Plugin.Context) {
   })
 
   let inFlight = false
-  async function load() {
+  async function load(forceRefresh = false) {
     if (inFlight) return
     inFlight = true
+    if (forceRefresh) setRefreshing(true)
     try {
+      const location = { location: context.location ?? context.data.location.default() }
+      const targetSessionID = forceRefresh ? sessionID?.() : undefined
+      if (targetSessionID) {
+        const refreshed = await context.client
+          .rpc(SubscriptionQuotaRpc)
+          .refresh({ sessionID: targetSessionID }, location)
+          .catch(() => undefined)
+        if (refreshed && (refreshed.alibaba || refreshed.agy)) {
+          setData({
+            ...(refreshed.alibaba ? { alibaba: refreshed.alibaba } : {}),
+            ...(refreshed.agy ? { agy: refreshed.agy } : {}),
+          })
+          setNow(Date.now())
+          return
+        }
+      }
       const aliRpc = context.client.rpc(AlibabaUsageRpc)
       const agyRpc = context.client.rpc(AgyUsageRpc)
-      const location = { location: context.location ?? context.data.location.default() }
       const result = await loadSubscriptions({
+        refresh: forceRefresh,
         tokenPlan: (refresh) => aliRpc.tokenPlan({ refresh }, location),
         usage: (refresh) => agyRpc.usage({ refresh }, location),
       })
@@ -111,6 +129,7 @@ export function createSubscriptionsState(context: Plugin.Context) {
     } finally {
       inFlight = false
       setLoading(false)
+      setRefreshing(false)
     }
   }
 
@@ -126,7 +145,7 @@ export function createSubscriptionsState(context: Plugin.Context) {
     void load()
   })
 
-  return { loading, data, now }
+  return { loading, refreshing, data, now, refresh: () => void load(true) }
 }
 
 function AlibabaLine(props: {
@@ -309,17 +328,22 @@ function AgyLines(props: {
 export function SidebarSubscriptionsView(props: {
   theme: QuotaSurface
   loading: boolean
+  refreshing?: boolean
   data?: Loaded
   now: number
   sessionQuota?: SubscriptionQuota.Info
+  onRefresh?: () => void
 }) {
   const theme = () => props.theme
   // Single summarize boundary: lines only ever receive the contract's ready view.
   const session = createMemo(() => (props.sessionQuota ? SubscriptionQuota.summarize(props.sessionQuota) : undefined))
   return (
-    <box gap={0}>
+    <box gap={0} onMouseUp={() => props.onRefresh?.()}>
       <text fg={theme().text.base}>
         <b>Subscriptions</b>
+        <Show when={props.refreshing}>
+          <span style={{ fg: theme().text.muted }}>{" refreshing…"}</span>
+        </Show>
       </text>
       <Show when={!props.loading} fallback={<text fg={theme().text.muted}>Loading…</text>}>
         <AlibabaLine
@@ -343,7 +367,7 @@ export function SidebarSubscriptionsView(props: {
 
 /** Always rendered while the sidebar is open — errors collapse to one line like per source. */
 export function SidebarSubscriptions(props: { context: Plugin.Context; sessionID: string }) {
-  const state = createSubscriptionsState(props.context)
+  const state = createSubscriptionsState(props.context, () => props.sessionID)
   // Same reactive read as sidebar/objectives.tsx: the client data layer reconciles
   // session.metadata on session.metadata.updated, so this memo re-runs on every capture.
   const sessionQuota = createMemo(() =>
@@ -353,9 +377,11 @@ export function SidebarSubscriptions(props: { context: Plugin.Context; sessionID
     <SidebarSubscriptionsView
       theme={props.context.theme}
       loading={state.loading()}
+      refreshing={state.refreshing()}
       data={state.data()}
       now={state.now()}
       sessionQuota={sessionQuota()}
+      onRefresh={state.refresh}
     />
   )
 }

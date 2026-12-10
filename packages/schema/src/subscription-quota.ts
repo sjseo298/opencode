@@ -3,6 +3,7 @@ export * as SubscriptionQuota from "./subscription-quota.js"
 import { Option, Schema } from "effect"
 import { AlibabaUsage } from "./alibaba-usage.js"
 import { AgyUsage } from "./agy-usage.js"
+import { Rpc } from "./rpc.js"
 import { optional } from "./schema.js"
 
 /** Current shape version of `session.metadata.subscriptionQuota`. */
@@ -24,22 +25,22 @@ export const ReadingSchema = Schema.Struct({
 
 export type Reading = typeof ReadingSchema.Type
 
-/** Boundary of the active span that produced a capture. */
-export type CapturePhase = "spanStart" | "spanEnd"
+/** Boundary or trigger that produced a capture. */
+export type CapturePhase = "spanStart" | "spanEnd" | "refresh"
 
 /**
- * Pure per-entity quota span tracker. Consumption accumulates only while a span is
- * open (session prompt -> idle), so inactive time between turns is never counted.
+ * Pure per-entity quota tracker. Accumulates every positive usage delta observed for the
+ * session across turns, provider reporting lag, terminal `agy` runs, and manual refreshes:
  * - `baselinePercent`/`baselineAt`: first reading captured for this session (never re-anchored).
- * - `anchorPercent`/`anchorAt`: start of the open span, or of the next span once closed; the
- *   anchor is re-set at every span boundary so inactive gaps contribute exactly 0.
- * - `consumedPercent`: cumulative consumption credited at span closes. It may exceed 100
+ * - `anchorPercent`/`anchorAt`: last reading already accounted for in `consumedPercent`.
+ * - `consumedPercent`: cumulative consumption credited for this session. It may exceed 100
  *   when the provider cycle reset during a long session; views clamp it for display.
  * - `latestPercent`/`latestAt`: most recent reading, for global-state display.
- * - `open`: true between the span-start and span-end captures of the same active turn.
- * When a reset is detected at a span close (usage dropped below the anchor or the reset
- * deadline moved forward), the ambiguous span delta is credited as 0 — never negative —
- * and the anchor re-bases to the post-reset reading.
+ * - `open`: true while a session turn is in flight (`spanStart` -> `spanEnd`); `refresh`
+ *   preserves it.
+ * When a reset is detected (`usedPercent < anchorPercent`), the cycle rolled over to 0 so
+ * `reading.usedPercent` itself is credited as post-reset consumption (0 when untouched). If
+ * only the deadline moved without a visible drop, the ambiguous delta is credited as 0.
  */
 export const TrackerSchema = Schema.Struct({
   baselinePercent: Schema.Number,
@@ -128,28 +129,25 @@ export function fromAgyResult(result: AgyUsage.Result): Array<{ group: string; w
 }
 
 /**
- * Advances one tracker with a reading observed at a span boundary. Pure function; the
- * session identity and storage concerns live in the caller (the Core capture plugin).
+ * Advances one tracker with a fresh reading. Pure function; session identity and storage
+ * concerns live in the caller (the Core capture plugin).
  */
 export function observeTracker(existing: Tracker | undefined, reading: Reading, phase: CapturePhase): Tracker {
   if (!existing) return freshTracker(reading, phase)
 
-  // A steer during an already-open run re-emits spanStart; keep the earliest span anchor
-  // so everything from the first prompt until idle counts as active time.
-  if (phase === "spanStart" && existing.open) return withLatest(existing, reading)
-
-  // Defensive: a spanEnd without an open span (duplicate idle signal) only refreshes latest.
-  if (phase === "spanEnd" && !existing.open) return withLatest(existing, reading)
-
-  const closing = phase === "spanEnd"
-  const delta = !closing || resetDetected(existing, reading) ? 0 : Math.max(0, reading.usedPercent - existing.anchorPercent)
+  const delta = resetDetected(existing, reading)
+    ? reading.usedPercent < existing.anchorPercent
+      ? reading.usedPercent
+      : 0
+    : Math.max(0, reading.usedPercent - existing.anchorPercent)
+  const open = phase === "refresh" ? existing.open : phase === "spanStart"
   // Re-anchoring mirrors the reading exactly: a stale deadline kept from the previous
   // cycle would fake a "deadline moved" reset on the first touched reading after a full
   // agy reset (untouched buckets omit reset_time) and wrongly zero that span's delta.
   const { anchorResetAt: _stale, ...rebased } = withLatest(existing, reading)
   return {
     ...rebased,
-    open: !closing,
+    open,
     consumedPercent: existing.consumedPercent + delta,
     anchorPercent: reading.usedPercent,
     anchorAt: reading.checkedAt,
@@ -293,3 +291,28 @@ function clampPercent(value: number): number {
 function clampFraction(value: number): number {
   return Math.min(1, Math.max(0, value))
 }
+
+export const RefreshInputSchema = Schema.Struct({
+  sessionID: Schema.String,
+}).annotate({ identifier: "SubscriptionQuota.RefreshInput" })
+
+export type RefreshInput = typeof RefreshInputSchema.Type
+
+export const RefreshResultSchema = Schema.Struct({
+  alibaba: optional(AlibabaUsage.TokenPlanSchema),
+  agy: optional(AgyUsage.ResultSchema),
+  quota: optional(InfoSchema),
+}).annotate({ identifier: "SubscriptionQuota.RefreshResult" })
+
+export type RefreshResult = typeof RefreshResultSchema.Type
+
+export const SubscriptionQuotaRpc = Rpc.define({
+  id: "subscription.quota",
+  methods: {
+    refresh: {
+      input: Schema.toStandardSchemaV1(RefreshInputSchema),
+      output: Schema.toStandardSchemaV1(RefreshResultSchema),
+    },
+  },
+  events: {},
+})

@@ -2,6 +2,7 @@ import { createMemo, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { AGY_USAGE_AUTH_HINT, AgyUsageRpc, summarizeGroup, type AgyQuotaPace, type AgyUsage } from "@opencode/schema/agy-usage"
 import { AlibabaUsageRpc, computeBudgetBreakdown, formatQuotaPercent } from "@opencode/schema/alibaba-usage"
+import { SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
 import { ProviderIcon } from "@opencode/ui/provider-icon"
@@ -115,6 +116,30 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
         if (controller.signal.aborted || gen !== generation) return
         // A restarted or re-authenticated server gets a new client under the same id: read the live ref per call.
         const client = props.session.server.client
+
+        if (refresh) {
+          const refreshed = await client
+            .rpc(SubscriptionQuotaRpc)
+            .refresh({ sessionID: props.session.id }, { location: { directory }, signal: controller.signal })
+            .catch(() => undefined)
+
+          if (controller.signal.aborted || gen !== generation) return
+
+          if (refreshed && (refreshed.alibaba || refreshed.agy)) {
+            const loaded: LoadedSubscriptions = {
+              alibaba: refreshed.alibaba,
+              agy: refreshed.agy,
+            }
+
+            setState({
+              loaded,
+              now: Date.now(),
+              loading: false,
+            })
+
+            return
+          }
+        }
 
         const loaded = await fetchSubscriptions({
           refresh,

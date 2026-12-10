@@ -82,6 +82,7 @@ async function flush() {
 function makeContext(input: {
   tokenPlan?: () => Promise<unknown>
   usage?: () => Promise<unknown>
+  refresh?: (args: { sessionID: string }) => Promise<unknown>
   session?: (sessionID: string) => unknown
 }): Context {
   return {
@@ -97,7 +98,12 @@ function makeContext(input: {
       rpc: (def: { id: string }) =>
         def.id === "agy.usage"
           ? { usage: async () => (input.usage ? input.usage() : healthyAgy) }
-          : { tokenPlan: async () => (input.tokenPlan ? input.tokenPlan() : healthyAlibaba) },
+          : def.id === "subscription.quota"
+            ? {
+                refresh: async (args: { sessionID: string }) =>
+                  input.refresh ? input.refresh(args) : { alibaba: healthyAlibaba, agy: healthyAgy },
+              }
+            : { tokenPlan: async () => (input.tokenPlan ? input.tokenPlan() : healthyAlibaba) },
     },
   } as unknown as Context
 }
@@ -496,6 +502,39 @@ describe("sidebar per-session quota deltas", () => {
       const frame = app.captureCharFrame()
       expect(frame).toContain("· session +0.45%")
       expect(frame).toContain("5h 50% (+3.00%)")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("clicking Subscriptions triggers manual SubscriptionQuotaRpc.refresh for the active session", async () => {
+    const refreshedSessions: string[] = []
+    const updatedAlibaba = { ...healthyAlibaba, usedPercent: 18.5, remainingPercent: 81.5 }
+    const app = await testRender(
+      () => (
+        <SidebarSubscriptions
+          context={makeContext({
+            refresh: async (args) => {
+              refreshedSessions.push(args.sessionID)
+              return { alibaba: updatedAlibaba, agy: healthyAgy }
+            },
+          })}
+          sessionID="click-ses"
+        />
+      ),
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      await flush()
+      await app.renderOnce()
+      expect(app.captureCharFrame()).toContain("Alibaba 10.00% used")
+
+      await app.mockMouse.click(1, 0)
+      await flush()
+      await app.renderOnce()
+      expect(refreshedSessions).toEqual(["click-ses"])
+      expect(app.captureCharFrame()).toContain("Alibaba 18.50% used")
     } finally {
       app.renderer.destroy()
     }
