@@ -18,6 +18,7 @@ export default {
   "alibaba.monthly": "Monthly quota",
   "alibaba.remaining": "{{value}} left",
   "alibaba.used": "{{used}} used",
+  "alibaba.sessionDelta": "session {{delta}}",
   "alibaba.availableTodayWeek": "Today {{today}} · Week {{week}}",
   "alibaba.resetsIn": "Resets in {{countdown}}",
   "alibaba.signIn": "alibaba: sign in",

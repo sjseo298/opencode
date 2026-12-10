@@ -1,9 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, jest, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { describe, expect, jest, test } from "bun:test"
+import { createRoot, createSignal } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import type { Context } from "@opencode/plugin/tui/context"
+import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
 import {
   SidebarSubscriptions,
   SidebarSubscriptionsView,
@@ -81,11 +82,17 @@ async function flush() {
 function makeContext(input: {
   tokenPlan?: () => Promise<unknown>
   usage?: () => Promise<unknown>
+  session?: (sessionID: string) => unknown
 }): Context {
   return {
     theme,
     location: { directory: "/workspace" },
-    data: { location: { default: () => ({ directory: "/workspace" }) } },
+    data: {
+      location: { default: () => ({ directory: "/workspace" }) },
+      // Same structural read the real client data layer exposes: metadata lives on the
+      // store entry, so a signal-driven get() exercises the component's reactive memo.
+      session: { get: input.session ?? (() => undefined) },
+    },
     client: {
       rpc: (def: { id: string }) =>
         def.id === "agy.usage"
@@ -240,6 +247,7 @@ test("container stays visible while loading and with both error lines when both 
           tokenPlan: () => new Promise((_, reject) => { settleAlibaba = reject }),
           usage: () => new Promise((_, reject) => { settleAgy = reject }),
         })}
+        sessionID="sidebar-ses"
       />,
     { width: 44, height: 12 },
   )
@@ -279,7 +287,7 @@ test("container loads through the real rpc wiring and renders both sources", asy
     checkedAt: base,
   }
   const app = await testRender(
-    () => <SidebarSubscriptions context={makeContext({ tokenPlan: async () => alibaba, usage: async () => agy })} />,
+    () => <SidebarSubscriptions context={makeContext({ tokenPlan: async () => alibaba, usage: async () => agy })} sessionID="sidebar-ses" />,
     { width: 48, height: 12 },
   )
   try {
@@ -338,4 +346,158 @@ test("60s tick polls at the alibaba.usage_poll_minutes cadence and stops on disp
   } finally {
     jest.useRealTimers()
   }
+})
+// ---- per-session delta badges driven by session.metadata.subscriptionQuota ----
+
+// Minimal valid v1 tracker fixture; the display values come from the contract's
+// summarize/formatDelta, never from re-derived math in the view.
+const tracker = (consumedPercent: number, open = false) => ({
+  baselinePercent: 0,
+  baselineAt: NOW,
+  anchorPercent: 0,
+  anchorAt: NOW,
+  latestPercent: Math.min(100, consumedPercent),
+  latestAt: NOW,
+  consumedPercent,
+  open,
+})
+
+const quotaInfo = (input: {
+  alibaba?: number
+  groups?: Record<string, { weekly?: number; fiveHour?: number }>
+}): SubscriptionQuota.Info => ({
+  version: SubscriptionQuota.VERSION,
+  updatedAt: NOW,
+  ...(input.alibaba !== undefined ? { alibaba: tracker(input.alibaba) } : {}),
+  ...(input.groups
+    ? {
+        agy: Object.fromEntries(
+          Object.entries(input.groups).map(([name, windows]) => [
+            name,
+            {
+              ...(windows.weekly !== undefined ? { weekly: tracker(windows.weekly) } : {}),
+              ...(windows.fiveHour !== undefined ? { fiveHour: tracker(windows.fiveHour) } : {}),
+            },
+          ]),
+        ),
+      }
+    : {}),
+})
+
+describe("sidebar per-session quota deltas", () => {
+  test("view shows the session delta on the alibaba line and next to each tracked agy window", async () => {
+    const app = await testRender(
+      () => (
+        <SidebarSubscriptionsView
+          theme={theme}
+          loading={false}
+          now={NOW}
+          data={{ alibaba: healthyAlibaba, agy: healthyAgy }}
+          sessionQuota={quotaInfo({ alibaba: 0.45, groups: { "Gemini Models": { weekly: 12, fiveHour: 3 } } })}
+        />
+      ),
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      expect(frame).toContain("Alibaba 10.00% used (90.00% left) · session +0.45%")
+      expect(frame).toContain("wk 60% (+12.00%) · day 20%/d · 5h 50% (+3.00%)")
+      // Groups without a session tracker stay untouched.
+      expect(frame).not.toContain("Claude Models (+")
+      expect(frame).toContain("agy Claude Models")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("view without session metadata renders exactly the global-only lines", async () => {
+    const app = await testRender(
+      () => (
+        <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ alibaba: healthyAlibaba, agy: healthyAgy }} />
+      ),
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      expect(frame).not.toContain("session +")
+      // The window line keeps its pre-feature text: no badges inserted.
+      expect(frame).toContain("wk 60% · day 20%/d · 5h 50% · 3d 0h")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("missing or invalid (legacy, versionless) metadata normalizes away without crashing", async () => {
+    const normalized = SubscriptionQuota.normalize({ alibaba: tracker(5), updatedAt: NOW })
+    expect(normalized).toBeUndefined()
+    const app = await testRender(
+      () => (
+        <SidebarSubscriptionsView
+          theme={theme}
+          loading={false}
+          now={NOW}
+          data={{ alibaba: healthyAlibaba, agy: healthyAgy }}
+          sessionQuota={normalized}
+        />
+      ),
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      expect(frame).toContain("Subscriptions")
+      expect(frame).not.toContain("session +")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("consumedPercent above 100 renders the contract-clamped +100%", async () => {
+    const app = await testRender(
+      () => (
+        <SidebarSubscriptionsView
+          theme={theme}
+          loading={false}
+          now={NOW}
+          data={{ alibaba: healthyAlibaba, agy: healthyAgy }}
+          sessionQuota={quotaInfo({ alibaba: 140, groups: { "Gemini Models": { weekly: 250 } } })}
+        />
+      ),
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      expect(frame).toContain("· session +100%")
+      expect(frame).toContain("wk 60% (+100%)")
+      expect(frame).not.toContain("+140")
+      expect(frame).not.toContain("+250")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("badges update when the session store metadata changes (reactive read)", async () => {
+    const [sessionEntry, setSessionEntry] = createSignal<{ metadata?: Record<string, unknown> } | undefined>(undefined)
+    const app = await testRender(
+      () => <SidebarSubscriptions context={makeContext({ session: () => sessionEntry() })} sessionID="live-ses" />,
+      { width: 56, height: 14 },
+    )
+    try {
+      await app.renderOnce()
+      await flush()
+      await app.renderOnce()
+      expect(app.captureCharFrame()).not.toContain("session +")
+
+      setSessionEntry({ metadata: { subscriptionQuota: quotaInfo({ alibaba: 0.45, groups: { "Gemini Models": { fiveHour: 3 } } }) } })
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      expect(frame).toContain("· session +0.45%")
+      expect(frame).toContain("5h 50% (+3.00%)")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
 })

@@ -1,6 +1,8 @@
-import type { ConfigEntry } from "@opencode/client"
+import type { ConfigEntry, SessionInfo } from "@opencode/client"
 import type { AgyQuotaHealth, AgyQuotaPace, AgyUsage } from "@opencode/schema/agy-usage"
 import type { AlibabaUsage, QuotaHealth } from "@opencode/schema/alibaba-usage"
+import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
+import type { MountedSession } from "@opencode/plugin/gui"
 
 /** Data reload cadence when the location config sets none, or an unusable one. */
 export const DEFAULT_POLL_MINUTES = 10
@@ -93,4 +95,55 @@ export function healthTone(health: QuotaHealth | AgyQuotaHealth): "danger" | "wa
   if (health === "caution") return "warning"
 
   return "success"
+}
+
+/**
+ * One agy model group's session-consumed deltas, keyed by the group name the usage result reports.
+ * A window is absent when the session has no tracker for it, so the card renders no badge for it.
+ */
+export interface SessionGroupBadge {
+  readonly name: string
+  readonly weekly?: string
+  readonly fiveHour?: string
+}
+
+/** The panel's compact `+X%` session-consumed badge texts, ready to render without further math. */
+export interface SessionQuotaBadges {
+  readonly alibaba?: string
+  readonly groups: readonly SessionGroupBadge[]
+}
+
+/**
+ * The display-ready session deltas from a session's persisted metadata. All decoding and formatting stay
+ * in the shared contract (`normalize` yields undefined for absent or legacy values, so nothing renders, and
+ * `formatDelta` clamps and prints the exact strings the TUI sidebar prints).
+ */
+export function sessionQuotaBadges(metadata: SessionInfo["metadata"]): SessionQuotaBadges | undefined {
+  const summary = SubscriptionQuota.summarize(SubscriptionQuota.normalize(metadata?.subscriptionQuota))
+
+  if (!summary) return undefined
+
+  return {
+    alibaba: summary.alibaba ? SubscriptionQuota.formatDelta(summary.alibaba) : undefined,
+    groups: summary.groups.map(groupBadge),
+  }
+}
+
+function groupBadge(group: SubscriptionQuota.GroupSummary): SessionGroupBadge {
+  return {
+    name: group.name,
+    weekly: group.weekly ? SubscriptionQuota.formatDelta(group.weekly) : undefined,
+    fiveHour: group.fiveHour ? SubscriptionQuota.formatDelta(group.fiveHour) : undefined,
+  }
+}
+
+/**
+ * Reads the mounted session's badges from the synced client data layer, following `readSessionObjectives`:
+ * the store reconciles `session.metadata` on every `session.metadata.updated`, so a memo over this re-runs
+ * on each server-side capture.
+ */
+export function readSessionQuota(session: MountedSession): SessionQuotaBadges | undefined {
+  if (!session.id) return undefined
+
+  return sessionQuotaBadges(session.server.data.session.get(session.id)?.metadata)
 }

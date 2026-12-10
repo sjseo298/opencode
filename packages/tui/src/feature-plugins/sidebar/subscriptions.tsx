@@ -7,6 +7,7 @@ import {
   type AlibabaUsage,
   type QuotaHealth,
 } from "@opencode/schema/alibaba-usage"
+import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
 import type { RGBA } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, Switch, Match } from "solid-js"
 import { loadSubscriptions } from "../subscriptions"
@@ -15,6 +16,12 @@ import { loadSubscriptions } from "../subscriptions"
  * Compact, always-visible quota digest for the session sidebar. Pacing, health and
  * countdown math come exclusively from the shared @opencode/schema helpers so this
  * view never recomputes — and can never disagree with — the /subscriptions dialog.
+ *
+ * Alongside the global state it shows the delta consumed by the current session, read
+ * from the reactive session store metadata (`session.metadata.subscriptionQuota`,
+ * captured server-side by the `opencode.subscription.quota` builtin). The per-session
+ * view comes only from `SubscriptionQuota.summarize`/`formatDelta`; when the session has
+ * no usable state yet, nothing extra renders.
  */
 
 const TICK_MS = 60_000
@@ -122,7 +129,13 @@ export function createSubscriptionsState(context: Plugin.Context) {
   return { loading, data, now }
 }
 
-function AlibabaLine(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenPlan; error?: string; now: number }) {
+function AlibabaLine(props: {
+  theme: QuotaSurface
+  plan?: AlibabaUsage.TokenPlan
+  error?: string
+  now: number
+  session?: SubscriptionQuota.TrackerSummary
+}) {
   const theme = () => props.theme
   const budget = createMemo(() => {
     const plan = props.plan
@@ -154,6 +167,11 @@ function AlibabaLine(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenPlan
             <b>Alibaba</b>{" "}
             <span style={{ fg: healthToneColor() }}>{usedText()}</span>
             <span style={{ fg: theme().text.muted }}>{` (${remainingText()})`}</span>
+            <Show when={props.session}>
+              {(delta) => (
+                <span style={{ fg: theme().text.muted }}>{` · session ${SubscriptionQuota.formatDelta(delta())}`}</span>
+              )}
+            </Show>
           </text>
           <Show when={budget()}>
             {(b) => (
@@ -182,7 +200,12 @@ function AlibabaLine(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenPlan
   )
 }
 
-function AgyGroupLine(props: { theme: QuotaSurface; group: AgyUsage.Group; now: number }) {
+function AgyGroupLine(props: {
+  theme: QuotaSurface
+  group: AgyUsage.Group
+  now: number
+  session?: SubscriptionQuota.GroupSummary
+}) {
   const theme = () => props.theme
   const summary = summarizeGroup(props.group, props.now)
   const weekly = summary.weekly
@@ -213,11 +236,17 @@ function AgyGroupLine(props: { theme: QuotaSurface; group: AgyUsage.Group; now: 
         <span style={{ fg: weekly ? healthColor(theme(), weekly.pacing.health) : theme().text.muted }}>
           {weeklyText}
         </span>
+        <Show when={props.session?.weekly}>
+          {(delta) => <span style={{ fg: theme().text.muted }}>{` (${SubscriptionQuota.formatDelta(delta())})`}</span>}
+        </Show>
         <Show when={dailyText}>
           <span>{` · ${dailyText ?? ""}`}</span>
         </Show>
         <Show when={fiveHourText}>
           <span>{` · ${fiveHourText ?? ""}`}</span>
+        </Show>
+        <Show when={props.session?.fiveHour}>
+          {(delta) => <span style={{ fg: theme().text.muted }}>{` (${SubscriptionQuota.formatDelta(delta())})`}</span>}
         </Show>
         <Show when={weekly?.pacing.resetsInLabel}>
           <span>{` · ${weekly?.pacing.resetsInLabel ?? ""}`}</span>
@@ -227,7 +256,13 @@ function AgyGroupLine(props: { theme: QuotaSurface; group: AgyUsage.Group; now: 
   )
 }
 
-function AgyLines(props: { theme: QuotaSurface; result?: AgyUsage.Result; error?: string; now: number }) {
+function AgyLines(props: {
+  theme: QuotaSurface
+  result?: AgyUsage.Result
+  error?: string
+  now: number
+  session?: SubscriptionQuota.Summary
+}) {
   const theme = () => props.theme
   const status = createMemo(() => {
     if (props.error) return "rpc-error"
@@ -257,37 +292,70 @@ function AgyLines(props: { theme: QuotaSurface; result?: AgyUsage.Result; error?
       </Match>
       <Match when={status() === "ok"}>
         <For each={groups()}>
-          {(group) => <AgyGroupLine theme={theme()} group={group} now={props.now} />}
+          {(group) => (
+            <AgyGroupLine
+              theme={theme()}
+              group={group}
+              now={props.now}
+              session={props.session?.groups.find((entry) => entry.name === group.name)}
+            />
+          )}
         </For>
       </Match>
     </Switch>
   )
 }
 
-export function SidebarSubscriptionsView(props: { theme: QuotaSurface; loading: boolean; data?: Loaded; now: number }) {
+export function SidebarSubscriptionsView(props: {
+  theme: QuotaSurface
+  loading: boolean
+  data?: Loaded
+  now: number
+  sessionQuota?: SubscriptionQuota.Info
+}) {
   const theme = () => props.theme
+  // Single summarize boundary: lines only ever receive the contract's ready view.
+  const session = createMemo(() => (props.sessionQuota ? SubscriptionQuota.summarize(props.sessionQuota) : undefined))
   return (
     <box gap={0}>
       <text fg={theme().text.base}>
         <b>Subscriptions</b>
       </text>
       <Show when={!props.loading} fallback={<text fg={theme().text.muted}>Loading…</text>}>
-        <AlibabaLine theme={theme()} plan={props.data?.alibaba} error={props.data?.alibabaError} now={props.now} />
-        <AgyLines theme={theme()} result={props.data?.agy} error={props.data?.agyError} now={props.now} />
+        <AlibabaLine
+          theme={theme()}
+          plan={props.data?.alibaba}
+          error={props.data?.alibabaError}
+          now={props.now}
+          session={session()?.alibaba}
+        />
+        <AgyLines
+          theme={theme()}
+          result={props.data?.agy}
+          error={props.data?.agyError}
+          now={props.now}
+          session={session()}
+        />
       </Show>
     </box>
   )
 }
 
-/** Always rendered while the sidebar is open — errors collapse to one line per source. */
-export function SidebarSubscriptions(props: { context: Plugin.Context }) {
+/** Always rendered while the sidebar is open — errors collapse to one line like per source. */
+export function SidebarSubscriptions(props: { context: Plugin.Context; sessionID: string }) {
   const state = createSubscriptionsState(props.context)
+  // Same reactive read as sidebar/objectives.tsx: the client data layer reconciles
+  // session.metadata on session.metadata.updated, so this memo re-runs on every capture.
+  const sessionQuota = createMemo(() =>
+    SubscriptionQuota.normalize(props.context.data.session.get(props.sessionID)?.metadata?.subscriptionQuota),
+  )
   return (
     <SidebarSubscriptionsView
       theme={props.context.theme}
       loading={state.loading()}
       data={state.data()}
       now={state.now()}
+      sessionQuota={sessionQuota()}
     />
   )
 }
@@ -297,7 +365,7 @@ export default Plugin.define({
   setup(context) {
     context.ui.slot({
       append: "sidebar.content",
-      render: () => <SidebarSubscriptions context={context} />,
+      render: (props) => <SidebarSubscriptions context={context} sessionID={props.sessionID} />,
     })
   },
 })

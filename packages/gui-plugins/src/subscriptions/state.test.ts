@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { summarizeGroup, type AgyUsage, type BucketPacing } from "@opencode/schema/agy-usage"
 import { computeBudgetBreakdown, type AlibabaUsage } from "@opencode/schema/alibaba-usage"
+import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
 import type { ConfigEntry } from "@opencode/client"
 import {
   DEFAULT_POLL_MINUTES,
@@ -9,6 +10,7 @@ import {
   healthTone,
   paceTone,
   pollMinutesFromConfig,
+  sessionQuotaBadges,
 } from "./state"
 
 const DAY = 86_400_000
@@ -39,6 +41,19 @@ function group(buckets: Array<Partial<AgyUsage.Bucket> & { window: string }>): A
       remainingFraction: 1,
       ...bucket,
     })),
+  }
+}
+
+function tracker(consumedPercent: number): SubscriptionQuota.Tracker {
+  return {
+    baselinePercent: 10,
+    baselineAt: NOW,
+    anchorPercent: 10,
+    anchorAt: NOW,
+    latestPercent: 10 + consumedPercent,
+    latestAt: NOW,
+    consumedPercent,
+    open: false,
   }
 }
 
@@ -159,4 +174,53 @@ test("a multiline wire error collapses to its first line, empty ones to nothing"
   expect(firstLine("  spaced out  \nrest")).toBe("spaced out")
   expect(firstLine("")).toBeUndefined()
   expect(firstLine(" \nsecond")).toBeUndefined()
+})
+
+test("session deltas render as badge texts beside alibaba and both agy windows, matching the TUI strings", () => {
+  const info: SubscriptionQuota.Info = {
+    version: SubscriptionQuota.VERSION,
+    updatedAt: NOW,
+    alibaba: tracker(0.45),
+    agy: { "Gemini Models": { weekly: tracker(12), fiveHour: tracker(3) } },
+  }
+
+  const badges = sessionQuotaBadges({ subscriptionQuota: info })
+
+  expect(badges?.alibaba).toBe("+0.45%")
+  expect(badges?.groups).toEqual([{ name: "Gemini Models", weekly: "+12.00%", fiveHour: "+3.00%" }])
+
+  // Parity: the TUI sidebar prints `SubscriptionQuota.formatDelta` directly, so identical inputs must
+  // yield byte-identical strings on both surfaces.
+  const summary = SubscriptionQuota.summarize(info)
+  const tracked = summary?.groups.find((entry) => entry.name === "Gemini Models")
+  expect(badges?.alibaba).toBe(summary?.alibaba ? SubscriptionQuota.formatDelta(summary.alibaba) : undefined)
+  expect(tracked?.weekly ? SubscriptionQuota.formatDelta(tracked.weekly) : undefined).toBe("+12.00%")
+  expect(tracked?.fiveHour ? SubscriptionQuota.formatDelta(tracked.fiveHour) : undefined).toBe("+3.00%")
+})
+
+test("absent or legacy metadata yields no badges and never throws", () => {
+  expect(sessionQuotaBadges(undefined)).toBeUndefined()
+  expect(sessionQuotaBadges({})).toBeUndefined()
+  // A pre-version persisted shape: the contract's normalize rejects it, so the panel stays silent.
+  expect(sessionQuotaBadges({ subscriptionQuota: { alibaba: tracker(0.45), updatedAt: NOW } })).toBeUndefined()
+})
+
+test("a versioned info without trackers renders nothing new", () => {
+  expect(sessionQuotaBadges({ subscriptionQuota: { version: SubscriptionQuota.VERSION, updatedAt: NOW } })).toEqual({
+    groups: [],
+  })
+})
+
+test("consumption past a provider reset clamps to +100%", () => {
+  const badges = sessionQuotaBadges({
+    subscriptionQuota: {
+      version: SubscriptionQuota.VERSION,
+      updatedAt: NOW,
+      alibaba: tracker(150),
+      agy: { "Gemini Models": { weekly: tracker(120) } },
+    },
+  })
+
+  expect(badges?.alibaba).toBe("+100%")
+  expect(badges?.groups).toEqual([{ name: "Gemini Models", weekly: "+100%" }])
 })

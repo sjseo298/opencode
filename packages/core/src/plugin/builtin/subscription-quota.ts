@@ -1,0 +1,90 @@
+/**
+ * Builtin plugin `opencode.subscription.quota`. It automatically persists per-session
+ * subscription quota consumption into `session.metadata.subscriptionQuota` across the active
+ * turn span: the `prompt` hook opens the span (`spanStart`) and `experimental.idle` closes it
+ * (`spanEnd`), so inactive time between turns contributes exactly 0%.
+ *
+ * All span, anchor and reset math lives in the pure contract `SubscriptionQuota` in
+ * `@opencode/schema/subscription-quota`; this plugin only wires events to it and never
+ * duplicates that logic. Readings come from the existing `alibaba.usage.tokenPlan` and
+ * `agy.usage` RPCs with `refresh: true`, each read isolated so a provider that is not
+ * loaded yet, unauthenticated, or whose CLI is missing simply yields no reading and never
+ * fails the hook or blocks the other provider. When no usable reading arrives nothing is written, so idle
+ * sessions never bump their metadata.
+ *
+ * Only root sessions are tracked; a subagent session inherits its parent's turn and would
+ * double-count. The capture runs fork-detached so a slow provider read never delays the user
+ * turn, and its read-modify-write pair is serialized per session with a keyed mutex while
+ * distinct sessions advance in parallel. Because `session.update` replaces the whole metadata
+ * object, every pre-existing key (notably `alibabaQuota`, still owned by its own plugin) is
+ * merged back into the written value.
+ */
+export * as SubscriptionQuotaPlugin from "./subscription-quota.js"
+
+import { define } from "@opencode/plugin/effect/plugin"
+import { AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
+import { AgyUsageRpc } from "@opencode/schema/agy-usage"
+import { Session } from "@opencode/schema/session"
+import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
+import { Effect, Option } from "effect"
+import { KeyedMutex } from "../../effect/keyed-mutex.js"
+
+/** Totals an RPC read: an unregistered handler or a failed provider reads as `undefined`. */
+function optionalRead<A, E>(call: Effect.Effect<A, E>) {
+  return call.pipe(
+    Effect.map((value) => Option.some(value)),
+    Effect.catch(() => Effect.succeed(Option.none<A>())),
+    Effect.map(Option.getOrUndefined),
+  )
+}
+
+export const Plugin = define({
+  id: "opencode.subscription.quota",
+  effect: Effect.fn(function* (ctx) {
+    const locks = KeyedMutex.makeUnsafe<Session.ID>()
+
+    const captureTurn = Effect.fn("SubscriptionQuotaPlugin.captureTurn")(function* (
+      sessionID: Session.ID,
+      phase: SubscriptionQuota.CapturePhase,
+    ) {
+      const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
+      if (!session || session.parentID) return
+
+      const [alibaba, agy] = yield* Effect.all(
+        [
+          optionalRead(ctx.rpc(AlibabaUsageRpc).tokenPlan({ refresh: true })),
+          optionalRead(ctx.rpc(AgyUsageRpc).usage({ refresh: true })),
+        ],
+        { concurrency: "unbounded" },
+      )
+
+      const next = SubscriptionQuota.capture({
+        existing: SubscriptionQuota.normalize(session.metadata?.subscriptionQuota),
+        phase,
+        ...(alibaba ? { alibaba } : {}),
+        ...(agy ? { agy } : {}),
+      })
+      if (!next) return
+
+      yield* ctx.session
+        .update({
+          sessionID,
+          metadata: {
+            ...(session.metadata ?? {}),
+            [SubscriptionQuota.METADATA_KEY]: next,
+          },
+        })
+        .pipe(Effect.ignore)
+    })
+
+    const queueTurn = (sessionID: Session.ID, phase: SubscriptionQuota.CapturePhase): Effect.Effect<void> =>
+      Effect.forkDetach(
+        locks
+          .withLock(sessionID)(captureTurn(sessionID, phase))
+          .pipe(Effect.catchCause(() => Effect.void), Effect.asVoid),
+      ).pipe(Effect.asVoid)
+
+    yield* ctx.session.hook("prompt", (event) => queueTurn(event.sessionID, "spanStart"))
+    yield* ctx.session.hook("experimental.idle", (event) => queueTurn(event.sessionID, "spanEnd"))
+  }),
+})

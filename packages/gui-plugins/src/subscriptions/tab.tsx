@@ -15,7 +15,10 @@ import {
   healthTone,
   paceTone,
   pollMinutesFromConfig,
+  readSessionQuota,
   type LoadedSubscriptions,
+  type SessionGroupBadge,
+  type SessionQuotaBadges,
 } from "./state"
 
 // Web/Desktop mirror of the TUI sidebar's Subscriptions section. All pacing and budget math stays in the
@@ -74,6 +77,10 @@ interface PanelState {
 
 export default function SubscriptionsTab(props: { session: MountedSession }) {
   const ctx = usePlugin<typeof definition>()
+
+  // Session-consumed deltas for the mounted session, read from the synced session metadata the same way the
+  // objectives tab reads its tree: the client reconciles it on every `session.metadata.updated` capture.
+  const quota = createMemo(() => readSessionQuota(props.session))
 
   const [state, setState] = createStore<PanelState>({
     loading: true,
@@ -193,8 +200,8 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
             when={state.attached || state.loaded}
             fallback={<span class="text-12-regular text-text-muted">{ctx.t("disconnected")}</span>}
           >
-            <AlibabaCard loaded={state.loaded} now={state.now} />
-            <AgySection loaded={state.loaded} now={state.now} />
+            <AlibabaCard loaded={state.loaded} now={state.now} session={quota()?.alibaba} />
+            <AgySection loaded={state.loaded} now={state.now} session={quota()} />
           </Show>
         </Show>
       </div>
@@ -230,7 +237,7 @@ function SourceLine(props: { tone: "danger" | "warning"; text: string }) {
   )
 }
 
-function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
+function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number; session?: string }) {
   const ctx = usePlugin<typeof definition>()
   const plan = createMemo(() => props.loaded?.alibaba)
 
@@ -300,6 +307,13 @@ function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
               <span class="text-text-muted font-normal">
                 {ctx.t("alibaba.remaining", { value: formatQuotaPercent(current().remainingPercent) })}
               </span>
+              {/* The delta consumed while this session ran, beside the monthly figure, mirroring the TUI's
+                  ` · session +0.45%`. The text comes straight from the contract's formatDelta. */}
+              <Show when={props.session}>
+                {(delta) => (
+                  <span class="text-text-muted font-normal">{` · ${ctx.t("alibaba.sessionDelta", { delta: delta() })}`}</span>
+                )}
+              </Show>
             </span>
             <div
               class="h-2 w-full overflow-hidden rounded-full bg-surface-raised-base"
@@ -337,7 +351,7 @@ function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
   )
 }
 
-function AgySection(props: { loaded?: LoadedSubscriptions; now: number }) {
+function AgySection(props: { loaded?: LoadedSubscriptions; now: number; session?: SessionQuotaBadges }) {
   const ctx = usePlugin<typeof definition>()
 
   // One selector decides the section's state, the same collapse as the TUI sidebar's status memo.
@@ -373,14 +387,22 @@ function AgySection(props: { loaded?: LoadedSubscriptions; now: number }) {
           <span class="text-12-regular text-text-muted">{ctx.t("agy.noGroups")}</span>
         </Match>
         <Match when={status() === "ok"}>
-          <For each={props.loaded?.agy?.groups ?? []}>{(group) => <AgyGroupCard group={group} now={props.now} />}</For>
+          <For each={props.loaded?.agy?.groups ?? []}>
+            {(group) => (
+              <AgyGroupCard
+                group={group}
+                now={props.now}
+                session={props.session?.groups.find((entry) => entry.name === group.name)}
+              />
+            )}
+          </For>
         </Match>
       </Switch>
     </div>
   )
 }
 
-function AgyGroupCard(props: { group: AgyUsage.Group; now: number }) {
+function AgyGroupCard(props: { group: AgyUsage.Group; now: number; session?: SessionGroupBadge }) {
   const ctx = usePlugin<typeof definition>()
   const summary = createMemo(() => summarizeGroup(props.group, props.now))
   const weekly = createMemo(() => summary().weekly)
@@ -420,11 +442,17 @@ function AgyGroupCard(props: { group: AgyUsage.Group; now: number }) {
           return (
             <>
               <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
-                <span class="text-text-base">
-                  {ctx.t("agy.weeklyAndDaily", {
-                    remaining: Math.round(w().pacing.remainingPercent),
-                    daily: Math.round(w().pacing.availableDailyPercent),
-                  })}
+                <span class="flex items-center gap-1.5">
+                  <span class="text-text-base">
+                    {ctx.t("agy.weeklyAndDaily", {
+                      remaining: Math.round(w().pacing.remainingPercent),
+                      daily: Math.round(w().pacing.availableDailyPercent),
+                    })}
+                  </span>
+                  {/* The session-consumed share of the weekly window, the TUI's `(+X%)` suffix. */}
+                  <Show when={props.session?.weekly}>
+                    {(delta) => <span class="text-text-muted">{`(${delta()})`}</span>}
+                  </Show>
                 </span>
                 <Show when={w().pacing.resetsInLabel}>
                   <span class="text-text-muted">{ctx.t("agy.resetsIn", { label: w().pacing.resetsInLabel })}</span>
@@ -443,14 +471,19 @@ function AgyGroupCard(props: { group: AgyUsage.Group; now: number }) {
 
       <Show when={fiveHour()}>
         {(f) => (
-          <span class="text-12-regular text-text-muted tabular-nums">
-            {f().pacing.resetsInLabel
-              ? ctx.t("agy.fiveHourLine", {
-                  remaining: Math.round(f().pacing.remainingPercent),
-                  resets: f().pacing.resetsInLabel,
-                })
-              : ctx.t("agy.fiveHourOnly", { remaining: Math.round(f().pacing.remainingPercent) })}
-          </span>
+          <div class="flex flex-wrap items-center gap-1.5 text-12-regular tabular-nums">
+            <span class="text-text-muted">
+              {f().pacing.resetsInLabel
+                ? ctx.t("agy.fiveHourLine", {
+                    remaining: Math.round(f().pacing.remainingPercent),
+                    resets: f().pacing.resetsInLabel,
+                  })
+                : ctx.t("agy.fiveHourOnly", { remaining: Math.round(f().pacing.remainingPercent) })}
+            </span>
+            <Show when={props.session?.fiveHour}>
+              {(delta) => <span class="text-text-muted">{`(${delta()})`}</span>}
+            </Show>
+          </div>
         )}
       </Show>
     </div>
