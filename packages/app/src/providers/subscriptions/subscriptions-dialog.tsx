@@ -300,10 +300,14 @@ function AgyGroupRow(props: { group: AgyUsage.Group; now: number }) {
       <Show when={summary().fiveHour}>
         {(f) => (
           <span class="text-text-muted tabular-nums">
-            {language.t("dialog.subscriptions.agy.fiveHourLine", {
-              remaining: Math.round(f().pacing.remainingPercent),
-              resets: f().pacing.resetsInLabel || language.t("dialog.subscriptions.agy.resetDue"),
-            })}
+            {f().pacing.resetsInLabel
+              ? language.t("dialog.subscriptions.agy.fiveHourLine", {
+                  remaining: Math.round(f().pacing.remainingPercent),
+                  resets: f().pacing.resetsInLabel,
+                })
+              : language.t("dialog.subscriptions.agy.fiveHourOnly", {
+                  remaining: Math.round(f().pacing.remainingPercent),
+                })}
           </span>
         )}
       </Show>

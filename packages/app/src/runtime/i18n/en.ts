@@ -2056,6 +2056,7 @@ export const dict = {
   "dialog.subscriptions.agy.noWeekly": "No weekly bucket reported.",
   "dialog.subscriptions.agy.weeklyLine": "Weekly: {{remaining}}% left · day ~{{daily}}%/d · {{used}}% used · resets in {{resets}}",
   "dialog.subscriptions.agy.fiveHourLine": "5h: {{remaining}}% left · {{resets}}",
+  "dialog.subscriptions.agy.fiveHourOnly": "5h: {{remaining}}% left",
   "dialog.subscriptions.agy.resetDue": "reset due",
   "dialog.subscriptions.agy.pace.under": "Under Pace",
   "dialog.subscriptions.agy.pace.on": "On Pace",

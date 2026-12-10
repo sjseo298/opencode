@@ -172,7 +172,12 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
     <div class="@container h-full overflow-y-auto" data-scrollable>
       <div data-slot="subscriptions-content" class="px-4 pt-4 pb-6 flex flex-col gap-4 md:px-6 md:pb-10">
         <div class="flex items-center justify-between gap-3">
-          <span class="text-12-medium text-text-muted">{ctx.t("tab.title")}</span>
+          <div class="flex items-center gap-2">
+            <span class="text-12-medium text-text-muted">{ctx.t("tab.title")}</span>
+            <span class="text-[11px] text-text-muted tabular-nums">
+              {ctx.t("pollCadence", { minutes: state.pollMinutes })}
+            </span>
+          </div>
           <Button
             size="small"
             variant="outline"
@@ -431,10 +436,12 @@ function AgyGroupCard(props: { group: AgyUsage.Group; now: number }) {
       <Show when={fiveHour()}>
         {(f) => (
           <span class="text-12-regular text-text-muted tabular-nums">
-            {ctx.t("agy.fiveHourLine", {
-              remaining: Math.round(f().pacing.remainingPercent),
-              resets: f().pacing.resetsInLabel || ctx.t("agy.resetDue"),
-            })}
+            {f().pacing.resetsInLabel
+              ? ctx.t("agy.fiveHourLine", {
+                  remaining: Math.round(f().pacing.remainingPercent),
+                  resets: f().pacing.resetsInLabel,
+                })
+              : ctx.t("agy.fiveHourOnly", { remaining: Math.round(f().pacing.remainingPercent) })}
           </span>
         )}
       </Show>

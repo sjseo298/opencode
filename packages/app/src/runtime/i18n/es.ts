@@ -1609,6 +1609,7 @@ export const dict = {
   "dialog.subscriptions.agy.noWeekly": "No se informó una ventana semanal.",
   "dialog.subscriptions.agy.weeklyLine": "Semanal: {{remaining}}% restante · día ~{{daily}}%/d · {{used}}% usada · reinicia en {{resets}}",
   "dialog.subscriptions.agy.fiveHourLine": "5 h: {{remaining}}% restante · {{resets}}",
+  "dialog.subscriptions.agy.fiveHourOnly": "5 h: {{remaining}}% restante",
   "dialog.subscriptions.agy.resetDue": "reinicio inminente",
   "dialog.subscriptions.agy.pace.under": "Ritmo bajo",
   "dialog.subscriptions.agy.pace.on": "Ritmo correcto",

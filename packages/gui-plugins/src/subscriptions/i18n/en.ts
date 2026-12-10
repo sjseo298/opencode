@@ -3,6 +3,10 @@
 export default {
   "tab.title": "Subscriptions",
   "mobile.title": "Subscriptions",
+  "command.toggle": "Toggle subscriptions panel",
+  "command.toggle.description": "Show or hide the persistent Subscriptions side panel (Alibaba + Antigravity)",
+  "command.category.view": "View",
+  "pollCadence": "Auto · {{minutes}}m",
   "loading": "Loading subscriptions…",
   "refresh": "Refresh",
   "unavailable": "unavailable",
@@ -26,6 +30,7 @@ export default {
   "agy.weeklyAndDaily": "Weekly {{remaining}}% · Day {{daily}}%/d",
   "agy.resetsIn": "resets {{label}}",
   "agy.fiveHourLine": "5h: {{remaining}}% · {{resets}}",
+  "agy.fiveHourOnly": "5h: {{remaining}}%",
   "agy.resetDue": "reset due",
   "agy.pace.under": "Under Pace",
   "agy.pace.on": "On Pace",

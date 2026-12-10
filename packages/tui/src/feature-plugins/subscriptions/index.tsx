@@ -250,7 +250,8 @@ function AgyGroup(props: { theme: QuotaSurface; group: AgyUsage.Group; now: numb
       <Show when={fiveHour()}>
         {(f) => (
           <text fg={theme().text.muted}>
-            5h: {Math.round(f().pacing.remainingPercent)}% left · {f().pacing.resetsInLabel || "reset due"}
+            5h: {Math.round(f().pacing.remainingPercent)}% left
+            <Show when={f().pacing.resetsInLabel}>{(label) => <span>{` · ${label()}`}</span>}</Show>
           </text>
         )}
       </Show>
