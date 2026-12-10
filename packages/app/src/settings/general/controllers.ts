@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, onMount, untrack, type Accessor } from "solid-js"
 import { Option, Schema } from "effect"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { ConfigSessionRetention } from "@opencode/schema/config/session-retention"
 import type { ConfigEntry, ConfigShellOption } from "@opencode/client/promise"
 import type { ColorScheme } from "@opencode/ui/theme/context"
 import { useTheme } from "@opencode/ui/theme/context"
@@ -700,10 +701,10 @@ export type SessionRetentionSettingsValues = {
 }
 
 export const DEFAULT_SESSION_RETENTION_UI_CONFIG: SessionRetentionSettingsValues = {
-  enabled: false,
-  max_age_days: 30,
-  archived_only: true,
-  check_interval_minutes: 1440,
+  enabled: ConfigSessionRetention.DEFAULTS.enabled,
+  max_age_days: ConfigSessionRetention.DEFAULTS.max_age_days,
+  archived_only: ConfigSessionRetention.DEFAULTS.archived_only,
+  check_interval_minutes: ConfigSessionRetention.DEFAULTS.check_interval_minutes,
 }
 
 export function createServerSessionRetentionController(server: Accessor<ServerConnection.Any | undefined>) {

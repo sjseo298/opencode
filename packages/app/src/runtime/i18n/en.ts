@@ -2271,13 +2271,13 @@ export const dict = {
   "settings.sessionRetention.section.title": "Session retention",
   "settings.sessionRetention.row.enabled.title": "Automatic session retention",
   "settings.sessionRetention.row.enabled.description":
-    "Periodically delete old sessions on the server without asking (default: off — use /prune to delete manually)",
+    "Periodically delete old sessions on the server without asking (default: on — use /prune for a manual dry-run)",
   "settings.sessionRetention.row.maxAgeDays.title": "Max age (days)",
   "settings.sessionRetention.row.maxAgeDays.description":
-    "Sessions older than this many days are eligible for automatic deletion (default: 30 days)",
+    "Sessions older than this many days are eligible for automatic deletion (default: 60 days)",
   "settings.sessionRetention.row.archivedOnly.title": "Archived only",
   "settings.sessionRetention.row.archivedOnly.description":
-    "Only delete archived sessions during automatic retention (default: on)",
+    "Only delete archived sessions during automatic retention (default: off)",
   "settings.sessionRetention.row.checkInterval.title": "Check interval",
   "settings.sessionRetention.row.checkInterval.description":
     "How often the server checks for old sessions to delete while retention is enabled (default: 1440 min)",

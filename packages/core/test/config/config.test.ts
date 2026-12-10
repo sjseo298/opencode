@@ -2241,3 +2241,36 @@ describe("Config", () => {
     ),
   )
 })
+
+describe("session_retention persistence", () => {
+  it.live("persists the full section through Config.update and clears single fields", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const filepath = path.join(global, "opencode.jsonc")
+        const readRaw = () => Effect.promise(() => fs.readFile(filepath, "utf8"))
+        return Effect.promise(() => fs.mkdir(project, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const retention = { enabled: false, max_age_days: 90, archived_only: true, check_interval_minutes: 60 }
+              yield* config.update!({ session_retention: retention })
+
+              expect(JSON.parse(yield* readRaw()).session_retention).toEqual(retention)
+              expect(Config.latest(yield* config.entries(), "session_retention")).toEqual(retention)
+
+              // Clearing one field keeps the rest of the section.
+              yield* config.update!({ session_retention: { enabled: null } })
+              expect(JSON.parse(yield* readRaw()).session_retention).toEqual({
+                max_age_days: 90,
+                archived_only: true,
+                check_interval_minutes: 60,
+              })
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
+    ),
+  )
+})

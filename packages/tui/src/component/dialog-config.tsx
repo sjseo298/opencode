@@ -15,6 +15,7 @@ import { errorMessage } from "../util/error"
 import { AntigravityAccountsRpc, type AntigravitySettings } from "@opencode/schema/antigravity"
 import { HomeMemoryRpc, formatHomeMemoryBytes } from "@opencode/schema/home-memory"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { ConfigSessionRetention } from "@opencode/schema/config/session-retention"
 import { readSessionRoleModels } from "@opencode/schema/objectives"
 
 function parseContextWindowTokens(raw: string): number | undefined {
@@ -804,30 +805,30 @@ export const settings: Setting[] = [
     category: "Retention",
     path: ["session_retention", "enabled"],
     description:
-      "Periodically delete old sessions on the server without asking (default: off — use /prune to delete manually)",
-    default: false,
+      "Periodically delete old sessions on the server without asking (default: on — use /prune for a manual dry-run)",
+    default: ConfigSessionRetention.DEFAULTS.enabled,
     values: [false, true],
-    labels: ["off (def)", "on"],
+    labels: ["off", "on (def)"],
     keywords: ["retention", "prune", "delete", "old sessions", "auto", "session_retention"],
   },
   {
     title: "Max age (days)",
     category: "Retention",
     path: ["session_retention", "max_age_days"],
-    description: "Sessions older than this many days are eligible for automatic deletion (default: 30 days)",
-    default: 30,
+    description: "Sessions older than this many days are eligible for automatic deletion (default: 60 days)",
+    default: ConfigSessionRetention.DEFAULTS.max_age_days,
     values: [7, 14, 30, 60, 90],
-    format: (value) => `${value}d${value === 30 ? " (def)" : ""}`,
+    format: (value) => `${value}d${value === ConfigSessionRetention.DEFAULTS.max_age_days ? " (def)" : ""}`,
     keywords: ["retention", "prune", "age", "days", "max_age_days"],
   },
   {
     title: "Archived only",
     category: "Retention",
     path: ["session_retention", "archived_only"],
-    description: "Only delete archived sessions during automatic retention (default: on)",
-    default: true,
+    description: "Only delete archived sessions during automatic retention (default: off)",
+    default: ConfigSessionRetention.DEFAULTS.archived_only,
     values: [false, true],
-    labels: ["off", "on (def)"],
+    labels: ["off (def)", "on"],
     keywords: ["retention", "prune", "archive", "archived_only"],
   },
   {
@@ -835,9 +836,9 @@ export const settings: Setting[] = [
     category: "Retention",
     path: ["session_retention", "check_interval_minutes"],
     description: "How often the server checks for old sessions to delete while retention is enabled (default: 1440 min)",
-    default: 1440,
+    default: ConfigSessionRetention.DEFAULTS.check_interval_minutes,
     values: [60, 360, 720, 1440],
-    format: (value) => `${value} min${value === 1440 ? " (def)" : ""}`,
+    format: (value) => `${value} min${value === ConfigSessionRetention.DEFAULTS.check_interval_minutes ? " (def)" : ""}`,
     keywords: ["retention", "prune", "interval", "schedule", "check_interval_minutes"],
   },
   {

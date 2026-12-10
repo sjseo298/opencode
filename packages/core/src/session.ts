@@ -464,7 +464,8 @@ const layer = Layer.effect(
         const cutoff = Date.now() - input.olderThanDays * 24 * 60 * 60 * 1000
         const listInput: SessionStore.ListInput = {
           updatedBefore: cutoff,
-          archived: input.archivedOnly,
+          // `false` would restrict the store to non-archived sessions only; undefined keeps both eligible.
+          archived: input.archivedOnly ? true : undefined,
           ...(input.project !== undefined ? { project: input.project } : {}),
           ...(input.directory !== undefined ? { directory: input.directory } : {}),
         }

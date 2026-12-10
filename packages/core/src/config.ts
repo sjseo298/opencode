@@ -639,9 +639,15 @@ function applyPatch(text: string, patch: Patch) {
         if (val === undefined) return acc
         return editConfigJson(acc, ["alibaba", key], val ?? undefined)
       }, withObjectives)
+  const withSessionRetention = !patch.session_retention
+    ? withAlibaba
+    : Object.entries(patch.session_retention).reduce((acc, [key, val]) => {
+        if (val === undefined) return acc
+        return editConfigJson(acc, ["session_retention", key], val ?? undefined)
+      }, withAlibaba)
   const withImagePolicy =
     patch.experimental?.image_generate?.remote_policy === undefined
-      ? withAlibaba
+      ? withSessionRetention
       : applyExperimentalMediaFieldPatch(
           withAlibaba,
           "image_generate",
