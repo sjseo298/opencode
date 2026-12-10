@@ -100,6 +100,7 @@ const Handlers = Runtime.handlers(Commands, {
     delete: () => import("./commands/handlers/session/delete"),
     export: () => import("./commands/handlers/session/export"),
     import: () => import("./commands/handlers/session/import"),
+    prune: () => import("./commands/handlers/session/prune"),
   },
   service: {
     start: () => import("./commands/handlers/service/start"),

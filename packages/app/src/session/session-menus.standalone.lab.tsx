@@ -294,6 +294,7 @@ function HomeRowLab(props: { session: SessionInfo }) {
         onExportSession={noop}
         isExportingSession={() => false}
         onDeleteSession={noop}
+        onPruneSessions={noop}
         onSetHoverTarget={noop}
         onSetThumbTrack={noop}
         onSetContent={noop}

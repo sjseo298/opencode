@@ -329,6 +329,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalPruneInput,
+  ExperimentalPruneOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2072,6 +2074,20 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalPrune = (raw: RawClient["server.experimental"]) => (input: ExperimentalPruneInput) =>
+  preserveEffect<ExperimentalPruneOutput>()(
+    raw["prune"]({
+      payload: {
+        olderThanDays: input["olderThanDays"],
+        project: input["project"],
+        directory: input["directory"],
+        archivedOnly: input["archivedOnly"],
+        dryRun: input["dryRun"],
+        excludeSessionIDs: input["excludeSessionIDs"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2144,6 +2160,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
   },
+  prune: EndpointExperimentalPrune(raw),
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>
@@ -2367,6 +2384,7 @@ const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (i
         compaction: input?.["compaction"],
         objectives: input?.["objectives"],
         alibaba: input?.["alibaba"],
+        session_retention: input?.["session_retention"],
         experimental: input?.["experimental"],
       },
     }).pipe(Effect.mapError(mapClientError)),

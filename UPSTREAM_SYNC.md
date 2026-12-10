@@ -160,6 +160,13 @@ Single-source contracts (`DynamicContextRpc`, `ObjectivesView`, `AlibabaUsageRpc
 - **FORK-NEW:** `packages/schema/src/{dynamic-context.ts,objectives.ts,surface-parity.ts,alibaba-usage.ts,config/alibaba.ts}`, `packages/schema/test/{surface-parity.test.ts,alibaba-config.test.ts}`, `packages/core/test/config/alibaba.test.ts`, `script/check-surface-parity.ts`
 - **CLEAN (fork-modified):** `AGENTS.md`, `packages/{tui,cli,app,gui-plugins,desktop}/AGENTS.md`, `packages/app/src/shell/commands/command.tsx`, `packages/app/src/composer/model.ts`, `packages/app/src/session/commands/{use-session-commands.tsx,session-control-dialogs.tsx}`, `packages/app/src/settings/general/{controllers.ts,general.tsx}`, `packages/app/src/runtime/i18n/en.ts`, `packages/gui-plugins/src/objectives/tab.tsx`
 
+### A16. Session prune & automatic retention (experimental)
+Bulk deletion of old sessions (`POST /api/experimental/prune`, SDK `client.experimental.prune`) with dry-run preview, project/directory scope, archived-only filter and active-session protection; optional automatic retention sweep via `session_retention.*` config. Surfaces: CLI `opencode session prune`, TUI `/prune` dialog + DialogConfig Retention category, Web/Desktop `/prune` dialog + Settings > General section.
+
+- **FORK-NEW:** `packages/schema/src/{session-prune.ts,config/session-retention.ts}`, `packages/protocol/src/groups/experimental/session-prune.ts`, `packages/core/test/session-prune.test.ts`, `packages/cli/src/commands/handlers/session/prune.ts`, `packages/tui/src/component/dialog-prune.tsx`, `packages/tui/test/cli/tui/dialog-prune.test.tsx`, `packages/app/src/session/commands/prune-dialog.tsx`
+- **CLEAN (fork-modified):** `packages/core/src/{session.ts,session/store.ts}`, `packages/schema/src/{config.ts,index.ts,surface-parity.ts}`, `packages/protocol/src/groups/experimental.ts`, `packages/server/src/handlers/persistent-pty.ts`, `packages/cli/src/commands/commands.ts`, `packages/cli/src/index.ts`, `packages/tui/src/{app.tsx,config/keybind.ts,component/dialog-config.tsx,component/dialog-session-list.tsx}`, `packages/app/src/{composer/commands.tsx,home/sessions/*,settings/general/*,runtime/i18n/en.ts}`
+- **Sync watchpoint:** upstream already spawns a silent background `"Memory maintenance"` session (§2 A-note in AGENTS.md); if upstream later adds its own session-deletion/retention routes under `/api/experimental`, prefer union-merging the group registrations in `packages/protocol/src/groups/experimental.ts` and `packages/server/src/handlers/persistent-pty.ts` rather than taking either side wholesale.
+
 ---
 
 ## 3. Sync procedure

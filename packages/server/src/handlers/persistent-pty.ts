@@ -1,6 +1,8 @@
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
+import { Session } from "@opencode/core/session"
+import { Project } from "@opencode/schema/project"
 import {
   ForbiddenError,
   InvalidRequestError,
@@ -39,6 +41,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
     const signal = yield* ServerHandoff.Service
+    const session = yield* Session.Service
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
@@ -86,6 +89,29 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("space.subscribe", (ctx) => space.subscribe(ctx.payload))
       .handle("space.unsubscribe", (ctx) => space.unsubscribe(ctx.payload))
       .handle("space.reset", () => space.reset())
+      .handle(
+        "prune",
+        Effect.fnUntraced(function* (ctx) {
+          const result = yield* session.prune({
+            olderThanDays: ctx.payload.olderThanDays,
+            project: ctx.payload.project,
+            directory: ctx.payload.directory,
+            archivedOnly: ctx.payload.archivedOnly,
+            dryRun: ctx.payload.dryRun,
+            excludeSessionIDs: ctx.payload.excludeSessionIDs,
+          }).pipe(
+            Effect.catchTag("Session.NotFoundError", () => Effect.die(new Error("Session not found during prune"))),
+          )
+          return {
+            pruned: result.pruned.map((s) => ({
+              ...s,
+              projectID: Project.ID.make(s.projectID),
+            })),
+            totalPruned: result.totalPruned,
+            dryRun: result.dryRun,
+          }
+        }),
+      )
       .handle("artifacts.providers", (ctx) => artifact.providers(ctx.query, ctx.request))
       .handle("artifacts.list", (ctx) => artifact.list(ctx.query, ctx.request))
       .handle("artifacts.create", (ctx) => artifact.create(ctx.query, ctx.payload, ctx.request))

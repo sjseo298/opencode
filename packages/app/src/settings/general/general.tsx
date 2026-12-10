@@ -37,13 +37,16 @@ import {
   createServerCompactionModelController,
   createServerMediaGenerationController,
   createServerObjectivesController,
+  createServerSessionRetentionController,
   DEFAULT_ALIBABA_UI_CONFIG,
   DEFAULT_OBJECTIVES_UI_CONFIG,
+  DEFAULT_SESSION_RETENTION_UI_CONFIG,
   type AlibabaSettingsController,
   type AntigravitySettingsController,
   type CompactionModelSettingsController,
   type MediaGenerationSettingsController,
   type ObjectivesSettingsController,
+  type SessionRetentionSettingsController,
   type ShellSettingsController,
 } from "./controllers"
 import { useSettingsSurface } from "@/settings/surface"
@@ -1193,6 +1196,91 @@ export const MediaGenerationSettingsSection: Component<{
   )
 }
 
+export const SessionRetentionSettingsSection: Component<{
+  controller: SessionRetentionSettingsController
+}> = (props) => {
+  const language = useLanguage()
+
+  const numSelectOptions = (values: number[], defaultVal: number, suffix = "") =>
+    values.map((v) => ({
+      value: v,
+      label: `${v}${suffix}${v === defaultVal ? " (default)" : ""}`,
+    }))
+
+  const maxAgeOptions = numSelectOptions([7, 14, 30, 60, 90], DEFAULT_SESSION_RETENTION_UI_CONFIG.max_age_days, "d")
+
+  const intervalOptions = numSelectOptions(
+    [60, 360, 720, 1440],
+    DEFAULT_SESSION_RETENTION_UI_CONFIG.check_interval_minutes,
+    " min",
+  )
+
+  return (
+    <section class="settings-section" aria-label={language.t("settings.sessionRetention.section.title")}>
+      <h3 class="settings-section-title">{language.t("settings.sessionRetention.section.title")}</h3>
+      <SettingsList>
+        <SettingsRow
+          title={language.t("settings.sessionRetention.row.enabled.title")}
+          description={language.t("settings.sessionRetention.row.enabled.description")}
+        >
+          <div data-action="settings-session-retention-enabled">
+            <Switch
+              checked={props.controller.current().enabled}
+              onChange={(checked) => props.controller.update("enabled", checked)}
+            />
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.sessionRetention.row.maxAgeDays.title")}
+          description={language.t("settings.sessionRetention.row.maxAgeDays.description")}
+        >
+          <Select
+            data-action="settings-session-retention-max-age-days"
+            options={maxAgeOptions}
+            current={
+              maxAgeOptions.find((o) => o.value === props.controller.current().max_age_days) ?? maxAgeOptions[2]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("max_age_days", o.value)}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.sessionRetention.row.archivedOnly.title")}
+          description={language.t("settings.sessionRetention.row.archivedOnly.description")}
+        >
+          <div data-action="settings-session-retention-archived-only">
+            <Switch
+              checked={props.controller.current().archived_only}
+              onChange={(checked) => props.controller.update("archived_only", checked)}
+            />
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("settings.sessionRetention.row.checkInterval.title")}
+          description={language.t("settings.sessionRetention.row.checkInterval.description")}
+        >
+          <Select
+            data-action="settings-session-retention-check-interval"
+            options={intervalOptions}
+            current={
+              intervalOptions.find((o) => o.value === props.controller.current().check_interval_minutes) ??
+              intervalOptions[3]
+            }
+            placement="bottom-end"
+            gutter={6}
+            value={(o) => String(o.value)}
+            label={(o) => o.label}
+            onSelect={(o) => o && props.controller.update("check_interval_minutes", o.value)}
+          />
+        </SettingsRow>
+      </SettingsList>
+    </section>
+  )
+}
+
 export const AntigravitySettingsSection: Component<{
   controller: AntigravitySettingsController
 }> = (props) => {
@@ -1347,6 +1435,7 @@ export const SettingsGeneral: Component = () => {
   const alibabaController = createServerAlibabaController(() => surface.server()?.connection)
   const mediaGenerationController = createServerMediaGenerationController(() => surface.server()?.connection)
   const antigravityController = createServerAntigravityController(() => surface.server()?.connection)
+  const sessionRetentionController = createServerSessionRetentionController(() => surface.server()?.connection)
   const objectivesController = createServerObjectivesController(() => surface.server()?.connection)
   const compactionModelController = createServerCompactionModelController(() => surface.server()?.connection)
   const mobile = createMediaQuery("(max-width: 767px)")
@@ -1569,6 +1658,8 @@ export const SettingsGeneral: Component = () => {
         <AlibabaSettingsSection controller={alibabaController} />
 
         <MediaGenerationSettingsSection controller={mediaGenerationController} />
+
+        <SessionRetentionSettingsSection controller={sessionRetentionController} />
 
         <AntigravitySettingsSection controller={antigravityController} />
 

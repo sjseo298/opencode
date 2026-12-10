@@ -692,6 +692,89 @@ export function createServerAlibabaController(server: Accessor<ServerConnection.
   }
 }
 
+export type SessionRetentionSettingsValues = {
+  enabled: boolean
+  max_age_days: number
+  archived_only: boolean
+  check_interval_minutes: number
+}
+
+export const DEFAULT_SESSION_RETENTION_UI_CONFIG: SessionRetentionSettingsValues = {
+  enabled: false,
+  max_age_days: 30,
+  archived_only: true,
+  check_interval_minutes: 1440,
+}
+
+export function createServerSessionRetentionController(server: Accessor<ServerConnection.Any | undefined>) {
+  const language = useLanguage()
+  let lastSynced: SessionRetentionSettingsValues = { ...DEFAULT_SESSION_RETENTION_UI_CONFIG }
+
+  const setting = createOptimisticSetting({
+    source: useServerCtx(server),
+    initial: DEFAULT_SESSION_RETENTION_UI_CONFIG,
+    initialMeta: Array.of<unknown>(),
+    load: async (context) => {
+      const entries = await context.sdk.api.config.get().catch(() => [])
+
+      const merged: SessionRetentionSettingsValues = { ...DEFAULT_SESSION_RETENTION_UI_CONFIG }
+
+      for (const entry of entries) {
+        if (entry.type !== "document" || !entry.info.session_retention) continue
+        const retention = entry.info.session_retention
+
+        if (retention.enabled !== undefined) merged.enabled = retention.enabled
+
+        if (retention.max_age_days !== undefined) merged.max_age_days = retention.max_age_days
+
+        if (retention.archived_only !== undefined) merged.archived_only = retention.archived_only
+
+        if (retention.check_interval_minutes !== undefined) merged.check_interval_minutes = retention.check_interval_minutes
+      }
+
+      lastSynced = { ...merged }
+
+      return {
+        meta: Array.of<unknown>(),
+        value: merged,
+      }
+    },
+    write: async (value, context) => {
+      const patch: { [K in keyof SessionRetentionSettingsValues]?: SessionRetentionSettingsValues[K] | null } = {}
+
+      if (value.enabled !== lastSynced.enabled) patch.enabled = value.enabled
+
+      if (value.max_age_days !== lastSynced.max_age_days) patch.max_age_days = value.max_age_days
+
+      if (value.archived_only !== lastSynced.archived_only) patch.archived_only = value.archived_only
+
+      if (value.check_interval_minutes !== lastSynced.check_interval_minutes)
+        patch.check_interval_minutes = value.check_interval_minutes
+
+      if (Object.keys(patch).length === 0) return
+
+      await context.sdk.api.experimental.config.update({ session_retention: patch })
+      lastSynced = { ...value }
+    },
+    onError: (failure) =>
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description:
+          failure.kind === "timeout"
+            ? language.t("home.sessions.load.timeout")
+            : failure.message || language.t("common.requestFailed"),
+      }),
+  })
+
+  return {
+    current: setting.value,
+    update: <K extends keyof SessionRetentionSettingsValues>(key: K, value: SessionRetentionSettingsValues[K]) => {
+      setting.select({ ...setting.value(), [key]: value })
+    },
+  }
+}
+
 export function createServerAntigravityController(server: Accessor<ServerConnection.Any | undefined>) {
   const language = useLanguage()
 
@@ -1002,6 +1085,8 @@ export type ShellSettingsController = ReturnType<typeof createServerShellControl
 export type CompactionModelSettingsController = ReturnType<typeof createServerCompactionModelController>
 
 export type ObjectivesSettingsController = ReturnType<typeof createServerObjectivesController>
+
+export type SessionRetentionSettingsController = ReturnType<typeof createServerSessionRetentionController>
 
 export type AppearanceSettingsController = ReturnType<typeof createAppearanceSettingsController>
 

@@ -116,6 +116,8 @@ export type HomeSessionsViewProps = {
   onExportSession: (server: ServerConnection.Key, session: SessionInfo) => void
   isExportingSession: (server: ServerConnection.Key, session: SessionInfo) => boolean
   onDeleteSession: (server: ServerConnection.Key, session: SessionInfo) => void
+  /** Opens the multi-step /prune dialog; available from any project's session list. */
+  onPruneSessions: () => void
   onSetHoverTarget: (element: HTMLElement) => void
   onSetThumbTrack: (element: HTMLDivElement) => void
   onSetContent: (element: HTMLDivElement) => void
@@ -945,6 +947,9 @@ function HomeSessionRow(
               {props.language.t("common.export")}…
             </Menu.Item>
             <Menu.Separator />
+            <Menu.Item onSelect={props.onPruneSessions}>
+              {props.language.t("command.session.prune")}
+            </Menu.Item>
             <Menu.Item onSelect={() => props.onDeleteSession(props.server, props.record.session)}>
               {props.language.t("common.delete")}…
             </Menu.Item>

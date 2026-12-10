@@ -37,6 +37,7 @@ import {
 import { usePlatform } from "@/runtime/platform/platform"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
+import { DialogPrune } from "@/session/commands/prune-dialog"
 import { archiveHomeSession } from "./archive"
 import { homeSessionsQuery, lookupHomeSession, projectSessionDirectories, projectSessionsQuery } from "./queries"
 import {
@@ -545,6 +546,19 @@ export function createHomeSessionsController(home: HomeController) {
         exporter.exporting({ server, sessionID: session.id }),
       showDelete: (server: ServerConnection.Key, session: SessionInfo) =>
         dialog.show(() => <DeleteDialog server={server} session={session} />),
+      // Multi-step /prune flow; the row it opened from is excluded from deletion like the TUI excludes the visible session.
+      showPrune: (session: SessionInfo) => {
+        const conn = home.server.focused()
+        const project = conn ? home.server.context(conn) : undefined
+
+        return dialog.show(() => (
+          <DialogPrune
+            sessionID={session.id}
+            directory={project?.projects.forSession(session)?.worktree ?? session.location.directory}
+            projectID={session.projectID && session.projectID !== "global" ? session.projectID : undefined}
+          />
+        ))
+      },
     },
     tab: {
       isOpen: (record: HomeSessionRecord) => {

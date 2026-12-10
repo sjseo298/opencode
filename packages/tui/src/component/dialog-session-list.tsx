@@ -15,6 +15,7 @@ import { useLocal } from "../context/local"
 import { createDebouncedSignal } from "../util/signal"
 import { useToast } from "../ui/toast"
 import { DialogSessionRename } from "./dialog-session-rename"
+import { DialogPrune } from "./dialog-prune"
 import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
 import { useSessionTabs } from "../context/session-tabs"
@@ -318,6 +319,13 @@ export function DialogSessionList() {
             const session = sessions().find((session) => session.id === option.value)
             DialogSessionRename.show(dialog, option.value, session && withTimestampedFallback(session))
           },
+        },
+        {
+          command: "session.prune",
+          title: "prune old",
+          selection: "none",
+          bind: "ctrl+p",
+          onTrigger: () => dialog.replace(() => <DialogPrune />),
         },
       ]}
       footerHints={[

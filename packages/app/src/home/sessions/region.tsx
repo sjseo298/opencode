@@ -44,6 +44,11 @@ export function HomeSessions(props: {
           onExportSession={props.sessions.session.export}
           isExportingSession={props.sessions.session.exporting}
           onDeleteSession={props.sessions.session.showDelete}
+          onPruneSessions={() => {
+            const first = props.sessions.data.records()[0]
+
+            if (first) props.sessions.session.showPrune(first.session)
+          }}
           onSetHoverTarget={props.scroll.viewport.setHoverTarget}
           onSetThumbTrack={props.scroll.viewport.setThumbTrack}
           onSetContent={props.scroll.header.setContent}

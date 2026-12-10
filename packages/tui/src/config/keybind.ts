@@ -124,6 +124,7 @@ export const Definitions = {
   "session.fork": keybind("none", "Fork session from message"),
   "session.rename": keybind("ctrl+r", "Rename session"),
   "session.delete": keybind("ctrl+d", "Delete session"),
+  "session.prune": keybind("none", "Prune old sessions"),
   // Retain shipped configuration names; session sharing was removed.
   "session.share": keybind("none", "Deprecated: session sharing was removed"),
   "session.unshare": keybind("none", "Deprecated: session sharing was removed"),

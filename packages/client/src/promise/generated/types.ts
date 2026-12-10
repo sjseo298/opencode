@@ -481,6 +481,15 @@ export type PluginInfo = { id?: PluginID; source: PluginSource; features: Plugin
 
 export type AutomationTarget = { session: SessionID; subagent?: never } | { subagent: AgentID; session?: never }
 
+export type SessionPrunePrunedSession = {
+  id: SessionID
+  title?: string
+  projectID: ProjectID
+  createdAt: number
+  updatedAt: number
+  archived: boolean
+}
+
 export type SessionForkBoundary =
   | { type: "before"; messageID: SessionMessageID }
   | { type: "through"; messageID: SessionMessageID }
@@ -1276,6 +1285,8 @@ export type ModelVariant = {
 export type PermissionRuleset = Array<PermissionRule>
 
 export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
+
+export type SessionPruneResponse = { pruned: Array<SessionPrunePrunedSession>; totalPruned: number; dryRun: boolean }
 
 export type UsageLimitsBudget = {
   id: string
@@ -2838,6 +2849,12 @@ export type ConfigEntry =
         plugins?: Array<string | { package: string; options?: { [x: string]: JsonValue } }>
         worktree?: ConfigWorktree
         warming?: boolean | { prompt?: string; interval?: "auto" | (string & {}); duration?: string }
+        session_retention?: {
+          enabled?: boolean
+          max_age_days?: number
+          archived_only?: boolean
+          check_interval_minutes?: number
+        }
         providers?: {
           [x: string]: {
             canonical?: ProviderID
@@ -5312,6 +5329,17 @@ export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
 
+export type ExperimentalPruneInput = {
+  readonly olderThanDays: number
+  readonly project?: string | undefined
+  readonly directory?: string | undefined
+  readonly archivedOnly?: boolean | undefined
+  readonly dryRun?: boolean | undefined
+  readonly excludeSessionIDs?: ReadonlyArray<string> | undefined
+}
+
+export type ExperimentalPruneOutput = SessionPruneResponse
+
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ShellListOutput = { location: LocationPublicRef; data: Array<ShellInfo1> }
@@ -5496,6 +5524,14 @@ export type ExperimentalConfigUpdateInput = {
     | undefined
   readonly alibaba?:
     | { readonly usage_poll_minutes?: number | null; readonly footer_indicator?: boolean | null }
+    | undefined
+  readonly session_retention?:
+    | {
+        readonly enabled?: boolean | null
+        readonly max_age_days?: number | null
+        readonly archived_only?: boolean | null
+        readonly check_interval_minutes?: number | null
+      }
     | undefined
   readonly experimental?:
     | {

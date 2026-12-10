@@ -25,6 +25,7 @@ import { ConfigToolOutput } from "./config/tool-output.js"
 import { ConfigWatcher } from "./config/watcher.js"
 import { ConfigWarming } from "./config/warming.js"
 import { ConfigWorktree } from "./config/worktree.js"
+import { ConfigSessionRetention } from "./config/session-retention.js"
 
 export class Info extends Schema.Class<Info>("Config.Info")({
   $schema: optional(Schema.String).annotate({
@@ -125,6 +126,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   warming: ConfigWarming.Warming.pipe(optional).annotate({
     description: "Keep recently active sessions warm with transient model requests (default: false)",
   }),
+  session_retention: ConfigSessionRetention.Info.pipe(optional).annotate({
+    description: "Automatic session retention settings for pruning old sessions",
+  }),
   providers: Schema.Record(Schema.String, ConfigProvider.Info).pipe(optional),
   experimental: ConfigExperimental.Info.pipe(optional),
 }) {}
@@ -142,6 +146,7 @@ export const Patch = Schema.Struct({
   }).pipe(optional),
   objectives: ConfigObjectives.Patch.pipe(optional),
   alibaba: ConfigAlibaba.Patch.pipe(optional),
+  session_retention: ConfigSessionRetention.Patch.pipe(optional),
   experimental: Schema.Struct({
     home_memory: Schema.NullOr(Schema.Boolean).pipe(optional),
     home_memory_idle_minutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))).pipe(optional),

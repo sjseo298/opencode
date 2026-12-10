@@ -333,6 +333,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalPruneInput,
+  ExperimentalPruneOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2200,6 +2202,25 @@ export function make(options: ClientOptions) {
             requestOptions,
           ),
       },
+      prune: (input: ExperimentalPruneInput, requestOptions?: RequestOptions) =>
+        request<ExperimentalPruneOutput>(
+          {
+            method: "POST",
+            path: `/api/experimental/prune`,
+            body: {
+              olderThanDays: input["olderThanDays"],
+              project: input["project"],
+              directory: input["directory"],
+              archivedOnly: input["archivedOnly"],
+              dryRun: input["dryRun"],
+              excludeSessionIDs: input["excludeSessionIDs"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
+          requestOptions,
+        ),
       migration: {
         v1: {
           status: (requestOptions?: RequestOptions) =>
@@ -2255,6 +2276,7 @@ export function make(options: ClientOptions) {
                 compaction: input?.["compaction"],
                 objectives: input?.["objectives"],
                 alibaba: input?.["alibaba"],
+                session_retention: input?.["session_retention"],
                 experimental: input?.["experimental"],
               },
               successStatus: 204,

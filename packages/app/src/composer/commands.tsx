@@ -36,6 +36,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const providerCommand = withCategory(language.t("command.category.provider"))
   const viewCommand = withCategory(language.t("command.category.view"))
   const serverCommand = withCategory(language.t("command.category.server"))
+  const sessionCommand = withCategory(language.t("command.category.session"))
 
   // Mirrors the TUI's `/connect`, which the Console's setup steps tell people to run.
   const connectProvider = async () => {
@@ -52,6 +53,19 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const openAlibabaDiscounts = async () => {
     const { DialogAlibabaDiscounts } = await import("@/providers/alibaba/discounts-dialog")
     void dialog.show(() => <DialogAlibabaDiscounts directory={workspace().directory} sessionID={params.id} />)
+  }
+
+  // /prune works across sessions, so it registers with the composer (available on Home drafts too), not only
+  // while a session tab is mounted. The visible draft's or session's id is excluded from deletion.
+  const openPrune = async () => {
+    const { DialogPrune } = await import("@/session/commands/prune-dialog")
+    const current = workspace().current
+    // Without a stable project id (the global project), scope by directory like the TUI does.
+    const projectID = current?.project.id && current.project.id !== "global" ? current.project.id : undefined
+
+    void dialog.show(() => (
+      <DialogPrune sessionID={params.id} directory={workspace().directory} projectID={projectID} />
+    ))
   }
 
   const openAntigravity = async () => {
@@ -280,6 +294,14 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keywords: "alibaba token plan discounts models night cheap",
       slash: "alibabaDiscounts",
       onSelect: () => void openAlibabaDiscounts(),
+    }),
+    sessionCommand({
+      id: "session.prune",
+      title: language.t("command.session.prune"),
+      description: language.t("command.session.prune.description"),
+      keywords: "prune delete old sessions retention cleanup",
+      slash: "prune",
+      onSelect: () => void openPrune(),
     }),
     serverCommand({
       id: "config.reload",

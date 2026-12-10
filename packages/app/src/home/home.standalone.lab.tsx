@@ -179,6 +179,7 @@ function HomeLab(props: HomeArgs) {
       export: (_, session) => setActivity(`Export ${session.title}`),
       exporting: () => false,
       showDelete: async (_, session) => setActivity(`Delete ${session.title}`),
+      showPrune: async (session) => setActivity(`Prune from ${session.title}`),
     },
   }
 

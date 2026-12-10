@@ -800,6 +800,47 @@ export const settings: Setting[] = [
     keywords: ["memory", "home_memory", "files", "clear", "delete", "remove", "clean"],
   },
   {
+    title: "Auto-retention enabled",
+    category: "Retention",
+    path: ["session_retention", "enabled"],
+    description:
+      "Periodically delete old sessions on the server without asking (default: off — use /prune to delete manually)",
+    default: false,
+    values: [false, true],
+    labels: ["off (def)", "on"],
+    keywords: ["retention", "prune", "delete", "old sessions", "auto", "session_retention"],
+  },
+  {
+    title: "Max age (days)",
+    category: "Retention",
+    path: ["session_retention", "max_age_days"],
+    description: "Sessions older than this many days are eligible for automatic deletion (default: 30 days)",
+    default: 30,
+    values: [7, 14, 30, 60, 90],
+    format: (value) => `${value}d${value === 30 ? " (def)" : ""}`,
+    keywords: ["retention", "prune", "age", "days", "max_age_days"],
+  },
+  {
+    title: "Archived only",
+    category: "Retention",
+    path: ["session_retention", "archived_only"],
+    description: "Only delete archived sessions during automatic retention (default: on)",
+    default: true,
+    values: [false, true],
+    labels: ["off", "on (def)"],
+    keywords: ["retention", "prune", "archive", "archived_only"],
+  },
+  {
+    title: "Check interval",
+    category: "Retention",
+    path: ["session_retention", "check_interval_minutes"],
+    description: "How often the server checks for old sessions to delete while retention is enabled (default: 1440 min)",
+    default: 1440,
+    values: [60, 360, 720, 1440],
+    format: (value) => `${value} min${value === 1440 ? " (def)" : ""}`,
+    keywords: ["retention", "prune", "interval", "schedule", "check_interval_minutes"],
+  },
+  {
     title: "Local-only image generation",
     category: "Media Generation",
     path: ["experimental", "image_generate", "remote_policy"],
@@ -992,6 +1033,18 @@ export function DialogConfig(props: { current?: string }) {
     return merged
   })
 
+  const serverSessionRetentionConfig = createMemo(() => {
+    const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
+    const merged: Record<string, unknown> = {}
+    for (const entry of entries) {
+      if (entry.type !== "document" || !entry.info.session_retention) continue
+      for (const [k, v] of Object.entries(entry.info.session_retention)) {
+        if (v !== undefined) merged[k] = v
+      }
+    }
+    return merged
+  })
+
   const serverMediaLocalOnly = createMemo(() => {
     const entries = data && location ? (data.location.config.list(location.ref) ?? []) : []
     let image = false
@@ -1075,6 +1128,9 @@ export function DialogConfig(props: { current?: string }) {
     }
     if (setting.path[0] === "objectives" && setting.path[1]) {
       return serverObjectivesConfig()[setting.path[1]] ?? setting.default
+    }
+    if (setting.path[0] === "session_retention" && setting.path[1]) {
+      return serverSessionRetentionConfig()[setting.path[1]] ?? setting.default
     }
     if (setting.path[0] === "alibaba" && setting.path[1]) {
       return serverAlibabaConfig()[setting.path[1]] ?? setting.default
@@ -1172,6 +1228,7 @@ export function DialogConfig(props: { current?: string }) {
     const isCompactionContextWindow = setting.path.join(".") === "compaction.context_window"
     const isObjectivesSetting = setting.path[0] === "objectives" && Boolean(setting.path[1])
     const isAlibabaSetting = setting.path[0] === "alibaba" && Boolean(setting.path[1])
+    const isRetentionSetting = setting.path[0] === "session_retention" && Boolean(setting.path[1])
     const isHomeMemorySetting = setting.path.join(".") === "experimental.home_memory"
     const isHomeMemoryIdleSetting = setting.path.join(".") === "experimental.home_memory_idle_minutes"
     const isMediaLocalOnlySetting =
@@ -1238,6 +1295,13 @@ export function DialogConfig(props: { current?: string }) {
         ? [
             client.api.experimental.config.update({
               alibaba: { [setting.path[1]!]: next === "" ? null : next },
+            }),
+          ]
+        : []),
+      ...(isRetentionSetting && client
+        ? [
+            client.api.experimental.config.update({
+              session_retention: { [setting.path[1]!]: next },
             }),
           ]
         : []),

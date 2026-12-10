@@ -152,6 +152,26 @@ export interface Interface {
   }) => Effect.Effect<SessionEnvironment.Variables | undefined, NotFoundError>
   readonly view: (input: { sessionID: SessionSchema.ID; idle: number }) => Effect.Effect<void, NotFoundError>
   readonly remove: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  /** Bulk-prune sessions older than a threshold, with optional dry-run preview and active-session protection. */
+  readonly prune: (input: {
+    readonly olderThanDays: number
+    readonly project?: string
+    readonly directory?: string
+    readonly archivedOnly?: boolean
+    readonly dryRun?: boolean
+    readonly excludeSessionIDs?: ReadonlyArray<SessionSchema.ID>
+  }) => Effect.Effect<{
+    readonly pruned: ReadonlyArray<{
+      readonly id: SessionSchema.ID
+      readonly title?: string
+      readonly projectID: string
+      readonly createdAt: number
+      readonly updatedAt: number
+      readonly archived: boolean
+    }>
+    readonly totalPruned: number
+    readonly dryRun: boolean
+  }, NotFoundError>
   readonly messages: (
     input: SessionStore.MessagesInput,
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
@@ -439,6 +459,55 @@ const layer = Layer.effect(
         yield* bus.publish(SessionEvent.Deleted, { sessionID })
         yield* bus.remove(sessionID)
         yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
+      }),
+      prune: Effect.fn("Session.prune")(function* (input) {
+        const cutoff = Date.now() - input.olderThanDays * 24 * 60 * 60 * 1000
+        const listInput: SessionStore.ListInput = {
+          updatedBefore: cutoff,
+          archived: input.archivedOnly,
+          ...(input.project !== undefined ? { project: input.project } : {}),
+          ...(input.directory !== undefined ? { directory: input.directory } : {}),
+        }
+        const candidates = yield* store.list(listInput)
+        // Get sessions with active execution claims to exclude them from pruning
+        const activeSessions = new Set(yield* store.listSuspended())
+        const excludeSet = new Set(input.excludeSessionIDs ?? [])
+        const eligible = candidates.filter((session) => {
+          if (excludeSet.has(session.id)) return false
+          if (activeSessions.has(session.id)) return false
+          return true
+        })
+        if (input.dryRun) {
+          return {
+            pruned: eligible.map((session) => ({
+              id: session.id,
+              title: session.title,
+              projectID: session.projectID,
+              createdAt: DateTime.toEpochMillis(session.time.created),
+              updatedAt: DateTime.toEpochMillis(session.time.updated),
+              archived: session.time.archived !== undefined,
+            })),
+            totalPruned: eligible.length,
+            dryRun: true,
+          }
+        }
+        // Execute pruning: remove each eligible session (which cascades to children)
+        yield* Effect.forEach(eligible, (session) => result.remove(session.id), {
+          concurrency: 1,
+          discard: true,
+        })
+        return {
+          pruned: eligible.map((session) => ({
+            id: session.id,
+            title: session.title,
+            projectID: session.projectID,
+            createdAt: DateTime.toEpochMillis(session.time.created),
+            updatedAt: DateTime.toEpochMillis(session.time.updated),
+            archived: session.time.archived !== undefined,
+          })),
+          totalPruned: eligible.length,
+          dryRun: false,
+        }
       }),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =

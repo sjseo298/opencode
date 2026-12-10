@@ -2864,6 +2864,30 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
+export type ExperimentalPruneInput = {
+  readonly olderThanDays: number
+  readonly project?: Project.ID | undefined
+  readonly directory?: AbsolutePath | undefined
+  readonly archivedOnly?: boolean | undefined
+  readonly dryRun?: boolean | undefined
+  readonly excludeSessionIDs?: ReadonlyArray<Session.ID> | undefined
+}
+export type ExperimentalPruneOutput = {
+  readonly pruned: ReadonlyArray<{
+    readonly id: Session.ID
+    readonly title?: string | undefined
+    readonly projectID: Project.ID
+    readonly createdAt: number
+    readonly updatedAt: number
+    readonly archived: boolean
+  }>
+  readonly totalPruned: number
+  readonly dryRun: boolean
+}
+export type ExperimentalPruneOperation<E = never> = (
+  input: ExperimentalPruneInput,
+) => Effect.Effect<ExperimentalPruneOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2939,6 +2963,7 @@ export interface ExperimentalApi<E = never> {
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
   }
+  readonly prune: ExperimentalPruneOperation<E>
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
@@ -3238,6 +3263,14 @@ export type ExperimentalConfigUpdateInput = {
     | {
         readonly usage_poll_minutes?: number | null | undefined
         readonly footer_indicator?: boolean | null | undefined
+      }
+    | undefined
+  readonly session_retention?:
+    | {
+        readonly enabled?: boolean | null | undefined
+        readonly max_age_days?: number | null | undefined
+        readonly archived_only?: boolean | null | undefined
+        readonly check_interval_minutes?: number | null | undefined
       }
     | undefined
   readonly experimental?:

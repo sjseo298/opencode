@@ -26,6 +26,9 @@ const ListInputBase = {
   parentID: Schema.NullOr(Session.ID).pipe(Schema.optional),
   archived: Schema.Boolean.pipe(Schema.optional),
   anchor: Session.ListAnchor.pipe(Schema.optional),
+  updatedBefore: Schema.Finite.pipe(Schema.optional).annotate({
+    description: "Filter sessions with time_updated strictly before this Unix timestamp in milliseconds",
+  }),
 }
 
 const ListDirectoryInput = Schema.Struct({
@@ -174,6 +177,7 @@ const layer = Layer.effect(
           )
         if (input.archived !== undefined)
           conditions.push(input.archived ? isNotNull(SessionTable.time_archived) : isNull(SessionTable.time_archived))
+        if (input.updatedBefore !== undefined) conditions.push(lt(SessionTable.time_updated, input.updatedBefore))
         if (input.anchor) {
           conditions.push(
             order === "asc"
