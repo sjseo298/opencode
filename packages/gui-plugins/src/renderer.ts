@@ -31,6 +31,8 @@ import goal from "./goal"
 import goalRenderer from "./goal/renderer"
 import objectives from "./objectives"
 import objectivesRenderer from "./objectives/renderer"
+import subscriptions from "./subscriptions"
+import subscriptionsRenderer from "./subscriptions/renderer"
 
 // The window renders once every built-in is active, so the small renderer entries load with the app, like the
 // features they replaced. Heavy UI stays behind `lazy()` inside them.
@@ -55,4 +57,5 @@ export const builtins = compose({
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
   objectives: { ...objectives, windowEntry: eager(objectivesRenderer) },
+  subscriptions: { ...subscriptions, windowEntry: eager(subscriptionsRenderer) },
 })
