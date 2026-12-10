@@ -44,29 +44,6 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const [layout, updateLayout] = useStorage().store<{ paneWidth?: number; terminalWidth?: number }>("layout", {
     initial: {},
   })
-  const paneResize = createPaneResize({
-    value: () => layout.paneWidth ?? layout.terminalWidth ?? defaultPaneWidth(),
-    defaultValue: defaultPaneWidth,
-    clamp: (width) => clampSessionPaneWidth(width, panels.width()),
-    fromMouse: (event) => dimensions().width - event.x - 1,
-    contains: (event, width) => event.x >= dimensions().width - width - 1 && event.x <= dimensions().width - width,
-    onCommit: (width) => {
-      void updateLayout((draft) => {
-        draft.paneWidth = width
-      }).catch((error) => console.error("Failed to persist TUI layout", error))
-    },
-  })
-  let resizeRelease = false
-  const finishPaneResize = (event: MouseEvent) => {
-    if (paneResize.resizing()) {
-      // A captured drag-end can be followed by mouse-up on the focus overlay.
-      resizeRelease = true
-      queueMicrotask(() => {
-        resizeRelease = false
-      })
-    }
-    paneResize.onMouseUp(event)
-  }
   const [sidebarOpen, setSidebarOpen] = createSignal(false)
   const [sessionWidth, setSessionWidth] = createSignal<number>()
   const [activePane, setActivePane] = createSignal<"session" | "right">("session")
@@ -123,6 +100,39 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     if (selectedTerminal()) return "terminal"
     if (sidebarVisible()) return "sidebar"
   })
+  // The docked right pane is always resizable; only the overlay sidebar for narrow terminals stays fixed.
+  const dockedRightPane = createMemo(
+    () =>
+      rightPane() === "terminal" ||
+      rightPane() === "panel" ||
+      (rightPane() === "sidebar" && (wide() || hasTerminals())),
+  )
+  // Before any persisted width exists the sidebar-only pane keeps its historical default.
+  const rightPaneDefaultWidth = () =>
+    rightPane() === "sidebar" && !showRightTabs() ? SESSION_SIDEBAR_WIDTH : defaultPaneWidth()
+  const paneResize = createPaneResize({
+    value: () => layout.paneWidth ?? layout.terminalWidth ?? rightPaneDefaultWidth(),
+    defaultValue: rightPaneDefaultWidth,
+    clamp: (width) => clampSessionPaneWidth(width, panels.width()),
+    fromMouse: (event) => dimensions().width - event.x - 1,
+    contains: (event, width) => event.x >= dimensions().width - width - 1 && event.x <= dimensions().width - width,
+    onCommit: (width) => {
+      void updateLayout((draft) => {
+        draft.paneWidth = width
+      }).catch((error) => console.error("Failed to persist TUI layout", error))
+    },
+  })
+  let resizeRelease = false
+  const finishPaneResize = (event: MouseEvent) => {
+    if (paneResize.resizing()) {
+      // A captured drag-end can be followed by mouse-up on the focus overlay.
+      resizeRelease = true
+      queueMicrotask(() => {
+        resizeRelease = false
+      })
+    }
+    paneResize.onMouseUp(event)
+  }
   const selectSidebarTab = () => {
     if (isSubagent()) return
     batch(() => {
@@ -368,24 +378,13 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
           />
         </Show>
       </box>
-      <Show
-        when={
-          rightPane() === "terminal" ||
-          rightPane() === "panel" ||
-          (rightPane() === "sidebar" && (wide() || hasTerminals()))
-        }
-      >
+      <Show when={dockedRightPane()}>
         <box
+          id="right-pane"
           ref={(value: BoxRenderable) => (rightNode = value)}
           flexShrink={0}
           flexDirection="column"
-          width={
-            fullscreen()
-              ? availableWidth()
-              : rightPane() === "sidebar" && !showRightTabs()
-                ? SESSION_SIDEBAR_WIDTH
-                : paneResize.size()
-          }
+          width={fullscreen() ? availableWidth() : paneResize.size()}
           minWidth={0}
           minHeight={0}
         >
@@ -445,19 +444,18 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
                 </Show>
               }
             >
-              <Sidebar sessionID={props.sessionID} width={showRightTabs() ? "100%" : SESSION_SIDEBAR_WIDTH} />
+              <Sidebar sessionID={props.sessionID} width="100%" />
             </Show>
           </box>
         </box>
       </Show>
-      <Show
-        when={
-          !fullscreen() &&
-          (rightPane() === "terminal" || rightPane() === "panel" || (rightPane() === "sidebar" && showRightTabs())) &&
-          availableWidth() >= 3
-        }
-      >
-        <PaneResizeHandle resize={paneResize} left={availableWidth() - paneResize.size() - 1} highlight="right" />
+      <Show when={!fullscreen() && dockedRightPane() && availableWidth() >= 3}>
+        <PaneResizeHandle
+          id="right-pane-resize-handle"
+          resize={paneResize}
+          left={availableWidth() - paneResize.size() - 1}
+          highlight="right"
+        />
       </Show>
       <Show when={rightPane() === "sidebar" && !wide() && !hasTerminals()}>
         <box

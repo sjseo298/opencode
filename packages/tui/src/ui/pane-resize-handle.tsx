@@ -5,11 +5,13 @@ export function PaneResizeHandle(props: {
   resize: ReturnType<typeof createPaneResize>
   left: number
   highlight?: "left" | "right"
+  id?: string
 }) {
   const theme = useTheme()
 
   return (
     <box
+      id={props.id}
       position="absolute"
       left={props.left}
       top={0}

@@ -182,6 +182,22 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     // The prompt footer reads the routed session's goal from the goal plugin's RPC; no fixture sets one.
     if (url.pathname === "/api/rpc/opencode.goal/get") return json({ output: null })
     if (url.pathname === "/api/rpc/antigravity.accounts/getConfig") return json({ output: DEFAULT_ANTIGRAVITY_SETTINGS })
+    // The subscriptions sidebar and footer poll these usage RPCs; the fixture reports no connected accounts.
+    if (url.pathname === "/api/rpc/alibaba.usage/tokenPlan")
+      return json({
+        output: {
+          ok: false,
+          hasQuotaData: false,
+          usedPercent: 0,
+          remainingPercent: 0,
+          checkedAt: 0,
+          error: "fixture: not connected",
+        },
+      })
+    if (url.pathname === "/api/rpc/agy.usage/usage")
+      return json({ output: { ok: false, groups: [], checkedAt: 0, error: "fixture: agy unavailable" } })
+    if (url.pathname === "/api/rpc/alibaba.usage/discountedModels")
+      return json({ output: { ok: false, models: [], checkedAt: 0, error: "fixture: not connected" } })
     throw new Error(`unexpected request: ${url.pathname}`)
   }
   fetch.preconnect = () => {}
