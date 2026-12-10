@@ -111,6 +111,36 @@ describe("PersistentPty rename", () => {
   )
 })
 
+describe("PersistentPty create environment", () => {
+  it.live("injects the owning session identity into the PTY environment", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_env")
+        yield* pty.create(sessionID, { args: [], cwd: directory.path, title: "env", env: { TEST: "1" } })
+        const request = daemon.requests.find((entry) => entry.op === "create_pty")
+        expect(request?.env).toEqual({
+          TEST: "1",
+          OPENCODE_SESSION_ID: sessionID,
+          OPENCODE_SESSION_DIRECTORY: path.resolve(directory.path),
+        })
+        // Injected values win over a colliding caller-provided env entry.
+        yield* pty.create(sessionID, {
+          args: [],
+          cwd: directory.path,
+          title: "collision",
+          env: { OPENCODE_SESSION_ID: "caller" },
+        })
+        expect(daemon.requests.filter((entry) => entry.op === "create_pty").at(-1)?.env).toMatchObject({
+          OPENCODE_SESSION_ID: sessionID,
+        })
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 const pipeInput = (cwd: string) => ({
   program: process.execPath,
   args: ["--version"],

@@ -6,6 +6,8 @@ import {
   OPENCODE_INSTRUCTIONS_RESOURCE_URI,
   OPENCODE_SKILL_RESOURCE_PREFIX,
   type ObjectivesMcpAdapter,
+  type ObjectivesMcpGetConversationInput,
+  type ObjectivesMcpGetConversationOutput,
   type ObjectivesMcpSessionSummary,
 } from "../../src/mcp/objectives-server"
 import {
@@ -146,6 +148,7 @@ describe("Objectives Protocol MCP Server", () => {
     expect(toolNames).toContain("objectives_export_report")
     expect(toolNames).toContain("objectives_complete_primary")
     expect(toolNames).toContain("objectives_post_message")
+    expect(toolNames).toContain("objectives_get_conversation")
     // Approval itself stays strictly human-owned inside OpenCode
     expect(toolNames).not.toContain("objectives_resume_plan")
     expect(toolNames).not.toContain("objectives_approve_plan")
@@ -1133,5 +1136,159 @@ describe("Objectives Protocol MCP Server", () => {
     expect(afterResolved.previousPlanTitle).toBe("Plan inicial revisado")
     expect(afterResolved.tree.secondaries).toEqual([])
     clearSessionObjectives(reuseSid)
+  })
+})
+
+describe("objectives_get_conversation tool", () => {
+  test("is registered in tools/list with sessionID required and env-var tip", async () => {
+    const { adapter } = createHarness()
+    const handler = await createObjectivesMcpWebHandler(adapter)
+    const listedTools = await callMcpJsonRpc(handler, "tools/list")
+    const tools = listedTools.result.tools as Array<{
+      name: string
+      description?: string
+      inputSchema?: { required?: string[]; properties?: Record<string, unknown> }
+    }>
+    const conversationTool = tools.find((t) => t.name === "objectives_get_conversation")
+    expect(conversationTool).toBeDefined()
+    expect(conversationTool!.inputSchema?.required).toEqual(["sessionID"])
+    expect(conversationTool!.inputSchema?.properties).toHaveProperty("scope")
+    expect(conversationTool!.description).toContain("OPENCODE_SESSION_ID")
+  })
+
+  test("rejects missing sessionID and reports UNAVAILABLE without adapter capability", async () => {
+    const { adapter } = createHarness()
+    const handler = await createObjectivesMcpWebHandler(adapter)
+
+    // createHarness adapter intentionally has no getConversation (same capability gate as postMessage).
+    const unavailable = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: {},
+    })
+    expect(unavailable.result.isError).toBe(true)
+    expect(JSON.parse(unavailable.result.content[0].text).error).toBe("UNAVAILABLE")
+
+    const spyAdapter: ObjectivesMcpAdapter = {
+      ...adapter,
+      getConversation: async (_directory, input): Promise<ObjectivesMcpGetConversationOutput> => ({
+        ok: true,
+        sessionID: input.sessionID,
+        messages: [],
+        meta: { compacted: false, totalMessages: 0, returnedMessages: 0, truncated: false, hasMore: false },
+      }),
+    }
+    const capableHandler = await createObjectivesMcpWebHandler(spyAdapter)
+    const missing = await callMcpJsonRpc(capableHandler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: {},
+    })
+    expect(missing.result.isError).toBe(true)
+    expect(JSON.parse(missing.result.content[0].text).error).toBe("INVALID_SESSION_ID")
+  })
+
+  test("maps contract defaults, forwards explicit options, and drops invalid values before the adapter", async () => {
+    const { adapter } = createHarness()
+    const calls: Array<{ directory: string; input: ObjectivesMcpGetConversationInput }> = []
+    const spyAdapter: ObjectivesMcpAdapter = {
+      ...adapter,
+      getConversation: async (directory, input): Promise<ObjectivesMcpGetConversationOutput> => {
+        calls.push({ directory, input })
+        return {
+          ok: true,
+          sessionID: input.sessionID,
+          messages: [],
+          meta: { compacted: false, totalMessages: 0, returnedMessages: 0, truncated: false, hasMore: false },
+        }
+      },
+    }
+    const handler = await createObjectivesMcpWebHandler(spyAdapter)
+
+    // Defaults: scope since_compaction, followHandoff true; formatting options left undefined so the
+    // single source of truth for their defaults stays in ConversationFormat.formatConversation.
+    const defaultCall = await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: { sessionID: "ses_default" },
+    })
+    expect(defaultCall.result.isError).toBeUndefined()
+    expect(defaultCall.result.content[0].text).toContain("\"messages\"")
+    expect(calls[0].directory).toBe("/tmp/objectives-mcp-test")
+    expect(calls[0].input).toEqual({ sessionID: "ses_default", scope: "since_compaction", followHandoff: true })
+
+    // Explicit values pass through unchanged, including directory scoping.
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: {
+        sessionID: "ses_full",
+        directory: "/custom/dir",
+        scope: "full",
+        tools: "bash",
+        toolNames: ["shell", "read", 42, ""],
+        includeReasoning: true,
+        includeSystem: true,
+        limit: 5,
+        offset: 3,
+        order: "oldest",
+        maxCharsPerMessage: 100,
+        maxToolOutputChars: 50,
+        maxTotalChars: 500,
+        followHandoff: false,
+      },
+    })
+    expect(calls[1].directory).toBe("/custom/dir")
+    expect(calls[1].input).toEqual({
+      sessionID: "ses_full",
+      scope: "full",
+      followHandoff: false,
+      tools: "bash",
+      toolNames: ["shell", "read"],
+      includeReasoning: true,
+      includeSystem: true,
+      limit: 5,
+      offset: 3,
+      order: "oldest",
+      maxCharsPerMessage: 100,
+      maxToolOutputChars: 50,
+      maxTotalChars: 500,
+    })
+
+    // Invalid enum/number values are dropped instead of forwarded.
+    await callMcpJsonRpc(handler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: {
+        sessionID: "ses_garbage",
+        scope: "everything",
+        tools: "verbose",
+        limit: 0,
+        offset: -2,
+        order: "random",
+      },
+    })
+    expect(calls[2].input).toEqual({ sessionID: "ses_garbage", scope: "since_compaction", followHandoff: true })
+
+    // Adapter-level failures (ok: false) surface as tool errors with the structured payload.
+    const failingAdapter: ObjectivesMcpAdapter = {
+      ...adapter,
+      getConversation: async (_directory, input): Promise<ObjectivesMcpGetConversationOutput> => ({
+        ok: false,
+        sessionID: input.sessionID,
+        error: "NOT_FOUND",
+        message: `Session ${input.sessionID} was not found.`,
+      }),
+    }
+    const failingHandler = await createObjectivesMcpWebHandler(failingAdapter)
+    const notFound = await callMcpJsonRpc(failingHandler, "tools/call", {
+      name: "objectives_get_conversation",
+      arguments: { sessionID: "ses_missing" },
+    })
+    expect(notFound.result.isError).toBe(true)
+    expect(JSON.parse(notFound.result.content[0].text).error).toBe("NOT_FOUND")
+  })
+
+  test("live protocol guide documents objectives_get_conversation with defaults and OPENCODE_SESSION_ID", () => {
+    const guide = buildExternalProtocolGuide()
+    expect(guide.guideMarkdown).toContain("objectives_get_conversation")
+    expect(guide.guideMarkdown).toContain("OPENCODE_SESSION_ID")
+    expect(guide.guideMarkdown).toContain("since_compaction")
+    expect(guide.guideMarkdown).toContain("maxTotalChars")
   })
 })

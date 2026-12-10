@@ -6,6 +6,11 @@ import type {
   Tool,
 } from "@modelcontextprotocol/server"
 import type {
+  ConversationFormatOptions,
+  ConversationView,
+  ToolsMode,
+} from "./conversation-format.js"
+import type {
   ObjectivesExternalAction,
   ObjectivesExternalActionInput,
   ObjectivesExternalActionOutput,
@@ -150,6 +155,17 @@ export interface ObjectivesMcpPostMessageOutput {
   readonly error?: string
 }
 
+export interface ObjectivesMcpGetConversationInput extends ConversationFormatOptions {
+  readonly sessionID: string
+  /** `"since_compaction"` reads the post-compaction model context; `"full"` reads the entire durable transcript. */
+  readonly scope: "since_compaction" | "full"
+  readonly followHandoff: boolean
+}
+
+export type ObjectivesMcpGetConversationOutput =
+  | ({ readonly ok: true; readonly sessionID: string } & ConversationView)
+  | { readonly ok: false; readonly sessionID: string; readonly error: string; readonly message: string }
+
 export interface ObjectivesMcpAdapter {
   readonly defaultDirectory?: string
   readonly getGuide: (directory: string) => Promise<ObjectivesExternalGuideOutput>
@@ -171,6 +187,10 @@ export interface ObjectivesMcpAdapter {
     directory: string,
     input: ObjectivesMcpPostMessageInput,
   ) => Promise<ObjectivesMcpPostMessageOutput>
+  readonly getConversation?: (
+    directory: string,
+    input: ObjectivesMcpGetConversationInput,
+  ) => Promise<ObjectivesMcpGetConversationOutput>
   // Optional gateway proxy capabilities (Skills, Instructions, and Downstream MCPs)
   readonly listSkills?: (directory: string) => Promise<readonly ObjectivesMcpSkillSummary[]>
   readonly readSkill?: (
@@ -750,6 +770,63 @@ const PROTOCOL_TOOLS: readonly Tool[] = [
     },
     annotations: { readOnlyHint: true, idempotentHint: true },
   },
+  {
+    name: "objectives_get_conversation",
+    description:
+      "Read an efficient, budgeted view of an OpenCode session's conversation (user/assistant messages, compaction summaries, and optional tool calls) without loading raw event history. `scope: 'since_compaction'` (default) returns the post-compaction model context; `scope: 'full'` reads the entire durable transcript. Output pages chronologically (`limit`/`offset`/`order`) and caps total size (`maxTotalChars`). Tip: callers running inside an OpenCode terminal (e.g. Antigravity) can read their own session ID from the `OPENCODE_SESSION_ID` environment variable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionID: {
+          type: "string",
+          description:
+            "Target OpenCode session ID. External clients running inside an OpenCode terminal can obtain their own session ID from the `OPENCODE_SESSION_ID` environment variable.",
+        },
+        directory: DIRECTORY_PROP,
+        scope: {
+          type: "string",
+          enum: ["since_compaction", "full"],
+          description:
+            "'since_compaction' (default) reads from the latest completed compaction (what the model currently sees); 'full' reads the entire durable history.",
+        },
+        tools: {
+          type: "string",
+          enum: ["none", "summary", "bash", "all"],
+          description:
+            "Tool-call detail level (default: 'summary'). 'bash' also includes shell outputs; 'all' includes every tool output.",
+        },
+        toolNames: {
+          type: "array",
+          items: { type: "string" },
+          description: "Case-sensitive whitelist of tool names to include (default: all tools).",
+        },
+        includeReasoning: { type: "boolean", description: "Include assistant reasoning parts (default: false)." },
+        includeSystem: {
+          type: "boolean",
+          description: "Include injected system/synthetic/skill messages (default: false).",
+        },
+        limit: { type: "number", description: "Max messages per page, 1-200 (default: 40)." },
+        offset: { type: "number", description: "Window shift from the selected `order` end (default: 0)." },
+        order: {
+          type: "string",
+          enum: ["latest", "oldest"],
+          description: "Which end offset/limit page from (default: 'latest'). The returned page is always chronological.",
+        },
+        maxCharsPerMessage: { type: "number", description: "Cap for any single message text (default: 4000)." },
+        maxToolOutputChars: { type: "number", description: "Cap for one tool call's rendered output (default: 1200)." },
+        maxTotalChars: {
+          type: "number",
+          description: "Total view budget; over it, the least-recent messages drop (default: 24000).",
+        },
+        followHandoff: {
+          type: "boolean",
+          description: "When true (default), follows Fresh Session handoffs via originSessionID to the executing session.",
+        },
+      },
+      required: ["sessionID"],
+    },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
 ]
 
 const GATEWAY_TOOLS: readonly Tool[] = [
@@ -1146,6 +1223,39 @@ export async function createObjectivesMcpServer(
       return jsonToolResult(report, !report.found)
     }
 
+    if (name === "objectives_get_conversation") {
+      if (!adapter.getConversation)
+        return errorToolResult("UNAVAILABLE", "Reading session conversations is not available on this server.")
+      const sessionID = requireSessionID(args)
+      if (!sessionID) return errorToolResult("INVALID_SESSION_ID", "'sessionID' is required.")
+      // Omitted/invalid format options stay undefined: ConversationFormat.formatConversation owns their defaults.
+      const tools = readToolsMode(args.tools)
+      const limit = readPositiveInt(args.limit)
+      const offset = readNonNegativeInt(args.offset)
+      const maxCharsPerMessage = readNonNegativeInt(args.maxCharsPerMessage)
+      const maxToolOutputChars = readNonNegativeInt(args.maxToolOutputChars)
+      const maxTotalChars = readNonNegativeInt(args.maxTotalChars)
+      const toolNames = Array.isArray(args.toolNames)
+        ? args.toolNames.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : undefined
+      const conversation = await adapter.getConversation(directory, {
+        sessionID,
+        scope: args.scope === "full" ? "full" : "since_compaction",
+        followHandoff: typeof args.followHandoff === "boolean" ? args.followHandoff : true,
+        ...(tools ? { tools } : {}),
+        ...(toolNames && toolNames.length > 0 ? { toolNames } : {}),
+        ...(typeof args.includeReasoning === "boolean" ? { includeReasoning: args.includeReasoning } : {}),
+        ...(typeof args.includeSystem === "boolean" ? { includeSystem: args.includeSystem } : {}),
+        ...(limit ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
+        ...(args.order === "latest" || args.order === "oldest" ? { order: args.order } : {}),
+        ...(maxCharsPerMessage !== undefined ? { maxCharsPerMessage } : {}),
+        ...(maxToolOutputChars !== undefined ? { maxToolOutputChars } : {}),
+        ...(maxTotalChars !== undefined ? { maxTotalChars } : {}),
+      })
+      return jsonToolResult(conversation, !conversation.ok)
+    }
+
     if (name === "objectives_post_message") {
       if (!adapter.postMessage) {
         return errorToolResult("UNAVAILABLE", "Posting assistant messages is not available on this server.")
@@ -1526,6 +1636,16 @@ function readNonEmptyString(value: unknown): string | undefined {
 function readPositiveInt(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) return undefined
   return value
+}
+
+function readNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return undefined
+  return value
+}
+
+function readToolsMode(value: unknown): ToolsMode | undefined {
+  if (value === "none" || value === "summary" || value === "bash" || value === "all") return value
+  return undefined
 }
 
 function requireSessionID(args: Record<string, unknown>): string | undefined {

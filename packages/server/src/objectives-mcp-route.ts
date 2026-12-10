@@ -4,9 +4,12 @@ import { Plugin } from "@opencode/core/plugin/service"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Mcp } from "@opencode/core/mcp/index"
+import { ConversationFormat } from "@opencode/core/mcp/conversation-format"
 import {
   createObjectivesMcpWebHandler,
   type ObjectivesMcpAdapter,
+  type ObjectivesMcpGetConversationInput,
+  type ObjectivesMcpGetConversationOutput,
   type ObjectivesMcpDownstreamResource,
   type ObjectivesMcpDownstreamServer,
   type ObjectivesMcpDownstreamTool,
@@ -35,7 +38,7 @@ import { Provider } from "@opencode/schema/provider"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import { Skill as SkillSchema } from "@opencode/schema/skill"
-import { Context, DateTime, Effect, Layer } from "effect"
+import { Context, DateTime, Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "./auth"
 import { requestRef } from "./location"
@@ -258,6 +261,58 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
           model: { providerID, id: modelID, ...(variant ? { variant } : {}) },
           message: `Assistant message ${assistantMessageID} published to session ${targetSessionID}.`,
         }
+      },
+      getConversation: async (
+        directory,
+        input: ObjectivesMcpGetConversationInput,
+      ): Promise<ObjectivesMcpGetConversationOutput> => {
+        const targetSessionID = await resolveTargetSessionID(
+          directory,
+          input.sessionID,
+          input.followHandoff,
+        )
+        const sessionID = SessionID.make(targetSessionID)
+        const exists = await Effect.runPromiseWith(runtimeContext)(
+          sessions.get(sessionID).pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          ),
+        )
+        if (!exists) {
+          return {
+            ok: false,
+            sessionID: targetSessionID,
+            error: "NOT_FOUND",
+            message: `Session ${targetSessionID} was not found.`,
+          }
+        }
+        // since_compaction -> Session.context (already resolves from the latest completed compaction, or the
+        // beginning when none); full -> the entire durable transcript. Both read chronological (oldest first),
+        // which is the order ConversationFormat expects.
+        const source =
+          input.scope === "full" ? sessions.messages({ sessionID, order: "asc" }) : sessions.context(sessionID)
+        const loaded = await Effect.runPromiseWith(runtimeContext)(source.pipe(Effect.option))
+        if (Option.isNone(loaded)) {
+          return {
+            ok: false,
+            sessionID: targetSessionID,
+            error: "READ_FAILED",
+            message: `Failed to read the conversation of session ${targetSessionID}.`,
+          }
+        }
+        const view = ConversationFormat.formatConversation(loaded.value, {
+          tools: input.tools,
+          toolNames: input.toolNames,
+          includeReasoning: input.includeReasoning,
+          includeSystem: input.includeSystem,
+          maxCharsPerMessage: input.maxCharsPerMessage,
+          maxToolOutputChars: input.maxToolOutputChars,
+          maxTotalChars: input.maxTotalChars,
+          limit: input.limit,
+          offset: input.offset,
+          order: input.order,
+        })
+        return { ok: true, sessionID: targetSessionID, ...view }
       },
       listSkills: (directory) =>
         runInLocation(

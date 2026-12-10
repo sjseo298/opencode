@@ -25,6 +25,24 @@ export const GEMINI_RULES_MARKDOWN = `# Global Agent Rules
 - La excepción es el modo opt-out explícito del usuario (p. ej. "sin protocolo", "sin OpenCode", "sin plan")
   y las consultas breves o puramente conversacionales.
 
+## Autoidentificación de la sesión propia (\`OPENCODE_SESSION_ID\`)
+
+- Toda terminal persistente creada por OpenCode (comandos \`/terminal\` y \`/terminalAgy\`, tanto en TUI como en
+  Web/Desktop) recibe en su entorno \`OPENCODE_SESSION_ID\` (ID de la sesión dueña) y
+  \`OPENCODE_SESSION_DIRECTORY\` (directorio de trabajo resuelto). Cuando trabajes dentro de una de esas
+  terminales, **usa siempre ese ID como tu sesión**: es determinista y evita cualquier adivinanza.
+- Antes de inspeccionar sesiones con \`objectives_list_sessions\`, comprueba \`echo $OPENCODE_SESSION_ID\`. Solo
+  si la variable no está definida (shell externo o terminal ajena a OpenCode) recurre al listado, aplicando la
+  regla de ofrecer la sesión más reciente como primera opción.
+- Para retomar trabajo pendiente o recuperar contexto de esa sesión, lee su conversación con
+  \`objectives_get_conversation\`: por defecto devuelve solo lo posterior a la última compactación con las
+  herramientas resumidas en una línea (\`scope: "since_compaction"\`, \`tools: "summary"\`); usa \`scope: "full"\`
+  o \`tools: "all"\` únicamente si necesitas la transcripción o volcados completos, ajustando
+  \`limit\`/\`offset\`/\`order\` y los presupuestos de caracteres.
+- Publica los avances y mensajes informativos **en esa misma sesión** con \`objectives_post_message\`: si la
+  sesión de planeación derivó por handoff, la herramienta resuelve automáticamente la sesión de ejecución
+  (\`followHandoff\` por defecto).
+
 ## Lectura obligatoria de \`AGENTS.md\` y de la documentación de arquitectura
 
 - Antes de modificar cualquier repositorio, comprueba si existe \`AGENTS.md\` en la raíz (y en los subdirectorios

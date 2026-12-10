@@ -67,4 +67,7 @@ test("canonical rules cover the required Antigravity integration clauses", () =>
   expect(content).toContain("sesión más reciente como primera opción")
   expect(content).toContain("objectives_post_message")
   expect(content).toContain("objectives_present_plan")
+  expect(content).toContain("OPENCODE_SESSION_ID")
+  expect(content).toContain("OPENCODE_SESSION_DIRECTORY")
+  expect(content).toContain("objectives_get_conversation")
 })

@@ -244,7 +244,9 @@ const makeLayer = (options: Options = {}) =>
             cwd,
             title: input.title,
             group_id: sessionID,
-            env: input.env,
+            // Terminal owners (e.g. agy launched via /terminalAgy) resolve their session deterministically
+            // from these, mirroring the shell tool's OPENCODE_SESSION_ID injection; injected values win.
+            env: { ...input.env, OPENCODE_SESSION_ID: sessionID, OPENCODE_SESSION_DIRECTORY: cwd },
             cols: input.cols ?? 80,
             rows: input.rows ?? 24,
           },
