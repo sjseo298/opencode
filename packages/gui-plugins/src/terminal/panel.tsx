@@ -179,6 +179,7 @@ export default function TerminalPanel(props: {
                     quote={quote}
                     autoFocus={terminal().focusRequested(surface().id)}
                     onAutoFocus={() => terminal().consumeFocus(surface().id)}
+                    takeInitialInput={() => terminal().takeInitialInput(surface().id)}
                     onFailure={() => dispatch({ type: "surface.failed", mount })}
                     class="!px-[14px]"
                   />

@@ -205,6 +205,13 @@ export const Terminal = (props: TerminalProps) => {
     fail: (reason) => dispatch({ type: "connection.failed", failure: reason }),
   })
 
+  // Drain any one-shot launch input (e.g. "/terminalAgy") into the connection. The connection-machine queues it in
+  // `pendingInput` while attaching and flushes it once the pane is live+sized, so it lands before any user keystroke.
+  // Reading here (component body) runs once per mount: a remount or reconnect finds the queue already drained.
+  const initialInput = props.takeInitialInput?.()
+
+  if (initialInput !== undefined) connection.input(initialInput)
+
   const revealed = createMemo(() => paneRevealed(paneState()))
   const failure = createMemo(() => paneFailure(paneState()))
   const opened = createMemo(() => paneTerm(paneState()))

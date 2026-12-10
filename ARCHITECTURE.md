@@ -257,6 +257,14 @@ OpenCode es la fuente de verdad evolutiva de las reglas globales de máquina que
 - **Opt-out para tests y máquinas dedicadas**: variable de entorno `OPENCODE_GEMINI_SYNC=off|0|false`; los unit tests (`packages/core/test/antigravity/gemini-rules.test.ts`) usan homes temporales aislados.
 - **Redimensionamiento del panel derecho en TUI**: el divisor `PaneResizeHandle` de `SessionFrame` (`packages/tui/src/component/session-frame.tsx`) es ahora consistente para todo el panel derecho acoplado — Objectives sidebar sin pestañas, pestañas Sidebar/Terminal y paneles de plugins — con ancho por defecto `SESSION_SIDEBAR_WIDTH` (42) en modo solo-sidebar, `mitad` en modo terminal/panel, persistencia unificada en `layout.paneWidth` y doble clic para restablecer el default del modo activo.
 
+### 6.6 Comando `/terminalAgy`: terminal persistente Antigravity con paridad TUI ↔ Web/Desktop
+
+Bajo el principio de Cross-Surface Coherence, `/terminalAgy` abre una terminal persistente de la sesión actual con título `AGY_TERMINAL_TITLE` ("Antigravity") y envía automáticamente `AGY_TERMINAL_COMMAND + "\r"` (`agy --dangerously-skip-permissions`) al quedar el PTY conectado y dimensionado, sin que la entrada pueda perderse ni reenviarse:
+
+- **Contrato único en `@opencode/schema` (`packages/schema/src/persistent-pty.ts`)**: `AGY_TERMINAL_TITLE` y `AGY_TERMINAL_COMMAND` comparten título y línea de arranque entre ambas superficies; la entrada slash `terminal.agy` (`names: ["terminalAgy"]`, `surfaces: ["tui", "web"]`) se declara en `SLASH_COMMAND_PARITY` (`packages/schema/src/surface-parity.ts`) y la valida `bun script/check-surface-parity.ts`.
+- **TUI (`packages/tui`)**: `session-frame.tsx` registra el comando junto a `session.terminal` y `context/session-terminals.tsx` extiende `newTerminal({ title, initialInput })` encolando la entrada vía `writeInput`. `component/terminal-pane.tsx` encola mientras `!restored || !size` y dreina `pendingInput` también en `onSizeChange`, garantizando que la entrada inicial sobreviva a la llegada tardía del tamaño. Suite: `test/session-terminal-agy.test.tsx` (E2E con fixture de app: payload `create` con título y frame WS `type=1` con el comando exacto).
+- **Web/Desktop (`packages/gui-plugins/src/terminal`)**: `renderer.tsx` registra el `Command` con `slash: { name: "terminalAgy", after: "terminal" }`; `model.ts` mantiene colas `pendingCreateInput`/`pendingInitialInput` de consumo único por `ptyID` (transferidas síncronamente antes del write `create.succeeded`; un joiner conserva la entrada del iniciador por el coalescing preexistente de la máquina) y `terminal.tsx` las drena una sola vez por montaje con `connection.input(...)`, apoyándose en el buffer `pendingInput` de `connection-machine.ts` que solo vuelca cuando el PTY está `live` y dimensionado. i18n `command.agy` en `en.ts`/`es.ts`. Suite: bloque `agy terminal` en `model.test.ts`.
+
 ---
 
 ## 7. Build, checks y tests

@@ -3,6 +3,8 @@ export default {
   "command.toggle": "Mostrar u ocultar terminal",
   "command.new": "Nueva terminal",
   "command.new.description": "Crear una nueva pestaña de terminal",
+  "command.agy": "Nueva terminal de Antigravity",
+  "command.agy.description": "Abre una terminal y ejecuta la CLI de Antigravity",
   loading: "Cargando terminal…",
   "title.numbered": "Terminal {{number}}",
   close: "Cerrar terminal",

@@ -97,6 +97,12 @@ export function createTerminalModel(input: {
     { request: number; done: { promise: Promise<string | undefined>; resolve: (id: string | undefined) => void } }
   >()
 
+  // A "terminalAgy"-style create carries one-shot input for the new PTY. `pendingCreateInput` keys by session so
+  // the input survives until the server confirms the terminal; `pendingInitialInput` keys by ptyID and is drained
+  // by the pane on its first mount, so a remount or reconnect never sends the command twice.
+  const pendingCreateInput = new Map<string, string>()
+  const pendingInitialInput = new Map<string, string>()
+
   const dispatch = (server: ServerRef, event: Event) => {
     if (lifetime.signal.aborted) return
     const existing = servers.get(server.id)
@@ -316,25 +322,45 @@ export function createTerminalModel(input: {
     if (!target) throw new Error(input.t("create.failed"))
     await settled(target, signal)
 
-    // The next default title counts the terminals the server already has.
-    const known =
-      command.known ??
-      (await server.client.experimental.persistentPty.list({ sessionID: target.id }, { signal }).catch(() => []))
+    // A named create (e.g. `/terminalAgy`) skips the default-title listing; a plain new still numbers from the
+    // terminals the server already has.
+    let title = command.title
 
-    const used = new Set(known.flatMap((info) => titleNumber(info.title) ?? []))
-    const number = Array.from({ length: used.size + 1 }, (_, index) => index + 1).find((n) => !used.has(n)) ?? 1
+    if (title === undefined) {
+      const known =
+        command.known ??
+        (await server.client.experimental.persistentPty.list({ sessionID: target.id }, { signal }).catch(() => []))
 
-    return server.client.experimental.persistentPty.create(
+      const used = new Set(known.flatMap((info) => titleNumber(info.title) ?? []))
+      const number = Array.from({ length: used.size + 1 }, (_, index) => index + 1).find((n) => !used.has(n)) ?? 1
+
+      title = defaultTitle(number)
+    }
+
+    const terminal = await server.client.experimental.persistentPty.create(
       {
         sessionID: target.id,
         args: [],
         // A session that moved keeps its object; the server's record has the directory it runs in now.
         cwd: server.data.session.get(target.id)?.location.directory ?? target.location?.directory,
-        title: defaultTitle(number),
+        title,
         env: {},
       },
       { signal },
     )
+
+    // Hand any one-shot initial input from the session-keyed queue (populated by `terminal.new`) to the ptyID-keyed
+    // queue the pane drains. Do it synchronously here, before `create.succeeded` adds the terminal to the list and
+    // the panel mounts it: otherwise a first mount could race and see an empty queue.
+    const sessionKey = `${server.id}\n${command.sessionID}`
+    const initialInput = pendingCreateInput.get(sessionKey)
+
+    if (initialInput !== undefined) {
+      pendingCreateInput.delete(sessionKey)
+      pendingInitialInput.set(terminal.id, initialInput)
+    }
+
+    return terminal
   }
 
   /**
@@ -534,18 +560,46 @@ export function createTerminalModel(input: {
       creating: () => sessionCreating(serverState(initial.server.id), initial.id),
       /**
        * Creates a terminal and selects it; resolves its id, or undefined when the server refuses. A request while one
-       * is being created joins it and resolves the same id.
+       * is being created joins it and resolves the same id. `options.title` overrides the default numbered title and
+       * `options.initialInput` queues one-shot bytes for the new PTY's first mount (mirrors TUI's `/terminalAgy`).
        */
-      new() {
+      new(options?: { title?: string; initialInput?: string }) {
         const target = session()
         const request = dispatchFocus({ type: "request.pending", session: key, overlay: overlay() }).request
-        const done = creates.get(key)?.done ?? Promise.withResolvers<string | undefined>()
+        const existing = creates.get(key)
+        const done = existing?.done ?? Promise.withResolvers<string | undefined>()
 
         // The create can answer before dispatch returns, so its waiter is registered first.
         creates.set(key, { request, done })
-        dispatch(target.server, { type: "create.requested", sessionID: target.id })
+
+        // A joiner keeps the initiator's queued input and title (only one PTY will run). A fresh call makes the
+        // session's queued input reflect its own options, so a stale entry from a failed create never rides along.
+        if (!existing) {
+          if (options?.initialInput !== undefined) pendingCreateInput.set(key, options.initialInput)
+          else pendingCreateInput.delete(key)
+        }
+
+        dispatch(target.server, {
+          type: "create.requested",
+          sessionID: target.id,
+          title: options?.title,
+        })
 
         return done.promise
+      },
+      /**
+       * Reads the one-shot initial input queued for a freshly created terminal, so the pane can write it before any
+       * user keystroke reaches it. Returns `undefined` when none is queued (or after the first read), so a remount
+       * or reconnect never re-sends the launch command.
+       */
+      takeInitialInput(ptyID: string) {
+        const data = pendingInitialInput.get(ptyID)
+
+        if (data === undefined) return
+
+        pendingInitialInput.delete(ptyID)
+
+        return data
       },
       /** Removes the terminal on the server; its tab leaves once the server lists it no longer. */
       close(id: string) {
@@ -615,6 +669,7 @@ export function createTerminalModel(input: {
         sessions.delete(session.key)
         handles.delete(session.key)
         selected.delete(session.key)
+        pendingCreateInput.delete(session.key)
         dispatchFocus({ type: "cancelled", session: session.key })
       })
 

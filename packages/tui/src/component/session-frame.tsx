@@ -1,4 +1,5 @@
 import { normalizePrimaryObjectiveView } from "@opencode/schema/objectives"
+import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import {
   CliRenderEvents,
   RGBA,
@@ -307,6 +308,19 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
               run: async () => {
                 dialog.clear()
                 await sessions.newTerminal(props.sessionID).catch(terminalError)
+              },
+            },
+            {
+              id: "terminal.agy",
+              title: "New Antigravity terminal",
+              group: "Session",
+              palette: true as const,
+              slash: { name: "terminalAgy" },
+              run: async () => {
+                dialog.clear()
+                await sessions
+                  .newTerminal(props.sessionID, { title: AGY_TERMINAL_TITLE, initialInput: `${AGY_TERMINAL_COMMAND}\r` })
+                  .catch(terminalError)
               },
             },
           ]

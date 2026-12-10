@@ -3,6 +3,8 @@ export default {
   "command.toggle": "Toggle terminal",
   "command.new": "New terminal",
   "command.new.description": "Create a new terminal tab",
+  "command.agy": "New Antigravity terminal",
+  "command.agy.description": "Open a terminal and launch the Antigravity CLI",
   "location.open": "Open in terminal",
   loading: "Loading terminal…",
   "list.failed": "Couldn't load terminals",

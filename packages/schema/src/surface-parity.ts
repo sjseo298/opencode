@@ -55,6 +55,7 @@ export const SLASH_COMMAND_PARITY: readonly SlashParityEntry[] = [
     surfaces: ["tui", "web"],
   },
   { id: "terminal.toggle", names: ["terminal"], surfaces: ["tui", "web"] },
+  { id: "terminal.agy", names: ["terminalAgy"], surfaces: ["tui", "web"] },
   { id: "prompt.btw", names: ["btw"], surfaces: ["tui", "web"] },
 
   // Shared composer, provider, model, and app commands

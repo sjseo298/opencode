@@ -44,6 +44,12 @@ export const { use: useSessionTerminals, provider: SessionTerminalsProvider } = 
       })
     }
 
+    const writeInput = (ptyID: string, data: Uint8Array) => {
+      const writer = writers.get(ptyID)
+      if (writer) return writer(data)
+      pending.set(ptyID, [...(pending.get(ptyID) ?? []), data])
+    }
+
     // `focus: false` shows the terminal without moving keyboard focus into it, for terminals the user didn't open.
     const selectTerminal = async (sessionID: string, ptyID: string | null, options?: { focus?: boolean }) => {
       if (ptyID !== null && !terminals[sessionID]?.some((terminal) => terminal.id === ptyID)) return
@@ -99,24 +105,25 @@ export const { use: useSessionTerminals, provider: SessionTerminalsProvider } = 
       },
       refresh,
       selectTerminal,
-      async newTerminal(sessionID: string, options?: { focus?: boolean }): Promise<PersistentPtyInfo> {
+      async newTerminal(
+        sessionID: string,
+        options?: { focus?: boolean; title?: string; initialInput?: string },
+      ): Promise<PersistentPtyInfo> {
         const session = data.session.get(sessionID)
         const terminal = await client.api.experimental.persistentPty.create({
           sessionID,
           args: [],
           cwd: session?.location.directory,
-          title: "Terminal",
+          title: options?.title ?? "Terminal",
           env: {},
         })
         await refresh(sessionID)
         await selectTerminal(sessionID, terminal.id, options)
+        // Queues through `pending` until the pane mounts, so input survives before its writer attaches.
+        if (options?.initialInput) writeInput(terminal.id, Buffer.from(options.initialInput))
         return terminal
       },
-      write(ptyID: string, data: Uint8Array) {
-        const writer = writers.get(ptyID)
-        if (writer) return writer(data)
-        pending.set(ptyID, [...(pending.get(ptyID) ?? []), data])
-      },
+      write: writeInput,
       attachWriter(ptyID: string, writer: (data: Uint8Array) => void) {
         writers.set(ptyID, writer)
         pending.get(ptyID)?.forEach(writer)

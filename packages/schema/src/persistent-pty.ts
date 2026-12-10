@@ -6,6 +6,14 @@ import { Pty } from "./pty.js"
 import { NonNegativeInt, PositiveInt, optional } from "./schema.js"
 import { Session } from "./session.js"
 
+/**
+ * Shared `/terminalAgy` contract. Both the TUI and Web/Desktop open a persistent PTY with this title and
+ * auto-submit `AGY_TERMINAL_COMMAND` (each surface appends its own carriage return when writing the input)
+ * once the terminal is connected, so the launch behavior cannot drift between surfaces.
+ */
+export const AGY_TERMINAL_TITLE = "Antigravity"
+export const AGY_TERMINAL_COMMAND = "agy --dangerously-skip-permissions"
+
 export const Info = Schema.Struct({
   ...Pty.Info.fields,
   sessionID: Session.ID,

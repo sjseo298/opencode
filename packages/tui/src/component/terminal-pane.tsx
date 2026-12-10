@@ -87,11 +87,12 @@ export function TerminalPane(props: {
   })
 
   const sendInput = (data: Uint8Array) => {
-    if (!restored) {
+    // Queue while unrestored or before the box is laid out; `onSizeChange` and the ready drain retry it.
+    if (!restored || !size) {
       pendingInput.push(data)
       return
     }
-    if (size) send(persistentPtyFrame(size, data))
+    send(persistentPtyFrame(size, data))
   }
 
   onCleanup(terminals.attachWriter(props.ptyID, sendInput))
@@ -270,6 +271,8 @@ export function TerminalPane(props: {
       backgroundColor={themes.currentTokens().background.raised.base}
       onSizeChange={function () {
         size = { cols: Math.max(1, this.width - 2), rows: this.height }
+        const queued = pendingInput.splice(0)
+        if (queued.length > 0) queued.forEach(sendInput)
         if (controller && restored) interact()
       }}
       // TODO: Revisit when embedded terminal mouse handlers can compose without replacing its internal focus handler.

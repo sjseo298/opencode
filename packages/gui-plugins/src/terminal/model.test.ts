@@ -3,6 +3,7 @@ import { createStore, produce } from "solid-js/store"
 import { ClientError, type PersistentPtyInfo } from "@opencode/client"
 import type { Layout, ServerRef, SessionRef, Storage, ToastOptions } from "@opencode/plugin/gui"
 import { PtyFeatureUnsupportedError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import { TERMINAL_REQUEST_TIMEOUT_MS } from "./machine"
 import { createTerminalModel } from "./model"
 
@@ -705,5 +706,136 @@ describe("terminal model", () => {
     ])
     expect(terminal.active()).toBe("pty_new1")
     expect(terminal.focusRequested("pty_new1")).toBe(true)
+  })
+
+  // /terminalAgy mirrors the TUI command (packages/tui/src/component/session-frame.tsx, terminal.agy): the create
+  // payload carries the shared AGY title, and the launch command is queued once, delivered once, never re-sent.
+  describe("agy terminal (slash /terminalAgy)", () => {
+    test("creates a persistent terminal with the shared AGY title and no default numbering listing", async () => {
+      const server = fakeServer()
+      server.terminals.set("ses_1", [info("pty_1", "Terminal 1")])
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+      const listBefore = server.calls.list
+
+      const id = await terminal.new({
+        title: AGY_TERMINAL_TITLE,
+        initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+      })
+
+      await flush()
+
+      // The create payload uses the fixed AGY title; a named create skips the default-title numbering list.
+      expect(AGY_TERMINAL_TITLE).toBe("Antigravity")
+      expect(server.calls.create).toEqual([
+        { sessionID: "ses_1", args: [], cwd: "/repo", title: AGY_TERMINAL_TITLE, env: {} },
+      ])
+      // A plain `new()` triggers an extra list to compute the default title. A named create skips it; the only
+      // extra list is the post-`create.succeeded` refresh. So: initial + one refresh, not initial + one per create.
+      expect(server.calls.list).toBe(listBefore + 1)
+      expect(id).toBe("pty_new1")
+      // The tab reflects the shared title, so the strip label matches TUI's "Antigravity".
+      expect(terminal.get("pty_new1")?.title).toBe(AGY_TERMINAL_TITLE)
+    })
+
+    test("the launch command equals AGY_TERMINAL_COMMAND + carriage return", async () => {
+      const server = fakeServer()
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      const id = (await terminal.new({
+        title: AGY_TERMINAL_TITLE,
+        initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+      }))!
+
+      await flush()
+
+      expect(AGY_TERMINAL_COMMAND).toBe("agy --dangerously-skip-permissions")
+      expect(terminal.takeInitialInput(id)).toBe("agy --dangerously-skip-permissions\r")
+    })
+
+    test("the queued initial input is consumed exactly once, so remounts never re-send it", async () => {
+      const server = fakeServer()
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      const id = (await terminal.new({
+        title: AGY_TERMINAL_TITLE,
+        initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+      }))!
+
+      await flush()
+
+      expect(terminal.takeInitialInput(id)).toBe(`${AGY_TERMINAL_COMMAND}\r`)
+      // A remount / reconnect asks again and finds the queue drained.
+      expect(terminal.takeInitialInput(id)).toBeUndefined()
+      expect(terminal.takeInitialInput(id)).toBeUndefined()
+    })
+
+    test("a plain create leaves no initial input behind, and an explicit non-input create clears a stale queue", async () => {
+      const server = fakeServer()
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      // 1) An AGY create whose PTY never got mounted: if a later plain create runs on the same session, it must not
+      // inherit the AGY launch command. We simulate that by making the first create succeed then issue a second one.
+      const agyId = (await terminal.new({
+        title: AGY_TERMINAL_TITLE,
+        initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+      }))!
+
+      await flush()
+      // Drain the queue as if a first mount happened.
+      expect(terminal.takeInitialInput(agyId)).toBe(`${AGY_TERMINAL_COMMAND}\r`)
+
+      // 2) A plain new() with no options: nothing queued, takeInitialInput returns undefined for its id.
+      const plainId = (await terminal.new())!
+      await flush()
+      expect(terminal.takeInitialInput(plainId)).toBeUndefined()
+    })
+
+    test("a joiner to an in-flight create keeps the initiator's initial input (one PTY per create)", async () => {
+      const server = fakeServer()
+      const create = Promise.withResolvers<void>()
+      server.state.create = create.promise
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      const first = terminal.new({ title: AGY_TERMINAL_TITLE, initialInput: "FIRST\r" })
+      // Join without options; the machine coalesces, so the initiator's queued input wins.
+      const second = terminal.new()
+      create.resolve()
+      const [idFirst, idSecond] = await Promise.all([first, second])
+
+      expect(idFirst).toBe(idSecond)
+      expect(server.calls.create).toEqual([
+        { sessionID: "ses_1", args: [], cwd: "/repo", title: AGY_TERMINAL_TITLE, env: {} },
+      ])
+      expect(terminal.takeInitialInput(idFirst!)).toBe("FIRST\r")
+      expect(terminal.takeInitialInput(idFirst!)).toBeUndefined()
+    })
+
+    test("a failed AGY create does not leak its initial input to the next successful plain create", async () => {
+      const server = fakeServer()
+      server.state.createError = new Error("boom")
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      expect(await terminal.new({ title: AGY_TERMINAL_TITLE, initialInput: "STALE\r" })).toBeUndefined()
+      await flush()
+
+      // The next plain create starts from a cleared queue.
+      server.state.createError = undefined
+      const id = (await terminal.new())!
+      await flush()
+
+      expect(terminal.takeInitialInput(id)).toBeUndefined()
+    })
   })
 })

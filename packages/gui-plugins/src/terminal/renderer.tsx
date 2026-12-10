@@ -1,6 +1,7 @@
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
+import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import {
   Command,
   createKeyed,
@@ -56,9 +57,10 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
   }
 
   // `new` selects the terminal and asks it to take focus, unless the user moved on while it was created. Then opening
-  // its tab, which asks for focus again, gives that up.
-  const create = (session: SessionRef, terminal: TerminalSession) =>
-    void terminal.new().then((id) => {
+  // its tab, which asks for focus again, gives that up. Options pass through to `terminal.new` (`/terminalAgy` sets
+  // the shared AGY title and queues one-shot launch input).
+  const create = (session: SessionRef, terminal: TerminalSession, options?: { title?: string; initialInput?: string }) =>
+    void terminal.new(options).then((id) => {
       if (!id || ctx.signal.aborted) return
       const focused = terminal.focusRequested(id)
 
@@ -127,6 +129,33 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
         }
 
         show(target.session, target.terminal, id)
+      },
+    }),
+  )
+
+  // Web/Desktop parity with TUI's `terminal.agy`: create a persistent terminal titled `AGY_TERMINAL_TITLE` and
+  // queue `AGY_TERMINAL_COMMAND + "\r"` so the shell auto-launches `agy --dangerously-skip-permissions` on first
+  // attach. The queue drains through the connection-machine's `pendingInput` (buffered until the PTY is live+sized)
+  // and is consumed exactly once, so a remount never re-sends it.
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "agy",
+      title: ctx.t("command.agy"),
+      description: ctx.t("command.agy.description"),
+      group: ctx.t("command.category"),
+      section: "terminal",
+      editable: true,
+      slash: { name: "terminalAgy", after: "terminal" },
+      enabled: enabled(),
+      run() {
+        const target = current()
+
+        if (target)
+          create(target.session, target.terminal, {
+            title: AGY_TERMINAL_TITLE,
+            initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+          })
       },
     }),
   )

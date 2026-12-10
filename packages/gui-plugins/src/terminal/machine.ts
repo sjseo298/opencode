@@ -99,8 +99,11 @@ export type Event =
   | { readonly type: "list.failed"; readonly sessionID: string; readonly attempt: number; readonly error: string }
   /** The server sent a terminal's new info. */
   | { readonly type: "terminal.updated"; readonly sessionID: string; readonly terminal: PersistentPtyInfo }
-  /** The user asks for a new terminal. A request while one is being created joins it. */
-  | { readonly type: "create.requested"; readonly sessionID: string }
+  /**
+   * The user asks for a new terminal. A request while one is being created joins it. `title` overrides the default
+   * numbered title (used by `/terminalAgy`); a joining request's title is ignored, like its other fields.
+   */
+  | { readonly type: "create.requested"; readonly sessionID: string; readonly title?: string }
   | {
       readonly type: "create.succeeded"
       readonly sessionID: string
@@ -160,12 +163,16 @@ export type Event =
 export type Command =
   | { readonly type: "check-capability"; readonly attempt: number }
   | { readonly type: "load-list"; readonly sessionID: string; readonly attempt: number }
-  /** Waits for a session the server is still creating, lists it when `known` is undefined, and creates a terminal. */
+  /**
+   * Waits for a session the server is still creating, lists it when `known` is undefined, and creates a terminal.
+   * `title` overrides the default numbered title when set (`/terminalAgy`).
+   */
   | {
       readonly type: "create-terminal"
       readonly sessionID: string
       readonly attempt: number
       readonly known: readonly PersistentPtyInfo[] | undefined
+      readonly title?: string
     }
   | { readonly type: "close-terminal"; readonly sessionID: string; readonly ptyID: string; readonly attempt: number }
   | {
@@ -457,7 +464,7 @@ function mutate(state: Active, event: Event): Transition | undefined {
     const attempt = state.issued + 1
 
     return changed(withMutations({ ...state, issued: attempt }, sessionID, { ...current, creating: attempt }), [
-      { type: "create-terminal", sessionID, attempt, known: known(state, sessionID) },
+      { type: "create-terminal", sessionID, attempt, known: known(state, sessionID), title: event.title },
     ])
   }
 
