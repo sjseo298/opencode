@@ -80,7 +80,12 @@ function SectionError(props: { message: string }) {
   )
 }
 
-function AlibabaSection(props: { plan?: AlibabaUsage.TokenPlan; error?: string; now: number }) {
+function AlibabaSection(props: {
+  plan?: AlibabaUsage.TokenPlan
+  error?: string
+  now: number
+  onConnect: () => void
+}) {
   const language = useLanguage()
   const healthBadge = useHealthBadge()
 
@@ -137,6 +142,9 @@ function AlibabaSection(props: { plan?: AlibabaUsage.TokenPlan; error?: string; 
                     {plan().error}
                   </span>
                 </Show>
+                <Button variant="outline" size="small" class="self-start mt-1" onClick={props.onConnect}>
+                  {language.t("dialog.subscriptions.alibaba.signInAction")}
+                </Button>
               </div>
             }
           >
@@ -359,10 +367,15 @@ function AgySection(props: { result?: AgyUsage.Result; error?: string; now: numb
   )
 }
 
-export function DialogSubscriptions(props: { directory?: string }) {
+export function DialogSubscriptions(props: { directory?: string; sessionID?: string }) {
   const sdk = useServerSDK()
   const dialog = useDialog()
   const language = useLanguage()
+
+  const openAlibabaLogin = async () => {
+    const { DialogAlibabaUsage } = await import("@/providers/alibaba/usage-dialog")
+    void dialog.show(() => <DialogAlibabaUsage directory={props.directory} sessionID={props.sessionID} />)
+  }
 
   const [loading, setLoading] = createSignal(true)
   const [alibaba, setAlibaba] = createSignal<AlibabaUsage.TokenPlan>()
@@ -435,7 +448,12 @@ export function DialogSubscriptions(props: { directory?: string }) {
 
         <Show when={!loading()}>
           <div class="flex flex-col gap-4">
-            <AlibabaSection plan={alibaba()} error={alibabaError()} now={now()} />
+            <AlibabaSection
+              plan={alibaba()}
+              error={alibabaError()}
+              now={now()}
+              onConnect={() => void openAlibabaLogin()}
+            />
             <AgySection result={agy()} error={agyError()} now={now()} />
           </div>
         </Show>

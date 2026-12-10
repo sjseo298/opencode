@@ -70,7 +70,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
 
   const openSubscriptions = async () => {
     const { DialogSubscriptions } = await import("@/providers/subscriptions/subscriptions-dialog")
-    void dialog.show(() => <DialogSubscriptions directory={workspace().directory} />)
+    void dialog.show(() => <DialogSubscriptions directory={workspace().directory} sessionID={params.id} />)
   }
 
   const openAntigravity = async () => {

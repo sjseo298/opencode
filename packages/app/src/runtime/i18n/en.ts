@@ -2037,6 +2037,7 @@ export const dict = {
   "dialog.subscriptions.health.critical": "Low Quota",
   "dialog.subscriptions.alibaba.heading": "Alibaba Token Plan · Monthly",
   "dialog.subscriptions.alibaba.notConnected": "Alibaba Token Plan is not connected.",
+  "dialog.subscriptions.alibaba.signInAction": "Sign in to Alibaba",
   "dialog.subscriptions.alibaba.connectHint": "Run /alibabaUsage to sign in, then refresh this view.",
   "dialog.subscriptions.alibaba.monthlyUsed": "{{used}} used",
   "dialog.subscriptions.alibaba.monthlyLeft": "{{left}} left",

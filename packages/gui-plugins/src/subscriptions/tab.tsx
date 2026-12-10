@@ -283,6 +283,14 @@ function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
                 <span class="text-12-regular text-text-muted" dir="auto">
                   {current().hint ?? ctx.t("alibaba.connectHint")}
                 </span>
+                <Button
+                  size="small"
+                  variant="outline"
+                  class="self-start mt-1"
+                  onClick={() => ctx.commands.run("alibaba.usage")}
+                >
+                  {ctx.t("alibaba.signInAction")}
+                </Button>
               </Show>
             }
           >
