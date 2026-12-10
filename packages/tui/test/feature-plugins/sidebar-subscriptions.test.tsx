@@ -95,22 +95,50 @@ function makeContext(input: {
   } as unknown as Context
 }
 
-test("view renders both sources healthy with compact percent strings (fixed now)", async () => {
+test("view renders both sources healthy with global/daily/weekly availability (fixed now)", async () => {
   const app = await testRender(
     () => <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ alibaba: healthyAlibaba, agy: healthyAgy }} />,
-    { width: 44, height: 12 },
+    { width: 48, height: 14 },
   )
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("Subscriptions")
-    // Alibaba: remaining via formatQuotaPercent + countdown via computeBudgetBreakdown.
-    expect(frame).toContain("Alibaba 90.00% left")
-    expect(frame).toContain("resets 20d 0h 0m")
-    // agy: one line per group; weekly headline + appended 5h remaining.
-    expect(frame).toContain("agy Gemini Models 60% wk")
-    expect(frame).toContain("· 50% 5h")
-    expect(frame).toContain("agy Claude Models 100% wk")
+    // Alibaba: global used + left %, plus today/week availability and reset countdown.
+    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
+    expect(frame).toContain("today ")
+    expect(frame).toContain("· wk ")
+    expect(frame).toContain("20d 0h 0m")
+    // agy: group heading + weekly, daily spend target, 5h window, and reset countdown.
+    expect(frame).toContain("agy Gemini Models !")
+    expect(frame).toContain("wk 60% · day 20%/d · 5h 50% · 3d 0h")
+    expect(frame).toContain("agy Claude Models")
+    expect(frame).toContain("wk 100% · day 14%/d")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("view shows today 0% and wk 0% when Alibaba is over-pace", async () => {
+  const overPaceAlibaba = {
+    ok: true,
+    hasQuotaData: true,
+    usedPercent: 91.92,
+    remainingPercent: 8.08,
+    resetAt: NOW + 12 * DAY + 36 * MINUTE,
+    site: "intl",
+    region: "ap-southeast",
+    checkedAt: NOW,
+  }
+  const app = await testRender(
+    () => <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ alibaba: overPaceAlibaba }} />,
+    { width: 48, height: 10 },
+  )
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("Alibaba 91.92% used (8.08% left)")
+    expect(frame).toContain("today 0% · wk 0% · 12d 0h 36m")
   } finally {
     app.renderer.destroy()
   }
@@ -119,26 +147,26 @@ test("view renders both sources healthy with compact percent strings (fixed now)
 test("view marks under-pace weekly buckets with the warning marker; over/exhausted with the error marker; fresh stays neutral", async () => {
   const under = await testRender(
     () => <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ agy: healthyAgy }} />,
-    { width: 44, height: 12 },
+    { width: 48, height: 12 },
   )
   try {
     await under.renderOnce()
     const frame = under.captureCharFrame()
     // Gemini weekly is under-pace at 60% left with 3d remaining.
-    expect(frame).toContain("60% wk!")
+    expect(frame).toContain("agy Gemini Models !")
     // Untouched (fresh) group carries no pace marker.
-    expect(frame).not.toContain("100% wk!")
+    expect(frame).not.toContain("Claude Models !")
   } finally {
     under.renderer.destroy()
   }
 
   const over = await testRender(
     () => <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ agy: overPaceAgy }} />,
-    { width: 44, height: 12 },
+    { width: 48, height: 12 },
   )
   try {
     await over.renderOnce()
-    expect(over.captureCharFrame()).toContain("10% wk↑")
+    expect(over.captureCharFrame()).toContain("agy GPT Models ↑")
   } finally {
     over.renderer.destroy()
   }
@@ -159,7 +187,7 @@ test("agy error collapses to one line and leaves the alibaba line intact (and vi
     await agyDown.renderOnce()
     const frame = agyDown.captureCharFrame()
     expect(frame).toContain("agy: command not found")
-    expect(frame).toContain("Alibaba 90.00% left")
+    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
   } finally {
     agyDown.renderer.destroy()
   }
@@ -172,13 +200,14 @@ test("agy error collapses to one line and leaves the alibaba line intact (and vi
         now={NOW}
         data={{ alibabaError: "offline", agy: healthyAgy }}
       />,
-    { width: 44, height: 12 },
+    { width: 48, height: 12 },
   )
   try {
     await alibabaDown.renderOnce()
     const frame = alibabaDown.captureCharFrame()
     expect(frame).toContain("alibaba: offline")
-    expect(frame).toContain("agy Gemini Models 60% wk!")
+    expect(frame).toContain("agy Gemini Models !")
+    expect(frame).toContain("wk 60% · day 20%/d")
   } finally {
     alibabaDown.renderer.destroy()
   }
@@ -187,13 +216,13 @@ test("agy error collapses to one line and leaves the alibaba line intact (and vi
 test("needsAuth renders a short sign-in line without blanking the other source", async () => {
   const app = await testRender(
     () => <SidebarSubscriptionsView theme={theme} loading={false} now={NOW} data={{ alibaba: healthyAlibaba, agy: needsAuthAgy }} />,
-    { width: 44, height: 12 },
+    { width: 48, height: 12 },
   )
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("agy: sign in")
-    expect(frame).toContain("Alibaba 90.00% left")
+    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
   } finally {
     app.renderer.destroy()
   }
@@ -251,7 +280,7 @@ test("container loads through the real rpc wiring and renders both sources", asy
   }
   const app = await testRender(
     () => <SidebarSubscriptions context={makeContext({ tokenPlan: async () => alibaba, usage: async () => agy })} />,
-    { width: 44, height: 12 },
+    { width: 48, height: 12 },
   )
   try {
     await app.renderOnce()
@@ -259,10 +288,10 @@ test("container loads through the real rpc wiring and renders both sources", asy
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("Subscriptions")
-    expect(frame).toContain("Alibaba 90.00% left")
-    expect(frame).toContain("resets 20d 0h")
-    expect(frame).toContain("agy Gemini Models 60% wk!")
-    expect(frame).toContain("· 50% 5h")
+    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
+    expect(frame).toContain("20d 0h")
+    expect(frame).toContain("agy Gemini Models !")
+    expect(frame).toContain("wk 60% · day 20%/d · 5h 50%")
   } finally {
     app.renderer.destroy()
   }

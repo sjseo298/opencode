@@ -129,8 +129,9 @@ function AlibabaLine(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenPlan
     if (!plan?.ok || plan.resetAt === undefined) return undefined
     return computeBudgetBreakdown(plan.usedPercent, plan.resetAt, props.now)
   })
-  const remaining = createMemo(() => `${formatQuotaPercent(props.plan?.remainingPercent ?? 0)} left`)
-  const remainingColor = createMemo(() => {
+  const usedText = createMemo(() => `${formatQuotaPercent(props.plan?.usedPercent ?? 0)} used`)
+  const remainingText = createMemo(() => `${formatQuotaPercent(props.plan?.remainingPercent ?? 0)} left`)
+  const healthToneColor = createMemo(() => {
     const budgetNow = budget()
     return budgetNow ? healthColor(theme(), budgetNow.health) : theme().text.base
   })
@@ -148,13 +149,31 @@ function AlibabaLine(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenPlan
       }
     >
       <Match when={!props.error && props.plan?.ok}>
-        <text fg={theme().text.base} wrapMode="none" truncate>
-          <b>Alibaba</b>{" "}
-          <span style={{ fg: remainingColor() }}>{remaining()}</span>
+        <box gap={0}>
+          <text fg={theme().text.base} wrapMode="none" truncate>
+            <b>Alibaba</b>{" "}
+            <span style={{ fg: healthToneColor() }}>{usedText()}</span>
+            <span style={{ fg: theme().text.muted }}>{` (${remainingText()})`}</span>
+          </text>
           <Show when={budget()}>
-            <span style={{ fg: theme().text.muted }}>{` · resets ${budget()?.cycle.countdownLabel ?? ""}`}</span>
+            {(b) => (
+              <text fg={theme().text.muted} wrapMode="none" truncate>
+                {"  today "}
+                <span
+                  style={{
+                    fg:
+                      b().dailyAvailablePercent <= 0
+                        ? theme().text.feedback.warning.base
+                        : theme().text.feedback.success.base,
+                  }}
+                >
+                  {formatQuotaPercent(b().dailyAvailablePercent)}
+                </span>
+                {` · wk ${formatQuotaPercent(b().weeklyAvailablePercent)} · ${b().cycle.countdownLabel}`}
+              </text>
+            )}
           </Show>
-        </text>
+        </box>
       </Match>
       <Match when={!props.error && props.plan && !props.plan.ok && props.plan.needsAuth}>
         <text fg={theme().text.feedback.warning.base} wrapMode="none" truncate>alibaba: sign in</text>
@@ -177,21 +196,34 @@ function AgyGroupLine(props: { theme: QuotaSurface; group: AgyUsage.Group; now: 
       : pace === "over-pace" || pace === "exhausted"
         ? { char: "↑", color: theme().text.feedback.error.base }
         : undefined
-  const weeklyText = weekly ? `${Math.round(weekly.pacing.remainingPercent)}% wk` : "-- wk"
-  const fiveHourText = fiveHour ? `${Math.round(fiveHour.pacing.remainingPercent)}% 5h` : undefined
+  const weeklyText = weekly ? `wk ${Math.round(weekly.pacing.remainingPercent)}%` : "wk --"
+  const dailyText = weekly ? `day ${Math.round(weekly.pacing.availableDailyPercent)}%/d` : undefined
+  const fiveHourText = fiveHour ? `5h ${Math.round(fiveHour.pacing.remainingPercent)}%` : undefined
   return (
-    <text fg={theme().text.base} wrapMode="none" truncate>
-      <span style={{ fg: theme().text.muted }}>agy </span>
-      {props.group.name}
-      {" "}
-      <span style={{ fg: weekly ? healthColor(theme(), weekly.pacing.health) : theme().text.muted }}>{weeklyText}</span>
-      <Show when={marker}>
-        <span style={{ fg: marker?.color }}>{marker?.char}</span>
-      </Show>
-      <Show when={fiveHourText}>
-        <span style={{ fg: theme().text.muted }}>{` · ${fiveHourText ?? ""}`}</span>
-      </Show>
-    </text>
+    <box gap={0}>
+      <text fg={theme().text.base} wrapMode="none" truncate>
+        <span style={{ fg: theme().text.muted }}>agy </span>
+        {props.group.name}
+        <Show when={marker}>
+          <span style={{ fg: marker?.color }}>{` ${marker?.char ?? ""}`}</span>
+        </Show>
+      </text>
+      <text fg={theme().text.muted} wrapMode="none" truncate>
+        {"  "}
+        <span style={{ fg: weekly ? healthColor(theme(), weekly.pacing.health) : theme().text.muted }}>
+          {weeklyText}
+        </span>
+        <Show when={dailyText}>
+          <span>{` · ${dailyText ?? ""}`}</span>
+        </Show>
+        <Show when={fiveHourText}>
+          <span>{` · ${fiveHourText ?? ""}`}</span>
+        </Show>
+        <Show when={weekly?.pacing.resetsInLabel}>
+          <span>{` · ${weekly?.pacing.resetsInLabel ?? ""}`}</span>
+        </Show>
+      </text>
+    </box>
   )
 }
 

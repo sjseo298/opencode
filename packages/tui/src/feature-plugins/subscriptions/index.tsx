@@ -164,6 +164,10 @@ function AlibabaSection(props: { theme: QuotaSurface; plan?: AlibabaUsage.TokenP
                 return (
                   <box flexDirection="column" gap={0}>
                     <text fg={theme().text.base}>
+                      Available today: <b>{formatQuotaPercent(b().dailyAvailablePercent)}</b> · this week:{" "}
+                      <b>{formatQuotaPercent(b().weeklyAvailablePercent)}</b>
+                    </text>
+                    <text fg={theme().text.base}>
                       Daily allowance <span style={{ fg: toneColor(theme(), pace.tone) }}>[{pace.label}]</span> · base{" "}
                       {formatQuotaPercent(b().baseDailyPercent)}/day · adjusted{" "}
                       {formatQuotaPercent(b().adjustedDailyPercent)}/day ({cushion})
@@ -229,8 +233,9 @@ function AgyGroup(props: { theme: QuotaSurface; group: AgyUsage.Group; now: numb
           return (
             <box flexDirection="column" gap={0}>
               <text fg={theme().text.base}>
-                Weekly: {Math.round(w().pacing.remainingPercent)}% left · {Math.round(w().pacing.usedPercent)}% used ·
-                resets in {w().pacing.resetsInLabel || "—"}
+                Weekly: {Math.round(w().pacing.remainingPercent)}% left · day ~
+                {Math.round(w().pacing.availableDailyPercent)}%/d · {Math.round(w().pacing.usedPercent)}% used · resets
+                in {w().pacing.resetsInLabel || "—"}
               </text>
               <text fg={pace.tone === "muted" ? theme().text.muted : toneColor(theme(), pace.tone)}>
                 [{pace.label}]

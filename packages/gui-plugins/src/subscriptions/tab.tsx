@@ -282,7 +282,11 @@ function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
             }
           >
             <span class="text-[15px] font-medium leading-[var(--line-height-base)] tabular-nums text-text-strong">
-              {ctx.t("alibaba.remaining", { value: formatQuotaPercent(current().remainingPercent) })}
+              {ctx.t("alibaba.used", { used: formatQuotaPercent(current().usedPercent) })}
+              {" · "}
+              <span class="text-text-muted font-normal">
+                {ctx.t("alibaba.remaining", { value: formatQuotaPercent(current().remainingPercent) })}
+              </span>
             </span>
             <div
               class="h-2 w-full overflow-hidden rounded-full bg-surface-raised-base"
@@ -297,12 +301,19 @@ function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number }) {
                 style={{ width: `${Math.min(100, Math.max(0, current().usedPercent))}%` }}
               />
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
-              <span class="text-text-muted">{ctx.t("alibaba.used", { used: formatQuotaPercent(current().usedPercent) })}</span>
-              <Show when={budget()}>
-                {(b) => <span class="text-text-muted">{ctx.t("alibaba.resetsIn", { countdown: b().cycle.countdownLabel })}</span>}
-              </Show>
-            </div>
+            <Show when={budget()}>
+              {(b) => (
+                <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
+                  <span class={b().dailyAvailablePercent <= 0 ? "text-v2-state-fg-warning" : "text-v2-state-fg-success"}>
+                    {ctx.t("alibaba.availableTodayWeek", {
+                      today: formatQuotaPercent(b().dailyAvailablePercent),
+                      week: formatQuotaPercent(b().weeklyAvailablePercent),
+                    })}
+                  </span>
+                  <span class="text-text-muted">{ctx.t("alibaba.resetsIn", { countdown: b().cycle.countdownLabel })}</span>
+                </div>
+              )}
+            </Show>
             <Show when={places()}>
               <span class="text-12-regular text-text-muted" dir="auto">{places()}</span>
             </Show>
@@ -396,7 +407,12 @@ function AgyGroupCard(props: { group: AgyUsage.Group; now: number }) {
           return (
             <>
               <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
-                <span class="text-text-base">{ctx.t("agy.weeklyLeft", { remaining: Math.round(w().pacing.remainingPercent) })}</span>
+                <span class="text-text-base">
+                  {ctx.t("agy.weeklyAndDaily", {
+                    remaining: Math.round(w().pacing.remainingPercent),
+                    daily: Math.round(w().pacing.availableDailyPercent),
+                  })}
+                </span>
                 <Show when={w().pacing.resetsInLabel}>
                   <span class="text-text-muted">{ctx.t("agy.resetsIn", { label: w().pacing.resetsInLabel })}</span>
                 </Show>

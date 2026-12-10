@@ -242,8 +242,12 @@ export interface BudgetBreakdown {
   readonly baseDailyPercent: number
   readonly adjustedDailyPercent: number
   readonly maxTodayWithCushion: number
+  /** Quota still available to spend today without exceeding the scheduled pace through end of today (0 when over-pace). */
+  readonly dailyAvailablePercent: number
   readonly baseWeeklyPercent: number
   readonly adjustedWeeklyPercent: number
+  /** Quota still available to spend this cycle-week without exceeding the scheduled pace through end of the week (0 when over-pace). */
+  readonly weeklyAvailablePercent: number
   readonly cushionPercent: number
   readonly health: QuotaHealth
   /** Average monthly-quota percentage consumed per elapsed cycle day (used ÷ exact days). */
@@ -358,6 +362,11 @@ export function computeBudgetBreakdown(
   const daysUntilCycleExhaustion =
     estimatedDailyPercent > 0 ? remainingPercent / estimatedDailyPercent : undefined
 
+  const dailyBounds = windowBounds(cycle.elapsedDays, 1, baseDailyPercent)
+  const weeklyBounds = windowBounds(Math.ceil(cycle.elapsedDays / 7), 7, baseDailyPercent)
+  const dailyAvailablePercent = Math.min(remainingPercent, Math.max(0, dailyBounds[1] - clampedUsed))
+  const weeklyAvailablePercent = Math.min(remainingPercent, Math.max(0, weeklyBounds[1] - clampedUsed))
+
   return {
     cycle,
     usedPercent: clampedUsed,
@@ -365,14 +374,16 @@ export function computeBudgetBreakdown(
     baseDailyPercent,
     adjustedDailyPercent,
     maxTodayWithCushion,
+    dailyAvailablePercent,
     baseWeeklyPercent,
     adjustedWeeklyPercent,
+    weeklyAvailablePercent,
     cushionPercent,
     health,
     estimatedDailyPercent,
     estimatedWeeklyPercent,
-    dailyPace: paceInWindow(clampedUsed, windowBounds(cycle.elapsedDays, 1, baseDailyPercent)),
-    weeklyPace: paceInWindow(clampedUsed, windowBounds(Math.ceil(cycle.elapsedDays / 7), 7, baseDailyPercent)),
+    dailyPace: paceInWindow(clampedUsed, dailyBounds),
+    weeklyPace: paceInWindow(clampedUsed, weeklyBounds),
     ...(daysUntilCycleExhaustion !== undefined ? { daysUntilCycleExhaustion } : {}),
   }
 }

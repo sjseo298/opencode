@@ -168,6 +168,12 @@ function AlibabaSection(props: { plan?: AlibabaUsage.TokenPlan; error?: string; 
                       <span class="text-text-base">{language.t("dialog.subscriptions.alibaba.dailyAllowance")}</span>
                       <Pill tone={pace().tone} label={pace().label} />
                     </div>
+                    <div class="tabular-nums text-text-base">
+                      {language.t("dialog.subscriptions.alibaba.availableTodayWeek", {
+                        today: formatQuotaPercent(b().dailyAvailablePercent),
+                        week: formatQuotaPercent(b().weeklyAvailablePercent),
+                      })}
+                    </div>
                     <div class="flex flex-wrap items-center justify-between gap-x-3 tabular-nums">
                       <span>
                         {language.t("dialog.subscriptions.alibaba.dailySummary", {
@@ -276,6 +282,7 @@ function AgyGroupRow(props: { group: AgyUsage.Group; now: number }) {
               <span class="text-text-base tabular-nums">
                 {language.t("dialog.subscriptions.agy.weeklyLine", {
                   remaining: Math.round(w().pacing.remainingPercent),
+                  daily: Math.round(w().pacing.availableDailyPercent),
                   used: Math.round(w().pacing.usedPercent),
                   resets: w().pacing.resetsInLabel || "—",
                 })}

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   buildAlibabaLoginUrl,
   buildOAuthPortCommands,
+  computeBudgetBreakdown,
   computeNightWindowInfo,
   computeSessionQuotaDelta,
   formatDiscountNameSuffix,
@@ -190,4 +191,24 @@ test("resolves Alibaba model discounts for picker names and footer badges", () =
   // Strip suffix prevents duplication across catalog reloads
   expect(stripDiscountNameSuffix("Qwen 3.5 Plus (-30%)")).toBe("Qwen 3.5 Plus")
   expect(stripDiscountNameSuffix("Qwen3 Coder (-50% night only)")).toBe("Qwen3 Coder")
+})
+
+test("computeBudgetBreakdown reports 0 daily/weekly available when over-pace and positive headroom when under-pace", () => {
+  const DAY_MS = 86_400_000
+  const now = Date.UTC(2026, 11, 10, 12, 0, 0)
+  const resetAt = now + 12 * DAY_MS
+
+  // Over-pace: 91.92% used with 12d left in a 30d cycle => scheduled through today/week is already exceeded.
+  const over = computeBudgetBreakdown(91.92, resetAt, now)
+  expect(over.dailyPace).toBe("over-pace")
+  expect(over.weeklyPace).toBe("over-pace")
+  expect(over.dailyAvailablePercent).toBe(0)
+  expect(over.weeklyAvailablePercent).toBe(0)
+  expect(over.adjustedDailyPercent).toBeCloseTo(8.08 / over.cycle.remainingDays, 4)
+
+  // Under-pace: 10% used with 20d left => positive daily and weekly availability remain.
+  const under = computeBudgetBreakdown(10, now + 20 * DAY_MS, now)
+  expect(under.dailyAvailablePercent).toBeGreaterThan(0)
+  expect(under.weeklyAvailablePercent).toBeGreaterThan(under.dailyAvailablePercent)
+  expect(under.dailyAvailablePercent).toBeLessThanOrEqual(under.remainingPercent)
 })

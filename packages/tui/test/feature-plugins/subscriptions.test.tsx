@@ -81,13 +81,14 @@ test("subscriptions view renders both sections healthy with agy anti-waste guida
     expect(frame).toContain("10.00% used")
     expect(frame).toContain("90.00% left")
     expect(frame).toContain("HEALTHY")
+    expect(frame).toContain("Available today:")
     expect(frame).toContain("IN BUDGET")
     expect(frame).toContain("Resets in")
 
-    // Antigravity section headlines the weekly bucket with anti-waste guidance.
+    // Antigravity section headlines the weekly bucket with daily target + anti-waste guidance.
     expect(frame).toContain("Antigravity")
     expect(frame).toContain("Gemini Models")
-    expect(frame).toContain("Weekly: 60% left · 40% used · resets in 3d 0h")
+    expect(frame).toContain("Weekly: 60% left · day ~20%/d · 40% used · resets in 3d 0h")
     expect(frame).toContain("UNDER PACE")
     expect(frame).toContain("spend ≥ 20%/day")
     expect(frame).toContain("observed 10%/day")
@@ -95,9 +96,9 @@ test("subscriptions view renders both sections healthy with agy anti-waste guida
     // 5h smoothing state is shown alongside.
     expect(frame).toContain("5h: 50% left · 2h 0m")
 
-    // Untouched third-party group renders neutrally at 100%.
+    // Untouched third-party group renders neutrally at 100% with daily budget.
     expect(frame).toContain("Claude Models")
-    expect(frame).toContain("Weekly: 100% left")
+    expect(frame).toContain("Weekly: 100% left · day ~14%/d")
     expect(frame).toContain("FRESH")
   } finally {
     app.renderer.destroy()

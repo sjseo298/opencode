@@ -208,6 +208,12 @@ export interface BucketPacing {
   readonly remainingPercent: number
   /** Average %/day that must be consumed from now to use the whole quota before reset. */
   readonly requiredDailyPercent: number
+  /**
+   * Practical %/day available to spend from now through reset, capped at `remainingPercent` when
+   * less than a day remains, and falling back to `remainingPercent / windowDays` for fresh
+   * untouched buckets that do not report a `reset_time` yet (e.g. 100% / 7 ≈ 14.3%/day).
+   */
+  readonly availableDailyPercent: number
   /** Same required rate expressed per hour; headline figure for 5-hour windows. */
   readonly requiredHourlyPercent: number
   /** Average %/day consumed so far in the window (floored at one hour of elapsed time). */
@@ -252,6 +258,14 @@ export function computeBucketPacing(bucket: Bucket, now = Date.now()): BucketPac
   const requiredActive = hasResetTime && remainingMs > 0
   const requiredDailyPercent = requiredActive ? remainingPercent / (remainingMs / DAY_MS) : 0
   const requiredHourlyPercent = requiredActive ? remainingPercent / (remainingMs / HOUR_MS) : 0
+  const availableDailyPercent =
+    remainingFraction <= 0
+      ? 0
+      : requiredActive
+        ? remainingPercent / Math.max(1, remainingMs / DAY_MS)
+        : !hasResetTime && length !== undefined
+          ? remainingPercent / Math.max(1, length / DAY_MS)
+          : 0
 
   const pace: AgyQuotaPace =
     remainingFraction <= 0
@@ -276,6 +290,7 @@ export function computeBucketPacing(bucket: Bucket, now = Date.now()): BucketPac
     usedPercent,
     remainingPercent,
     requiredDailyPercent,
+    availableDailyPercent,
     requiredHourlyPercent,
     observedDailyPercent,
     projectedUsedPercent,

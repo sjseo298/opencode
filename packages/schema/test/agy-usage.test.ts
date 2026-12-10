@@ -295,3 +295,21 @@ test("exposes the agy.usage RPC contract", () => {
   expect(AgyUsageRpc.id).toBe("agy.usage")
   expect(Object.keys(AgyUsageRpc.methods)).toEqual(["usage"])
 })
+
+test("availableDailyPercent provides daily spend budget for active, <1d remaining, fresh, and exhausted buckets", () => {
+  // Active weekly with 3d left and 60% remaining => 20%/day.
+  const active = computeBucketPacing({ id: "w", name: "Weekly", window: "weekly", remainingFraction: 0.6, resetAt: NOW + 3 * DAY }, NOW)
+  expect(active.availableDailyPercent).toBeCloseTo(20, 6)
+
+  // Less than 1d left (12h) with 30% remaining => capped at remaining 30%, never 60%/day.
+  const finalDay = computeBucketPacing({ id: "w", name: "Weekly", window: "weekly", remainingFraction: 0.3, resetAt: NOW + 12 * HOUR }, NOW)
+  expect(finalDay.availableDailyPercent).toBeCloseTo(30, 6)
+
+  // Fresh untouched weekly without reset_time => 100% / 7 ≈ 14.2857%/day.
+  const fresh = computeBucketPacing({ id: "w", name: "Weekly", window: "weekly", remainingFraction: 1 }, NOW)
+  expect(fresh.availableDailyPercent).toBeCloseTo(100 / 7, 6)
+
+  // Exhausted => 0%/day.
+  const empty = computeBucketPacing({ id: "w", name: "Weekly", window: "weekly", remainingFraction: 0, resetAt: NOW + 2 * DAY }, NOW)
+  expect(empty.availableDailyPercent).toBe(0)
+})
