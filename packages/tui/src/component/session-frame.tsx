@@ -1,3 +1,4 @@
+import { normalizePrimaryObjectiveView } from "@opencode/schema/objectives"
 import {
   CliRenderEvents,
   RGBA,
@@ -25,6 +26,7 @@ import { PaneResizeHandle } from "../ui/pane-resize-handle"
 import { useToast } from "../ui/toast"
 import { TerminalPane } from "./terminal-pane"
 import { PanelHost } from "./panel-host"
+import { RightPaneTabs } from "./right-pane-tabs"
 
 export function SessionFrame(props: { sessionID: string; verticalTabsWidth: number }) {
   const sessions = useSessionTerminals()
@@ -79,7 +81,12 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     () => (sessions.available() ? props.sessionID : undefined),
     (sessionID) => sessions.refresh(sessionID).catch(() => undefined),
   )
+  const currentSession = createMemo(() => data.session.get(props.sessionID))
+  const isSubagent = createMemo(() => Boolean(currentSession()?.parentID))
+  const objectives = createMemo(() => normalizePrimaryObjectiveView(currentSession()?.metadata?.objectives))
   const session = () => sessions.get(props.sessionID)
+  const sessionTerminals = createMemo(() => (sessions.available() ? session().terminals : []))
+  const hasTerminals = createMemo(() => sessionTerminals().length > 0)
   const selectedTerminal = () => {
     if (!sessions.available()) return
     const value = session()
@@ -90,6 +97,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     if (current?.sessionID === props.sessionID) return current
   })
   const fullscreen = () => activePanel() !== undefined && panels.presentation() === "fullscreen"
+  const showRightTabs = createMemo(() => !fullscreen() && !activePanel() && hasTerminals())
   createEffect(
     on([activePanel, () => selectedTerminal()?.id], ([panel, terminal], previous) => {
       if (panel && panel !== previous?.[0]) {
@@ -105,7 +113,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   )
   const wide = createMemo(() => dimensions().width - props.verticalTabsWidth > 120)
   const sidebarVisible = createMemo(() => {
-    if (data.session.get(props.sessionID)?.parentID) return false
+    if (isSubagent()) return false
     if (sidebarOpen()) return true
     return (config.data.session?.sidebar ?? "auto") === "auto" && wide()
   })
@@ -115,8 +123,38 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     if (selectedTerminal()) return "terminal"
     if (sidebarVisible()) return "sidebar"
   })
-  const toggleSidebar = () => {
+  const selectSidebarTab = () => {
+    if (isSubagent()) return
     batch(() => {
+      if (activePanel()) panels.close()
+      setSidebarOpen(true)
+      setActivePane("session")
+    })
+  }
+  const selectTerminalTab = (ptyID: string) => {
+    batch(() => {
+      if (activePanel()) panels.close()
+      setSidebarOpen(false)
+    })
+    void sessions.selectTerminal(props.sessionID, ptyID, { focus: true }).catch(toast.error)
+  }
+  const createTerminalTab = () => {
+    if (activePanel()) panels.close()
+    setSidebarOpen(false)
+    void sessions.newTerminal(props.sessionID, { focus: true }).catch(terminalError)
+  }
+  const toggleSidebar = () => {
+    if (isSubagent()) return
+    batch(() => {
+      if (rightPane() === "terminal") {
+        setSidebarOpen(true)
+        void config
+          .update((draft) => {
+            draft.session = { ...draft.session, sidebar: "auto" }
+          })
+          .catch(toast.error)
+        return
+      }
       const visible = rightPane() === "sidebar"
       void config
         .update((draft) => {
@@ -125,7 +163,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
         .catch(toast.error)
       setSidebarOpen(!visible)
       if (!visible && activePanel()) panels.close()
-      if (!visible && selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
+      if (visible && selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
     })
   }
   const focusSession = () => {
@@ -207,11 +245,19 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
                   void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
                   return
                 }
+                const existing = selectedTerminal()
+                if (existing) {
+                  selectTerminalTab(existing.id)
+                  return
+                }
                 void sessions
                   .refresh(props.sessionID)
                   .then(async () => {
                     const terminal = sessions.get(props.sessionID).terminals.at(-1)
-                    if (terminal) return sessions.selectTerminal(props.sessionID, terminal.id)
+                    if (terminal) {
+                      selectTerminalTab(terminal.id)
+                      return
+                    }
                     await sessions.newTerminal(props.sessionID)
                   })
                   .catch(terminalError)
@@ -322,67 +368,98 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
           />
         </Show>
       </box>
-      <Show when={rightPane() === "terminal" || rightPane() === "panel" || (rightPane() === "sidebar" && wide())}>
+      <Show
+        when={
+          rightPane() === "terminal" ||
+          rightPane() === "panel" ||
+          (rightPane() === "sidebar" && (wide() || hasTerminals()))
+        }
+      >
         <box
           ref={(value: BoxRenderable) => (rightNode = value)}
           flexShrink={0}
+          flexDirection="column"
           width={
-            fullscreen() ? availableWidth() : rightPane() === "sidebar" ? SESSION_SIDEBAR_WIDTH : paneResize.size()
+            fullscreen()
+              ? availableWidth()
+              : rightPane() === "sidebar" && !showRightTabs()
+                ? SESSION_SIDEBAR_WIDTH
+                : paneResize.size()
           }
           minWidth={0}
           minHeight={0}
         >
-          <Show
-            when={rightPane() === "sidebar"}
-            fallback={
-              <Show
-                keyed
-                when={activePanel()}
-                fallback={
-                  <Show keyed when={selectedTerminal()?.id}>
-                    {(ptyID) => (
-                      <TerminalPane
-                        ptyID={ptyID}
-                        resizing={paneResize.resizing()}
-                        autoFocus={restoreTerminalFocus() || sessions.shouldFocus(ptyID)}
-                        onAutoFocus={() => {
-                          sessions.clearFocus(ptyID)
-                          setRestoreTerminalFocus(false)
-                        }}
-                        onFocusRequest={(value) => (focusTerminal = value)}
-                        onDisconnect={() => setRestoreTerminalFocus(true)}
-                      />
-                    )}
-                  </Show>
-                }
-              >
-                {(item) => (
-                  <PanelHost
-                    panel={item}
-                    width={fullscreen() ? availableWidth() : paneResize.size()}
-                    focused={activePane() === "right"}
-                    onFocus={focusRightPane}
-                    onTarget={(node) => {
-                      panelNode = node
-                      if (node) {
-                        focusRightPane()
-                        return
-                      }
-                      setActivePane("session")
-                    }}
-                  />
-                )}
-              </Show>
-            }
-          >
-            <Sidebar sessionID={props.sessionID} />
+          <Show when={showRightTabs()}>
+            <RightPaneTabs
+              activeTab={rightPane() === "terminal" ? "terminal" : "sidebar"}
+              activeTerminalID={selectedTerminal()?.id}
+              showSidebarTab={!isSubagent()}
+              objectives={objectives()}
+              terminals={sessionTerminals()}
+              onSelectSidebar={selectSidebarTab}
+              onSelectTerminal={selectTerminalTab}
+              onNewTerminal={createTerminalTab}
+            />
           </Show>
+          <box flexGrow={1} minWidth={0} minHeight={0}>
+            <Show
+              when={rightPane() === "sidebar"}
+              fallback={
+                <Show
+                  keyed
+                  when={activePanel()}
+                  fallback={
+                    <Show keyed when={selectedTerminal()?.id}>
+                      {(ptyID) => (
+                        <TerminalPane
+                          ptyID={ptyID}
+                          resizing={paneResize.resizing()}
+                          autoFocus={restoreTerminalFocus() || sessions.shouldFocus(ptyID)}
+                          onAutoFocus={() => {
+                            sessions.clearFocus(ptyID)
+                            setRestoreTerminalFocus(false)
+                          }}
+                          onFocusRequest={(value) => (focusTerminal = value)}
+                          onDisconnect={() => setRestoreTerminalFocus(true)}
+                        />
+                      )}
+                    </Show>
+                  }
+                >
+                  {(item) => (
+                    <PanelHost
+                      panel={item}
+                      width={fullscreen() ? availableWidth() : paneResize.size()}
+                      focused={activePane() === "right"}
+                      onFocus={focusRightPane}
+                      onTarget={(node) => {
+                        panelNode = node
+                        if (node) {
+                          focusRightPane()
+                          return
+                        }
+                        setActivePane("session")
+                      }}
+                    />
+                  )}
+                </Show>
+              }
+            >
+              <Sidebar sessionID={props.sessionID} width={showRightTabs() ? "100%" : SESSION_SIDEBAR_WIDTH} />
+            </Show>
+          </box>
         </box>
       </Show>
-      <Show when={!fullscreen() && (rightPane() === "terminal" || rightPane() === "panel") && availableWidth() >= 3}>
+      <Show
+        when={
+          !fullscreen() &&
+          (rightPane() === "terminal" || rightPane() === "panel" || (rightPane() === "sidebar" && showRightTabs())) &&
+          availableWidth() >= 3
+        }
+      >
         <PaneResizeHandle resize={paneResize} left={availableWidth() - paneResize.size() - 1} highlight="right" />
       </Show>
-      <Show when={rightPane() === "sidebar" && !wide()}>
+      <Show when={rightPane() === "sidebar" && !wide() && !hasTerminals()}>
         <box
           position="absolute"
           top={0}
