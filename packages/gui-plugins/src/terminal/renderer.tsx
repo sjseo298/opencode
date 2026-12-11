@@ -1,7 +1,6 @@
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
-import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import {
   Command,
   createKeyed,
@@ -15,7 +14,7 @@ import {
 } from "@opencode/plugin/gui"
 import type Terminal from "./index"
 import { terminalToggleCommand } from "./index"
-import { createTerminalModel, type TerminalSession } from "./model"
+import { AGY_TERMINAL_OPTIONS, createTerminalModel, type TerminalSession } from "./model"
 import { tabHidden, tabTargetable } from "./machine"
 import { terminalTabLabel } from "./title"
 import { TerminalTabLabel } from "./label"
@@ -69,6 +68,9 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
       if (!focused) terminal.cancelFocus()
     })
 
+  const createAgy = (session: SessionRef, terminal: TerminalSession) =>
+    create(session, terminal, AGY_TERMINAL_OPTIONS)
+
   ctx.add(BuiltinSlot, {
     at: "home.project.menu",
     render: (input) => (
@@ -84,6 +86,17 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
         >
           {ctx.t("location.open")}
         </Menu.Item>
+        <Menu.Item
+          disabled={input.busy}
+          onSelect={() => {
+            void input.openSession().then((session) => {
+              if (!session || ctx.signal.aborted) return
+              createAgy(session, model.load(session))
+            })
+          }}
+        >
+          {ctx.t("location.openAgy")}
+        </Menu.Item>
       </Show>
     ),
   })
@@ -95,6 +108,10 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
         <Menu.Item onSelect={() => create(input.session, model.load(input.session))}>
           <Icon name="terminal" class="text-v2-icon-icon-muted" />
           {ctx.t("location.open")}
+        </Menu.Item>
+        <Menu.Item onSelect={() => createAgy(input.session, model.load(input.session))}>
+          <Icon name="terminal" class="text-v2-icon-icon-muted" />
+          {ctx.t("location.openAgy")}
         </Menu.Item>
       </Show>
     ),
@@ -151,11 +168,7 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
       run() {
         const target = current()
 
-        if (target)
-          create(target.session, target.terminal, {
-            title: AGY_TERMINAL_TITLE,
-            initialInput: `${AGY_TERMINAL_COMMAND}\r`,
-          })
+        if (target) createAgy(target.session, target.terminal)
       },
     }),
   )
@@ -214,6 +227,23 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
         const target = current()
 
         if (target) create(target.session, target.terminal)
+      },
+    }
+  })
+
+  ctx.add(MenuItem, (): MenuItem | undefined => {
+    if (!enabled()) return
+
+    return {
+      menu: "session.panel",
+      id: "agy",
+      title: ctx.t("tab.agy"),
+      icon: "terminal",
+      order: 21,
+      run() {
+        const target = current()
+
+        if (target) createAgy(target.session, target.terminal)
       },
     }
   })

@@ -7,6 +7,7 @@ import {
   isPtyNotFoundError,
   isServiceUnavailableError,
 } from "@opencode/client"
+import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import type { Layout, Persisted, ServerRef, SessionRef, Storage, Toasts } from "@opencode/plugin/gui"
 import { createDispatch } from "./dispatch"
 import { defaultTitle, titleNumber } from "./title"
@@ -41,6 +42,12 @@ const Selected = Schema.Struct({ id: Schema.optional(Schema.String) })
 export type TerminalModel = ReturnType<typeof createTerminalModel>
 
 export type TerminalSession = ReturnType<TerminalModel["load"]>
+
+/** Shared launch options for opening an Antigravity (`agy`) terminal with TUI parity. */
+export const AGY_TERMINAL_OPTIONS = {
+  title: AGY_TERMINAL_TITLE,
+  initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+} as const
 
 const PANELS = "#terminal-panel, #review-panel"
 

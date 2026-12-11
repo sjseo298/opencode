@@ -5,7 +5,9 @@ import type { Layout, ServerRef, SessionRef, Storage, ToastOptions } from "@open
 import { PtyFeatureUnsupportedError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { AGY_TERMINAL_COMMAND, AGY_TERMINAL_TITLE } from "@opencode/schema/persistent-pty"
 import { TERMINAL_REQUEST_TIMEOUT_MS } from "./machine"
-import { createTerminalModel } from "./model"
+import { AGY_TERMINAL_OPTIONS, createTerminalModel } from "./model"
+import en from "./i18n/en"
+import es from "./i18n/es"
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -836,6 +838,34 @@ describe("terminal model", () => {
       await flush()
 
       expect(terminal.takeInitialInput(id)).toBeUndefined()
+    })
+
+    test("shared AGY_TERMINAL_OPTIONS matches TUI title/command contract and i18n labels exist in en/es", async () => {
+      expect(AGY_TERMINAL_OPTIONS).toEqual({
+        title: AGY_TERMINAL_TITLE,
+        initialInput: `${AGY_TERMINAL_COMMAND}\r`,
+      })
+      expect(en["tab.agy"]).toBeTruthy()
+      expect(es["tab.agy"]).toBeTruthy()
+      expect(en["location.openAgy"]).toBeTruthy()
+      expect(es["location.openAgy"]).toBeTruthy()
+      expect(en["tab.agy"]).not.toBe(en["tab.title"])
+      expect(es["tab.agy"]).not.toBe(es["tab.title"])
+      expect(en["location.openAgy"]).not.toBe(en["location.open"])
+      expect(es["location.openAgy"]).not.toBe(es["location.open"])
+
+      const server = fakeServer()
+      const { model, session } = setup(server)
+      const terminal = model.load(session)
+      await flush()
+
+      const id = (await terminal.new(AGY_TERMINAL_OPTIONS))!
+      await flush()
+
+      expect(server.calls.create).toEqual([
+        { sessionID: "ses_1", args: [], cwd: "/repo", title: AGY_TERMINAL_TITLE, env: {} },
+      ])
+      expect(terminal.takeInitialInput(id)).toBe(`${AGY_TERMINAL_COMMAND}\r`)
     })
   })
 })
