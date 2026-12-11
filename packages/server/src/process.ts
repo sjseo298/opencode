@@ -4,6 +4,7 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { AlibabaOAuthBridge } from "@opencode/core/plugin/builtin/alibaba-oauth-bridge"
 import { GeminiRules } from "@opencode/core/antigravity/gemini-rules"
+import { UnwantedSkills } from "@opencode/core/antigravity/unwanted-skills"
 import { Bus } from "@opencode/core/bus"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
@@ -62,11 +63,21 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
 ) {
   const password = options.password
   if (!password) return yield* Effect.fail(new Error("Missing server password"))
-  // The canonical Antigravity rules ride with the build; keep the machine copies in sync on every real boot.
-  if (!options.simulation)
-    yield* Effect.promise(() => GeminiRules.sync()).pipe(
+  // The canonical Antigravity rules ride with the build; keep the machine copies in sync on every real boot,
+  // and prune unwanted third-party skills (e.g. Alibaba `bl` `bailian*` symlinks) re-injected between boots.
+  if (!options.simulation) {
+    yield* Effect.tryPromise(() => GeminiRules.sync()).pipe(
       Effect.catch((cause) => Effect.logWarning("failed to sync canonical GEMINI.md rules", { cause })),
     )
+    yield* Effect.tryPromise(() => UnwantedSkills.prune()).pipe(
+      Effect.tap((result) =>
+        result.removed.length > 0
+          ? Effect.logInfo("pruned unwanted skills on startup", { removed: result.removed })
+          : Effect.void,
+      ),
+      Effect.catch((cause) => Effect.logWarning("failed to prune unwanted skills", { cause })),
+    )
+  }
   const hostname = options.hostname ?? "127.0.0.1"
   const port = Option.fromNullishOr(options.port)
   const shutdown = yield* Latch.make()
