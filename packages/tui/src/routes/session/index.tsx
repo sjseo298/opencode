@@ -61,11 +61,11 @@ import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
-import { DialogConfirm } from "../../ui/dialog-confirm"
 import { DialogPrompt } from "../../ui/dialog-prompt"
 import { clickedLink } from "../../ui/link"
 import { DialogSelect } from "../../ui/dialog-select"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
+import { DialogSessionDelete } from "../../component/dialog-session-delete"
 import { TodoItem } from "../../component/todo-item"
 import { DialogImagePreview } from "../../component/dialog-image-preview"
 import { createMediaSource } from "../../component/media-source"
@@ -1280,35 +1280,7 @@ export function Session(props: {
       group: "Session",
       suggested: true,
       slash: { name: "delete", aliases: ["session.delete"] },
-      run: () => {
-        const sessionID = route.sessionID
-        const current = session()
-        const name = current?.title ?? sessionID
-        dialog.replace(
-          () => (
-            <DialogConfirm
-              title="Delete session"
-              message={`Are you sure you want to delete "${name}"? This will stop execution and remove the session.`}
-              label={{
-                confirm: "delete",
-                cancel: "cancel",
-              }}
-              onConfirm={() => {
-                void client.api.session
-                  .remove({ sessionID })
-                  .catch((error) => {
-                    toast.show({
-                      variant: "error",
-                      message: `Failed to delete session: ${errorMessage(error)}`,
-                    })
-                  })
-              }}
-            />
-          ),
-          undefined,
-          { size: "medium" },
-        )
-      },
+      run: () => DialogSessionDelete.show(dialog, route.sessionID, session()?.title ?? route.sessionID),
     },
     {
       title: "Rename session",

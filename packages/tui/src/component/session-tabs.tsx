@@ -49,6 +49,7 @@ import { marqueeCycleWidth, marqueeOverflows, marqueeTextParts } from "../util/m
 import { useDialog } from "../ui/dialog"
 import { useToast } from "../ui/toast"
 import { DialogSessionRename } from "./dialog-session-rename"
+import { DialogSessionDelete } from "./dialog-session-delete"
 import { Keymap } from "../context/keymap"
 import "./spinner-renderable"
 import { SPINNER_FRAMES } from "./spinner-frames"
@@ -116,6 +117,7 @@ export type SessionTabsController = Pick<ContextController, "tabs" | "current" |
   reopen?: ContextController["reopen"]
   detail?: (sessionID: string) => string | undefined
   rename?: (sessionID: string) => void
+  delete?: (sessionID: string) => void
   search?: () => void
   status(sessionID: string): SessionTabsStatus
 }
@@ -403,6 +405,11 @@ function TabContextMenu(props: { state: TabContextMenuState; tabs: SessionTabsCo
                   .catch(toast.error),
             },
             { title: "Close", run: () => props.tabs.close(sessionID) },
+            {
+              title: "Delete",
+              run: () =>
+                props.tabs.delete ? props.tabs.delete(sessionID) : DialogSessionDelete.show(dialog, sessionID, title),
+            },
           ]
         : []),
       ...(!sessionID && props.tabs.reopen
@@ -901,7 +908,7 @@ function VerticalSessionTabs(props: {
                         x: event.x,
                         y: event.y,
                         sessionID: tab.sessionID,
-                        title: tab.title,
+                        title: title(),
                       })
                       event.preventDefault()
                       event.stopPropagation()
@@ -1657,7 +1664,7 @@ function HorizontalSessionTabs(props: {
                     x: event.x,
                     y: event.y,
                     sessionID: tab === NEW_SESSION_TAB ? undefined : tab.sessionID,
-                    title: tab === NEW_SESSION_TAB ? undefined : tab.title,
+                    title: tab === NEW_SESSION_TAB ? undefined : title(),
                   })
                   event.preventDefault()
                   event.stopPropagation()

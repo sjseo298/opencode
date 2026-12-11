@@ -14,6 +14,7 @@ import {
 import { closeSessionTab, cycleSessionTab, moveSessionTab } from "../../../context/session-tabs-model"
 import { StoryFooter } from "./footer"
 import { DialogPrompt } from "../../../ui/dialog-prompt"
+import { DialogConfirm } from "../../../ui/dialog-confirm"
 import { useDialog } from "../../../ui/dialog"
 import { DialogSelect } from "../../../ui/dialog-select"
 import {
@@ -174,6 +175,16 @@ function SessionTabsStory(props: { context: Plugin.Context }) {
             setTabStore("items", (tab) => tab.sessionID === sessionID, "title", title.trim())
             dialog.clear()
           }}
+        />
+      ))
+    },
+    delete(sessionID: string) {
+      dialog.replace(() => (
+        <DialogConfirm
+          title="Delete fixture tab"
+          message="Are you sure you want to delete this fixture tab?"
+          label={{ confirm: "delete", cancel: "cancel" }}
+          onConfirm={() => controller.close(sessionID)}
         />
       ))
     },
