@@ -82,6 +82,7 @@ async function flush() {
 function makeContext(input: {
   tokenPlan?: () => Promise<unknown>
   usage?: () => Promise<unknown>
+  copilot?: () => Promise<unknown>
   refresh?: (args: { sessionID: string }) => Promise<unknown>
   session?: (sessionID: string) => unknown
 }): Context {
@@ -98,12 +99,14 @@ function makeContext(input: {
       rpc: (def: { id: string }) =>
         def.id === "agy.usage"
           ? { usage: async () => (input.usage ? input.usage() : healthyAgy) }
-          : def.id === "subscription.quota"
-            ? {
-                refresh: async (args: { sessionID: string }) =>
-                  input.refresh ? input.refresh(args) : { alibaba: healthyAlibaba, agy: healthyAgy },
-              }
-            : { tokenPlan: async () => (input.tokenPlan ? input.tokenPlan() : healthyAlibaba) },
+          : def.id === "copilot.usage"
+            ? { usage: async () => (input.copilot ? input.copilot() : undefined) }
+            : def.id === "subscription.quota"
+              ? {
+                  refresh: async (args: { sessionID: string }) =>
+                    input.refresh ? input.refresh(args) : { alibaba: healthyAlibaba, agy: healthyAgy },
+                }
+              : { tokenPlan: async () => (input.tokenPlan ? input.tokenPlan() : healthyAlibaba) },
     },
   } as unknown as Context
 }

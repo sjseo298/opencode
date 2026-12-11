@@ -24,6 +24,7 @@ export * as SubscriptionQuotaPlugin from "./subscription-quota.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsageRpc } from "@opencode/schema/agy-usage"
+import { CopilotUsageRpc } from "@opencode/schema/copilot-usage"
 import { Session } from "@opencode/schema/session"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Effect, Option } from "effect"
@@ -48,6 +49,7 @@ export const Plugin = define({
         [
           optionalRead(ctx.rpc(AlibabaUsageRpc).tokenPlan({ refresh: true })),
           optionalRead(ctx.rpc(AgyUsageRpc).usage({ refresh: true })),
+          optionalRead(ctx.rpc(CopilotUsageRpc).usage({ refresh: true })),
         ],
         { concurrency: "unbounded" },
       )
@@ -59,20 +61,22 @@ export const Plugin = define({
       const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
       if (!session || session.parentID) {
         if (phase !== "refresh") return {}
-        const [alibaba, agy] = yield* readProviders()
+        const [alibaba, agy, copilot] = yield* readProviders()
         return {
           ...(alibaba ? { alibaba } : {}),
           ...(agy ? { agy } : {}),
+          ...(copilot ? { copilot } : {}),
         }
       }
 
-      const [alibaba, agy] = yield* readProviders()
+      const [alibaba, agy, copilot] = yield* readProviders()
       const existing = SubscriptionQuota.normalize(session.metadata?.subscriptionQuota)
       const next = SubscriptionQuota.capture({
         existing,
         phase,
         ...(alibaba ? { alibaba } : {}),
         ...(agy ? { agy } : {}),
+        ...(copilot ? { copilot } : {}),
       })
 
       if (next) {
@@ -91,6 +95,7 @@ export const Plugin = define({
       return {
         ...(alibaba ? { alibaba } : {}),
         ...(agy ? { agy } : {}),
+        ...(copilot ? { copilot } : {}),
         ...(quota ? { quota } : {}),
       }
     })

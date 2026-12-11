@@ -224,3 +224,29 @@ test("consumption past a provider reset clamps to +100%", () => {
   expect(badges?.alibaba).toBe("+100%")
   expect(badges?.groups).toEqual([{ name: "Gemini Models", weekly: "+100%" }])
 })
+
+test("copilot session delta and fetchSubscriptions isolation work alongside alibaba and agy", async () => {
+  const badges = sessionQuotaBadges({
+    subscriptionQuota: {
+      version: SubscriptionQuota.VERSION,
+      updatedAt: NOW,
+      copilot: tracker(2.5),
+    },
+  })
+
+  expect(badges?.copilot).toBe("+2.50%")
+
+  const loaded = await fetchSubscriptions({
+    refresh: true,
+    tokenPlan: async () => tokenPlan(),
+    usage: async () => ({ ok: true, groups: [], checkedAt: NOW }),
+    copilot: async () => {
+      throw new Error("copilot offline")
+    },
+  })
+
+  expect(loaded.alibaba?.ok).toBe(true)
+  expect(loaded.agy?.ok).toBe(true)
+  expect(loaded.copilot).toBeUndefined()
+  expect(loaded.copilotError).toBe("copilot offline")
+})

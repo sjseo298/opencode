@@ -2,6 +2,7 @@ import { createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { AGY_USAGE_AUTH_HINT, AgyUsageRpc, summarizeGroup } from "@opencode/schema/agy-usage"
 import { AlibabaUsageRpc, computeBudgetBreakdown, formatQuotaPercent } from "@opencode/schema/alibaba-usage"
+import { COPILOT_USAGE_AUTH_HINT, CopilotUsage, CopilotUsageRpc } from "@opencode/schema/copilot-usage"
 import { SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Button } from "@opencode/ui/button"
 import { Loader } from "@opencode/ui/loader"
@@ -101,10 +102,11 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
 
           if (controller.signal.aborted || gen !== generation) return
 
-          if (refreshed && (refreshed.alibaba || refreshed.agy)) {
+          if (refreshed && (refreshed.alibaba || refreshed.agy || refreshed.copilot)) {
             const loaded: LoadedSubscriptions = {
               alibaba: refreshed.alibaba,
               agy: refreshed.agy,
+              copilot: refreshed.copilot,
             }
 
             setState({
@@ -125,6 +127,8 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
               .tokenPlan({ refresh: value }, { location: { directory }, signal: controller.signal }),
           usage: (value) =>
             client.rpc(AgyUsageRpc).usage({ refresh: value }, { location: { directory }, signal: controller.signal }),
+          copilot: (value) =>
+            client.rpc(CopilotUsageRpc).usage({ refresh: value }, { location: { directory }, signal: controller.signal }),
         })
 
         if (controller.signal.aborted || gen !== generation) return
@@ -203,6 +207,7 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
           >
             <QuotaSummaryTable loaded={state.loaded} now={state.now} session={quota()} />
             <AlibabaStatusCard loaded={state.loaded} />
+            <CopilotStatusCard loaded={state.loaded} />
             <AgyStatusCard loaded={state.loaded} />
           </Show>
         </Show>
@@ -236,6 +241,7 @@ function SourceLine(props: { tone: "danger" | "warning"; text: string }) {
 interface QuotaRow {
   readonly id: string
   readonly label: string
+  readonly sublabel?: string
   readonly usedPercent: number
   readonly usedText: string
   readonly usedTone: Exclude<Tone, "neutral">
@@ -275,6 +281,43 @@ function QuotaSummaryTable(props: { loaded?: LoadedSubscriptions; now: number; s
         targetTone,
         resetText: budget ? budget.cycle.countdownLabel : "—",
       })
+    }
+
+    const copilot = props.loaded?.copilot
+
+    if (!props.loaded?.copilotError && copilot?.ok && copilot.quota) {
+      if (copilot.quota.unlimited) {
+        rows.push({
+          id: "copilot-monthly",
+          label: ctx.t("table.copilotMonthly"),
+          usedPercent: 0,
+          usedText: ctx.t("copilot.unlimited"),
+          usedTone: "success",
+          sessionText: "—",
+          targetText: "—",
+          targetTone: "neutral",
+          resetText: "—",
+        })
+      }
+
+      if (!copilot.quota.unlimited) {
+        const budget = CopilotUsage.computeBudget(copilot, props.now)
+        const usedTone = budget ? healthTone(budget.health) : "success"
+        const targetTone: Tone = !budget ? "neutral" : budget.dailyAvailablePercent <= 0 ? "warning" : "success"
+
+        rows.push({
+          id: "copilot-monthly",
+          label: ctx.t("table.copilotMonthly"),
+          sublabel: CopilotUsage.formatCreditsSummary(copilot),
+          usedPercent: Math.min(100, Math.max(0, copilot.quota.percentUsed)),
+          usedText: formatQuotaPercent(copilot.quota.percentUsed),
+          usedTone,
+          sessionText: props.session?.copilot ?? "—",
+          targetText: budget ? `${formatQuotaPercent(budget.dailyAvailablePercent)}/d` : "—",
+          targetTone,
+          resetText: budget ? budget.cycle.countdownLabel : "—",
+        })
+      }
     }
 
     const agy = props.loaded?.agy
@@ -371,6 +414,9 @@ function QuotaSummaryTable(props: { loaded?: LoadedSubscriptions; now: number; s
                     <td class="px-3 py-2 text-text-base" dir="auto">
                       <div class="flex flex-col gap-1">
                         <span class="truncate font-medium">{row.label}</span>
+                        <Show when={row.sublabel}>
+                          {(sub) => <span class="truncate text-[11px] text-text-muted">{sub()}</span>}
+                        </Show>
                         <div class="h-1 w-24 overflow-hidden rounded-full bg-surface-raised-base">
                           <div
                             class={`h-full rounded-full ${barFillClass[row.usedTone]}`}
@@ -446,6 +492,47 @@ function AlibabaStatusCard(props: { loaded?: LoadedSubscriptions }) {
               {ctx.t("alibaba.signInAction")}
             </Button>
           </Show>
+        </Show>
+      </div>
+    </Show>
+  )
+}
+
+function CopilotStatusCard(props: { loaded?: LoadedSubscriptions }) {
+  const ctx = usePlugin<typeof definition>()
+
+  const status = createMemo(() => {
+    if (props.loaded?.copilotError) return "rpc-error"
+    const result = props.loaded?.copilot
+
+    if (!result) return "ok"
+
+    if (!result.ok) return result.needsAuth ? "auth" : "failed"
+
+    return result.quota ? "ok" : "empty"
+  })
+
+  return (
+    <Show when={status() !== "ok"}>
+      <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5">
+        <div class="flex min-w-0 items-center gap-2 text-12-medium text-text-base">
+          <ProviderIcon id="github-copilot" class="!size-4 shrink-0 text-v2-icon-icon-base" aria-hidden="true" />
+          <span class="truncate" dir="auto">{ctx.t("copilot.heading")}</span>
+        </div>
+        <Show when={status() === "rpc-error"}>
+          <SourceLine tone="danger" text={`copilot: ${firstLine(props.loaded?.copilotError ?? "") ?? ctx.t("unavailable")}`} />
+        </Show>
+        <Show when={status() === "failed"}>
+          <SourceLine tone="danger" text={`copilot: ${firstLine(props.loaded?.copilot?.error ?? "") ?? ctx.t("unavailable")}`} />
+        </Show>
+        <Show when={status() === "auth"}>
+          <SourceLine tone="warning" text={ctx.t("copilot.signIn")} />
+          <span class="text-12-regular text-text-muted" dir="auto">
+            {props.loaded?.copilot?.hint ?? COPILOT_USAGE_AUTH_HINT}
+          </span>
+        </Show>
+        <Show when={status() === "empty"}>
+          <span class="text-12-regular text-text-muted">{ctx.t("copilot.noQuota")}</span>
         </Show>
       </div>
     </Show>

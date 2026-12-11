@@ -183,3 +183,46 @@ test("loadSubscriptions fetches concurrently and isolates a rejected section", a
   expect(agyRejects.agyError).toBe("agy process crashed")
   expect(agyRejects.alibabaError).toBeUndefined()
 })
+
+test("subscriptions view renders GitHub Copilot credits, percent used, and monthly reset", async () => {
+  const copilot = {
+    ok: true,
+    login: "octocat",
+    plan: "pro_plus",
+    tokenBasedBilling: true,
+    resetAt: NOW + 15 * DAY,
+    checkedAt: NOW,
+    quota: {
+      entitlement: 300,
+      used: 90,
+      remaining: 210,
+      percentUsed: 30,
+      percentRemaining: 70,
+      unlimited: false,
+      overage: 0,
+      overagePermitted: false,
+    },
+  }
+  const app = await testRender(
+    () => (
+      <SubscriptionsView
+        theme={theme}
+        loading={false}
+        now={NOW}
+        data={{ alibaba: healthyAlibaba, agy: healthyAgy, copilot }}
+      />
+    ),
+    { width: 120, height: 42 },
+  )
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("GitHub Copilot")
+    expect(frame).toContain("30.00% used")
+    expect(frame).toContain("90 / 300 cr")
+    expect(frame).toContain("AI credits")
+    expect(frame).toContain("pro_plus")
+  } finally {
+    app.renderer.destroy()
+  }
+})

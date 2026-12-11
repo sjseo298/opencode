@@ -3,6 +3,7 @@ export * as SubscriptionQuota from "./subscription-quota.js"
 import { Option, Schema } from "effect"
 import { AlibabaUsage } from "./alibaba-usage.js"
 import { AgyUsage } from "./agy-usage.js"
+import { CopilotUsage } from "./copilot-usage.js"
 import { Rpc } from "./rpc.js"
 import { optional } from "./schema.js"
 
@@ -74,6 +75,7 @@ export const InfoSchema = Schema.Struct({
   updatedAt: Schema.Number,
   alibaba: optional(TrackerSchema),
   agy: optional(Schema.Record(Schema.String, GroupTrackersSchema)),
+  copilot: optional(TrackerSchema),
 }).annotate({ identifier: "SubscriptionQuota.Info" })
 
 export type Info = typeof InfoSchema.Type
@@ -129,6 +131,16 @@ export function fromAgyResult(result: AgyUsage.Result): Array<{ group: string; w
       return [{ group: group.name, window, reading }]
     }),
   )
+}
+
+/** Converts a GitHub Copilot RPC result into a trackable reading, or undefined when unusable/unlimited. */
+export function fromCopilotResult(result: CopilotUsage.Result): Reading | undefined {
+  if (!result.ok || !result.quota || result.quota.unlimited) return undefined
+  return {
+    usedPercent: clampPercent(result.quota.percentUsed),
+    checkedAt: result.checkedAt,
+    ...(result.resetAt !== undefined ? { resetAt: result.resetAt } : {}),
+  }
 }
 
 /** Ignore small provider clock/rounding jitter in `resetAt` when detecting a new cycle. */
@@ -202,22 +214,27 @@ export interface CaptureInput {
   phase: CapturePhase
   alibaba?: AlibabaUsage.TokenPlan
   agy?: AgyUsage.Result
+  copilot?: CopilotUsage.Result
 }
 
 /**
  * Produces the next durable `subscriptionQuota` value from the RPC readings collected at a
- * span boundary. Returns undefined when no usable reading arrived (both providers failed),
+ * span boundary. Returns undefined when no usable reading arrived (all providers failed),
  * so the caller never writes nor bumps metadata without new facts. Entities without a
  * fresh reading keep their stored tracker untouched.
  */
 export function capture(input: CaptureInput): Info | undefined {
   const alibabaReading = input.alibaba ? fromTokenPlan(input.alibaba) : undefined
   const agyReadings = input.agy ? fromAgyResult(input.agy) : []
-  if (!alibabaReading && agyReadings.length === 0) return undefined
+  const copilotReading = input.copilot ? fromCopilotResult(input.copilot) : undefined
+  if (!alibabaReading && agyReadings.length === 0 && !copilotReading) return undefined
 
   const current = input.existing
   let alibaba = current?.alibaba
   if (alibabaReading) alibaba = observeTracker(alibaba, alibabaReading, input.phase)
+
+  let copilot = current?.copilot
+  if (copilotReading) copilot = observeTracker(copilot, copilotReading, input.phase)
 
   const agy = { ...current?.agy }
   for (const entry of agyReadings) {
@@ -228,6 +245,7 @@ export function capture(input: CaptureInput): Info | undefined {
   const updatedAt = Math.max(
     current?.updatedAt ?? 0,
     alibabaReading?.checkedAt ?? 0,
+    copilotReading?.checkedAt ?? 0,
     ...agyReadings.map((entry) => entry.reading.checkedAt),
   )
   return {
@@ -235,6 +253,7 @@ export function capture(input: CaptureInput): Info | undefined {
     updatedAt,
     ...(alibaba ? { alibaba } : {}),
     ...(Object.keys(agy).length > 0 ? { agy } : {}),
+    ...(copilot ? { copilot } : {}),
   }
 }
 
@@ -259,6 +278,7 @@ export interface GroupSummary {
 
 export interface Summary {
   readonly alibaba?: TrackerSummary
+  readonly copilot?: TrackerSummary
   readonly groups: ReadonlyArray<GroupSummary>
 }
 
@@ -272,6 +292,7 @@ export function summarize(info: Info | undefined): Summary | undefined {
   }))
   return {
     ...(info.alibaba ? { alibaba: summarizeTracker(info.alibaba) } : {}),
+    ...(info.copilot ? { copilot: summarizeTracker(info.copilot) } : {}),
     groups,
   }
 }
@@ -311,6 +332,7 @@ export type RefreshInput = typeof RefreshInputSchema.Type
 export const RefreshResultSchema = Schema.Struct({
   alibaba: optional(AlibabaUsage.TokenPlanSchema),
   agy: optional(AgyUsage.ResultSchema),
+  copilot: optional(CopilotUsage.ResultSchema),
   quota: optional(InfoSchema),
 }).annotate({ identifier: "SubscriptionQuota.RefreshResult" })
 

@@ -1,6 +1,7 @@
 import type { ConfigEntry, SessionInfo } from "@opencode/client"
 import type { AgyQuotaHealth, AgyQuotaPace, AgyUsage } from "@opencode/schema/agy-usage"
 import type { AlibabaUsage, QuotaHealth } from "@opencode/schema/alibaba-usage"
+import type { CopilotUsage } from "@opencode/schema/copilot-usage"
 import { SubscriptionQuota } from "@opencode/schema/subscription-quota"
 import type { MountedSession } from "@opencode/plugin/gui"
 
@@ -18,26 +19,38 @@ export const TICK_MS = 60_000
 export interface LoadedSubscriptions {
   readonly alibaba?: AlibabaUsage.TokenPlan
   readonly agy?: AgyUsage.Result
+  readonly copilot?: CopilotUsage.Result
   readonly alibabaError?: string
   readonly agyError?: string
+  readonly copilotError?: string
 }
 
 /**
- * Fetches both sources concurrently and isolates failures: a rejection (or a non-`Error` wire payload) is kept as
- * that source's error string without affecting the other one's result.
+ * Fetches all sources concurrently and isolates failures: a rejection (or a non-`Error` wire payload) is kept as
+ * that source's error string without affecting the other sources' results.
  */
 export async function fetchSubscriptions(input: {
   readonly tokenPlan: (refresh: boolean) => Promise<AlibabaUsage.TokenPlan>
   readonly usage: (refresh: boolean) => Promise<AgyUsage.Result>
+  readonly copilot?: (refresh: boolean) => Promise<CopilotUsage.Result>
   readonly refresh?: boolean
 }): Promise<LoadedSubscriptions> {
   const refresh = input.refresh ?? false
 
-  const [alibaba, agy] = await Promise.allSettled([input.tokenPlan(refresh), input.usage(refresh)])
+  const [alibaba, agy, copilot] = await Promise.allSettled([
+    input.tokenPlan(refresh),
+    input.usage(refresh),
+    input.copilot ? input.copilot(refresh) : Promise.resolve(undefined),
+  ])
 
   return {
     ...(alibaba.status === "fulfilled" ? { alibaba: alibaba.value } : { alibabaError: errorMessage(alibaba.reason) }),
     ...(agy.status === "fulfilled" ? { agy: agy.value } : { agyError: errorMessage(agy.reason) }),
+    ...(copilot.status === "fulfilled"
+      ? copilot.value
+        ? { copilot: copilot.value }
+        : {}
+      : { copilotError: errorMessage(copilot.reason) }),
   }
 }
 
@@ -110,6 +123,7 @@ export interface SessionGroupBadge {
 /** The panel's compact `+X%` session-consumed badge texts, ready to render without further math. */
 export interface SessionQuotaBadges {
   readonly alibaba?: string
+  readonly copilot?: string
   readonly groups: readonly SessionGroupBadge[]
 }
 
@@ -125,6 +139,7 @@ export function sessionQuotaBadges(metadata: SessionInfo["metadata"]): SessionQu
 
   return {
     alibaba: summary.alibaba ? SubscriptionQuota.formatDelta(summary.alibaba) : undefined,
+    copilot: summary.copilot ? SubscriptionQuota.formatDelta(summary.copilot) : undefined,
     groups: summary.groups.map(groupBadge),
   }
 }

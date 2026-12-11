@@ -139,6 +139,7 @@ import { fromPromise } from "./promise.js"
 import {
   AlibabaUsagePlugin,
   AgyUsagePlugin,
+  CopilotUsagePlugin,
   SubscriptionQuotaPlugin,
   HierarchicalObjectivesPlugin,
   CompactionTodoPlugin,
@@ -239,6 +240,7 @@ const pre = [
   GoalPlugin.Plugin,
   AlibabaUsagePlugin.Plugin,
   AgyUsagePlugin.Plugin,
+  CopilotUsagePlugin.Plugin,
   SubscriptionQuotaPlugin.Plugin,
   SkillPlugin.Plugin,
   VcsHgPlugin.Plugin,

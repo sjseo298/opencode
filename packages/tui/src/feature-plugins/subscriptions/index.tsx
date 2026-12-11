@@ -14,6 +14,7 @@ import {
   type AlibabaUsage,
   type QuotaHealth,
 } from "@opencode/schema/alibaba-usage"
+import { CopilotUsage, CopilotUsageRpc, COPILOT_USAGE_AUTH_HINT } from "@opencode/schema/copilot-usage"
 import { RGBA, TextAttributes } from "@opentui/core"
 import { createSignal, For, onMount, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
@@ -45,22 +46,29 @@ interface ButtonAction {
 interface LoadedSubscriptions {
   readonly alibaba?: AlibabaUsage.TokenPlan
   readonly agy?: AgyUsage.Result
+  readonly copilot?: CopilotUsage.Result
   readonly alibabaError?: string
   readonly agyError?: string
+  readonly copilotError?: string
 }
 
 /**
- * Fetches both subscriptions concurrently and isolates failures: an RPC that
+ * Fetches all subscriptions concurrently and isolates failures: an RPC that
  * rejects (or throws a non-Error wire payload) is captured as a per-section
- * error string without affecting the other section's result.
+ * error string without affecting the other sections' results.
  */
 export async function loadSubscriptions(input: {
   readonly tokenPlan: (refresh: boolean) => Promise<AlibabaUsage.TokenPlan>
   readonly usage: (refresh: boolean) => Promise<AgyUsage.Result>
+  readonly copilot?: (refresh: boolean) => Promise<CopilotUsage.Result>
   readonly refresh?: boolean
 }): Promise<LoadedSubscriptions> {
   const refresh = input.refresh ?? false
-  const [alibaba, agy] = await Promise.allSettled([input.tokenPlan(refresh), input.usage(refresh)])
+  const [alibaba, agy, copilot] = await Promise.allSettled([
+    input.tokenPlan(refresh),
+    input.usage(refresh),
+    input.copilot ? input.copilot(refresh) : Promise.resolve(undefined),
+  ])
   const message = (error: unknown) =>
     error instanceof Error ? error.message : typeof error === "object" && error && "message" in error
       ? String((error as { message: unknown }).message)
@@ -68,6 +76,11 @@ export async function loadSubscriptions(input: {
   return {
     ...(alibaba.status === "fulfilled" ? { alibaba: alibaba.value } : { alibabaError: message(alibaba.reason) }),
     ...(agy.status === "fulfilled" ? { agy: agy.value } : { agyError: message(agy.reason) }),
+    ...(copilot.status === "fulfilled"
+      ? copilot.value
+        ? { copilot: copilot.value }
+        : {}
+      : { copilotError: message(copilot.reason) }),
   }
 }
 
@@ -300,6 +313,96 @@ function AgySection(props: { theme: QuotaSurface; result?: AgyUsage.Result; erro
   )
 }
 
+function CopilotSection(props: { theme: QuotaSurface; result?: CopilotUsage.Result; error?: string; now: number }) {
+  const theme = () => props.theme
+  const budget = () => (props.result ? CopilotUsage.computeBudget(props.result, props.now) : undefined)
+  const monthlyBar = () => {
+    const remaining = props.result?.ok && props.result.quota ? props.result.quota.percentRemaining : 0
+    return bar(remaining, theme().text.feedback.success.base, theme().text.muted)
+  }
+  return (
+    <box flexDirection="column" gap={0}>
+      <box flexDirection="row" justifyContent="space-between">
+        <text fg={theme().text.base} attributes={TextAttributes.BOLD}>
+          GitHub Copilot · Monthly
+          <Show when={budget()}>
+            {(b) => <span style={{ fg: toneColor(theme(), healthBadge(b().health).tone) }}> {"["}{healthBadge(b().health).label}{"]"}</span>}
+          </Show>
+        </text>
+        <Show when={props.result?.ok && (props.result?.plan || props.result?.login)}>
+          <text fg={theme().text.muted}>{[props.result?.plan, props.result?.login].filter(Boolean).join(" · ")}</text>
+        </Show>
+      </box>
+
+      <Show when={props.error}>
+        {(err) => <text fg={theme().text.feedback.error.base}>{err()}</text>}
+      </Show>
+
+      <Show when={!props.error && props.result}>
+        {(result) => (
+          <Show
+            when={result().ok}
+            fallback={
+              <box flexDirection="column" gap={0}>
+                <Show when={result().needsAuth}>
+                  <text fg={theme().text.feedback.warning.base}>GitHub Copilot is not connected.</text>
+                  <text fg={theme().text.muted} wrapMode="word">
+                    {result().hint ?? COPILOT_USAGE_AUTH_HINT}
+                  </text>
+                </Show>
+                <Show when={!result().needsAuth}>
+                  <text fg={theme().text.feedback.error.base}>{result().error ?? "GitHub Copilot usage failed."}</text>
+                </Show>
+              </box>
+            }
+          >
+            <Show
+              when={result().quota}
+              fallback={<text fg={theme().text.muted}>No quota reported.</text>}
+            >
+              {(quota) => (
+                <Show
+                  when={!quota().unlimited}
+                  fallback={<text fg={theme().text.feedback.success.base}>Unlimited ({CopilotUsage.billingLabel(result())})</text>}
+                >
+                  <box flexDirection="row" gap={1}>
+                    <text fg={monthlyBar().color}>{monthlyBar().filled}</text>
+                    <text fg={monthlyBar().emptyColor}>{monthlyBar().empty}</text>
+                    <text fg={theme().text.base} attributes={TextAttributes.BOLD}>
+                      {formatQuotaPercent(quota().percentUsed)} used
+                    </text>
+                    <text fg={theme().text.muted}>({formatQuotaPercent(quota().percentRemaining)} left)</text>
+                  </box>
+                  <text fg={theme().text.base}>
+                    {CopilotUsage.formatCreditsSummary(result())} ({CopilotUsage.billingLabel(result())})
+                    <Show when={quota().overage > 0}>
+                      <span> · overage {CopilotUsage.formatAmount(quota().overage)}</span>
+                    </Show>
+                  </text>
+                  <Show when={budget()}>
+                    {(b) => (
+                      <box flexDirection="column" gap={0}>
+                        <text fg={theme().text.base}>
+                          Available today: <b>{formatQuotaPercent(b().dailyAvailablePercent)}</b> · this week:{" "}
+                          <b>{formatQuotaPercent(b().weeklyAvailablePercent)}</b>
+                        </text>
+                        <text fg={theme().text.muted}>
+                          Resets in {b().cycle.countdownLabel} · Day {b().cycle.elapsedDays}/{b().cycle.cycleDays} ·{" "}
+                          {b().cycle.remainingDays}d left
+                        </text>
+                      </box>
+                    )}
+                  </Show>
+                </Show>
+              )}
+            </Show>
+          </Show>
+        )}
+      </Show>
+    </box>
+  )
+}
+
 export function SubscriptionsView(props: {
   theme: QuotaSurface
   loading: boolean
@@ -315,6 +418,7 @@ export function SubscriptionsView(props: {
       </Show>
       <Show when={!props.loading}>
         <AlibabaSection theme={theme()} plan={data()?.alibaba} error={data()?.alibabaError} now={props.now} />
+        <CopilotSection theme={theme()} result={data()?.copilot} error={data()?.copilotError} now={props.now} />
         <AgySection theme={theme()} result={data()?.agy} error={data()?.agyError} now={props.now} />
       </Show>
     </box>
@@ -335,10 +439,12 @@ function SubscriptionsDialog(props: { context: Plugin.Context }) {
     setLoading(true)
     const aliRpc = props.context.client.rpc(AlibabaUsageRpc)
     const agyRpc = props.context.client.rpc(AgyUsageRpc)
+    const copilotRpc = props.context.client.rpc(CopilotUsageRpc)
     const result = await loadSubscriptions({
       refresh,
       tokenPlan: (value) => aliRpc.tokenPlan({ refresh: value }, location()),
       usage: (value) => agyRpc.usage({ refresh: value }, location()),
+      copilot: (value) => copilotRpc.usage({ refresh: value }, location()),
     })
     setData(result)
     setNow(Date.now())
@@ -423,7 +529,7 @@ export default Plugin.define({
       commands: [
         {
           id: "subscriptions.view",
-          title: "View active subscriptions (Alibaba + Antigravity)",
+          title: "View active subscriptions (Alibaba + Copilot + Antigravity)",
           group: "Provider",
           palette: true,
           slash: { name: "subscriptions" },

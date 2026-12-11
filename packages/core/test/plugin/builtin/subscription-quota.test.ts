@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { AlibabaUsage, AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsage, AgyUsageRpc } from "@opencode/schema/agy-usage"
+import { CopilotUsage, CopilotUsageRpc } from "@opencode/schema/copilot-usage"
 import { Session } from "@opencode/schema/session"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Deferred, Effect } from "effect"
@@ -67,6 +68,7 @@ interface HarnessInput {
   readonly initialMetadata?: Record<string, unknown>
   readonly alibaba?: Effect.Effect<AlibabaUsage.TokenPlan, unknown>
   readonly agy?: Effect.Effect<AgyUsage.Result, unknown>
+  readonly copilot?: Effect.Effect<CopilotUsage.Result, unknown>
 }
 
 interface Harness {
@@ -99,6 +101,8 @@ function activate(input: HarnessInput) {
         return { tokenPlan: () => input.alibaba ?? Effect.fail(new Error("alibaba.usage not registered")) }
       if (definition === AgyUsageRpc)
         return { usage: () => input.agy ?? Effect.fail(new Error("agy.usage not registered")) }
+      if (definition === CopilotUsageRpc)
+        return { usage: () => input.copilot ?? Effect.fail(new Error("copilot.usage not registered")) }
       throw new Error(`unexpected rpc definition: ${String(definition)}`)
     }
 

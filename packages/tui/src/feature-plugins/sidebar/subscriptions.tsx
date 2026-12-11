@@ -7,6 +7,7 @@ import {
   type AlibabaUsage,
   type QuotaHealth,
 } from "@opencode/schema/alibaba-usage"
+import { CopilotUsage, CopilotUsageRpc } from "@opencode/schema/copilot-usage"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import type { RGBA } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
@@ -108,10 +109,11 @@ export function createSubscriptionsState(context: Plugin.Context, sessionID?: ()
           .rpc(SubscriptionQuotaRpc)
           .refresh({ sessionID: targetSessionID }, location)
           .catch(() => undefined)
-        if (refreshed && (refreshed.alibaba || refreshed.agy)) {
+        if (refreshed && (refreshed.alibaba || refreshed.agy || refreshed.copilot)) {
           setData({
             ...(refreshed.alibaba ? { alibaba: refreshed.alibaba } : {}),
             ...(refreshed.agy ? { agy: refreshed.agy } : {}),
+            ...(refreshed.copilot ? { copilot: refreshed.copilot } : {}),
           })
           setNow(Date.now())
           return
@@ -119,10 +121,12 @@ export function createSubscriptionsState(context: Plugin.Context, sessionID?: ()
       }
       const aliRpc = context.client.rpc(AlibabaUsageRpc)
       const agyRpc = context.client.rpc(AgyUsageRpc)
+      const copilotRpc = context.client.rpc(CopilotUsageRpc)
       const result = await loadSubscriptions({
         refresh: forceRefresh,
         tokenPlan: (refresh) => aliRpc.tokenPlan({ refresh }, location),
         usage: (refresh) => agyRpc.usage({ refresh }, location),
+        copilot: (refresh) => copilotRpc.usage({ refresh }, location),
       })
       setData(result)
       setNow(Date.now())
@@ -328,6 +332,76 @@ function buildAgyEntries(
   return { rows, hints }
 }
 
+function buildCopilotEntries(
+  result: CopilotUsage.Result | undefined,
+  error: string | undefined,
+  now: number,
+  session: SubscriptionQuota.TrackerSummary | undefined,
+): { rows: QuotaTableRow[]; hints: QuotaHint[]; status?: QuotaHint } {
+  if (error) {
+    return {
+      rows: [],
+      hints: [],
+      status: { text: `copilot: ${firstLine(error)}`, color: (theme) => theme.text.muted },
+    }
+  }
+  if (!result) return { rows: [], hints: [] }
+  if (!result.ok) {
+    return {
+      rows: [],
+      hints: [],
+      status: result.needsAuth
+        ? { text: "copilot: sign in", color: (theme) => theme.text.feedback.warning.base }
+        : { text: `copilot: ${firstLine(result.error ?? "unavailable")}`, color: (theme) => theme.text.muted },
+    }
+  }
+  if (!result.quota) {
+    return {
+      rows: [],
+      hints: [],
+      status: { text: "copilot: no quota", color: (theme) => theme.text.muted },
+    }
+  }
+  if (result.quota.unlimited) {
+    return {
+      rows: [
+        {
+          label: rowLabel("Copilot", "mo"),
+          used: "unlim",
+          usedColor: (theme) => theme.text.feedback.success.base,
+          session: "—",
+          target: "—",
+          targetColor: (theme) => theme.text.muted,
+        },
+      ],
+      hints: [],
+    }
+  }
+
+  const budget = CopilotUsage.computeBudget(result, now)
+  const credits = CopilotUsage.formatCreditsSummary(result)
+  const rows: QuotaTableRow[] = [
+    {
+      label: rowLabel("Copilot", "mo"),
+      used: formatQuotaPercent(result.quota.percentUsed),
+      usedColor: (theme) => (budget ? healthColor(theme, budget.health) : theme.text.base),
+      session: session ? SubscriptionQuota.formatDelta(session) : "—",
+      target: budget ? `${formatQuotaPercent(budget.dailyAvailablePercent)}/d` : "—",
+      targetColor: (theme) =>
+        !budget
+          ? theme.text.muted
+          : budget.dailyAvailablePercent <= 0
+            ? theme.text.feedback.warning.base
+            : theme.text.feedback.success.base,
+    },
+  ]
+  const hintParts = [credits, budget ? `resets in ${budget.cycle.countdownLabel}` : undefined].filter(Boolean)
+  const hints: QuotaHint[] = hintParts.length > 0
+    ? [{ text: `Copilot ${hintParts.join(" · ")}`, color: (theme) => theme.text.muted }]
+    : []
+  return { rows, hints }
+}
+
 export function SidebarSubscriptionsView(props: {
   theme: QuotaSurface
   loading: boolean
@@ -343,10 +417,15 @@ export function SidebarSubscriptionsView(props: {
   const alibaba = createMemo(() =>
     buildAlibabaEntries(props.data?.alibaba, props.data?.alibabaError, props.now, session()?.alibaba),
   )
+  const copilot = createMemo(() =>
+    buildCopilotEntries(props.data?.copilot, props.data?.copilotError, props.now, session()?.copilot),
+  )
   const agy = createMemo(() => buildAgyEntries(props.data?.agy, props.data?.agyError, props.now, session()))
-  const rows = createMemo(() => [...alibaba().rows, ...agy().rows])
-  const hints = createMemo(() => [...agy().hints, ...alibaba().hints])
-  const statuses = createMemo(() => [alibaba().status, agy().status].filter((entry): entry is QuotaHint => entry !== undefined))
+  const rows = createMemo(() => [...alibaba().rows, ...copilot().rows, ...agy().rows])
+  const hints = createMemo(() => [...agy().hints, ...alibaba().hints, ...copilot().hints])
+  const statuses = createMemo(() =>
+    [alibaba().status, copilot().status, agy().status].filter((entry): entry is QuotaHint => entry !== undefined),
+  )
 
   const header = `${padRight("Quota", COL_QUOTA)} ${padLeft("Used", COL_USED)} ${padLeft("Sess", COL_SESS)} Spend/d`
 

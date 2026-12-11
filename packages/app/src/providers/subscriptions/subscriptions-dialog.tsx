@@ -15,6 +15,7 @@ import {
   type QuotaHealth,
   type QuotaPace,
 } from "@opencode/schema/alibaba-usage"
+import { COPILOT_USAGE_AUTH_HINT, CopilotUsage, CopilotUsageRpc } from "@opencode/schema/copilot-usage"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogTitle } from "@opencode/ui/dialog"
@@ -218,6 +219,128 @@ function AlibabaSection(props: {
   )
 }
 
+function CopilotSection(props: { result?: CopilotUsage.Result; error?: string; now: number }) {
+  const language = useLanguage()
+  const healthBadge = useHealthBadge()
+
+  const budget = createMemo(() => (props.result ? CopilotUsage.computeBudget(props.result, props.now) : undefined))
+
+  return (
+    <div class="flex flex-col gap-3 rounded-lg border border-border-base bg-surface-base p-4">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-12-medium text-text-base">
+          <ProviderIcon id="github-copilot" class="!size-5 shrink-0 text-v2-icon-icon-base" aria-hidden="true" />
+          <span dir="auto">{language.t("dialog.subscriptions.copilot.heading")}</span>
+          <Show when={budget()}>{(b) => <Pill tone={healthBadge(b().health).tone} label={healthBadge(b().health).label} />}</Show>
+        </div>
+        <Show when={props.result?.ok && (props.result?.plan || props.result?.login)}>
+          <span class="text-12-regular text-text-muted" dir="auto">
+            {[props.result?.plan, props.result?.login].filter(Boolean).join(" · ")}
+          </span>
+        </Show>
+      </div>
+
+      <Show when={props.error}>{(error) => <SectionError message={error()} />}</Show>
+
+      <Show when={!props.error && props.result}>
+        {(result) => (
+          <Show
+            when={result().ok}
+            fallback={
+              <div class="flex flex-col gap-1 text-12-regular">
+                <Show
+                  when={result().needsAuth}
+                  fallback={
+                    <span class="text-v2-state-fg-danger" dir="auto">
+                      {result().error ?? language.t("dialog.subscriptions.copilot.failed")}
+                    </span>
+                  }
+                >
+                  <span class="text-v2-state-fg-warning">{language.t("dialog.subscriptions.copilot.notConnected")}</span>
+                  <span class="text-text-muted" dir="auto">
+                    {result().hint ?? COPILOT_USAGE_AUTH_HINT}
+                  </span>
+                </Show>
+              </div>
+            }
+          >
+            <Show
+              when={result().quota}
+              fallback={<span class="text-12-regular text-text-muted">{language.t("dialog.subscriptions.copilot.noQuota")}</span>}
+            >
+              {(quota) => (
+                <Show
+                  when={!quota().unlimited}
+                  fallback={
+                    <span class="text-12-regular text-v2-state-fg-success">
+                      {language.t("dialog.subscriptions.copilot.unlimited", {
+                        billing: CopilotUsage.billingLabel(result()),
+                      })}
+                    </span>
+                  }
+                >
+                  <div class="flex flex-col gap-2">
+                    <div class="h-2.5 w-full overflow-hidden rounded-full bg-surface-raised-base">
+                      <div
+                        class={`h-full rounded-full ${budget() ? fillClass[healthBadge(budget()!.health).tone] : fillClass.success}`}
+                        style={{ width: `${Math.min(100, Math.max(0, quota().percentUsed))}%` }}
+                      />
+                    </div>
+                    <div class="flex items-center justify-between text-12-regular tabular-nums">
+                      <span class="text-text-base">
+                        {language.t("dialog.subscriptions.alibaba.monthlyUsed", {
+                          used: formatQuotaPercent(quota().percentUsed),
+                        })}
+                      </span>
+                      <span class="text-text-muted">
+                        {language.t("dialog.subscriptions.alibaba.monthlyLeft", {
+                          left: formatQuotaPercent(quota().percentRemaining),
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums text-text-base">
+                    <span>
+                      {CopilotUsage.formatCreditsSummary(result())} ({CopilotUsage.billingLabel(result())})
+                    </span>
+                    <Show when={quota().overage > 0}>
+                      <span class="text-v2-state-fg-warning">
+                        {language.t("dialog.subscriptions.copilot.overage", {
+                          amount: CopilotUsage.formatAmount(quota().overage),
+                        })}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show when={budget()}>
+                    {(b) => (
+                      <div class="flex flex-col gap-1 text-12-regular text-text-muted">
+                        <div class="tabular-nums text-text-base">
+                          {language.t("dialog.subscriptions.alibaba.availableTodayWeek", {
+                            today: formatQuotaPercent(b().dailyAvailablePercent),
+                            week: formatQuotaPercent(b().weeklyAvailablePercent),
+                          })}
+                        </div>
+                        <span class="tabular-nums">
+                          {language.t("dialog.subscriptions.alibaba.resetsIn", {
+                            countdown: b().cycle.countdownLabel,
+                            elapsed: b().cycle.elapsedDays,
+                            cycle: b().cycle.cycleDays,
+                            remaining: b().cycle.remainingDays,
+                          })}
+                        </span>
+                      </div>
+                    )}
+                  </Show>
+                </Show>
+              )}
+            </Show>
+          </Show>
+        )}
+      </Show>
+    </div>
+  )
+}
+
 function AgyGroupRow(props: { group: AgyUsage.Group; now: number }) {
   const language = useLanguage()
   const healthBadge = useHealthBadge()
@@ -380,8 +503,10 @@ export function DialogSubscriptions(props: { directory?: string; sessionID?: str
   const [loading, setLoading] = createSignal(true)
   const [alibaba, setAlibaba] = createSignal<AlibabaUsage.TokenPlan>()
   const [agy, setAgy] = createSignal<AgyUsage.Result>()
+  const [copilot, setCopilot] = createSignal<CopilotUsage.Result>()
   const [alibabaError, setAlibabaError] = createSignal<string>()
   const [agyError, setAgyError] = createSignal<string>()
+  const [copilotError, setCopilotError] = createSignal<string>()
   const [now, setNow] = createSignal(Date.now())
 
   const callOpts = () => (props.directory ? { location: { directory: props.directory } } : undefined)
@@ -399,9 +524,10 @@ export function DialogSubscriptions(props: { directory?: string; sessionID?: str
   const load = async (refresh: boolean) => {
     setLoading(true)
 
-    const [ali, agyResult] = await Promise.allSettled([
+    const [ali, agyResult, copilotResult] = await Promise.allSettled([
       sdk.api.rpc(AlibabaUsageRpc).tokenPlan({ refresh }, callOpts()),
       sdk.api.rpc(AgyUsageRpc).usage({ refresh }, callOpts()),
+      sdk.api.rpc(CopilotUsageRpc).usage({ refresh }, callOpts()),
     ])
 
     if (ali.status === "fulfilled") {
@@ -418,6 +544,14 @@ export function DialogSubscriptions(props: { directory?: string; sessionID?: str
     } else {
       setAgy(undefined)
       setAgyError(message(agyResult.reason))
+    }
+
+    if (copilotResult.status === "fulfilled") {
+      setCopilot(copilotResult.value)
+      setCopilotError(undefined)
+    } else {
+      setCopilot(undefined)
+      setCopilotError(message(copilotResult.reason))
     }
 
     // One shared clock per fetch, so every countdown and pacing verdict agrees.
@@ -454,6 +588,7 @@ export function DialogSubscriptions(props: { directory?: string; sessionID?: str
               now={now()}
               onConnect={() => void openAlibabaLogin()}
             />
+            <CopilotSection result={copilot()} error={copilotError()} now={now()} />
             <AgySection result={agy()} error={agyError()} now={now()} />
           </div>
         </Show>
