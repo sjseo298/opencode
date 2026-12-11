@@ -32,15 +32,18 @@ export type CapturePhase = "spanStart" | "spanEnd" | "refresh"
  * Pure per-entity quota tracker. Accumulates every positive usage delta observed for the
  * session across turns, provider reporting lag, terminal `agy` runs, and manual refreshes:
  * - `baselinePercent`/`baselineAt`: first reading captured for this session (never re-anchored).
- * - `anchorPercent`/`anchorAt`: last reading already accounted for in `consumedPercent`.
+ * - `anchorPercent`/`anchorAt`: high-water mark within the current quota cycle already
+ *   accounted for in `consumedPercent` (prevents backend jitter/dips from double-counting).
  * - `consumedPercent`: cumulative consumption credited for this session. It may exceed 100
  *   when the provider cycle reset during a long session; views clamp it for display.
  * - `latestPercent`/`latestAt`: most recent reading, for global-state display.
  * - `open`: true while a session turn is in flight (`spanStart` -> `spanEnd`); `refresh`
  *   preserves it.
- * When a reset is detected (`usedPercent < anchorPercent`), the cycle rolled over to 0 so
- * `reading.usedPercent` itself is credited as post-reset consumption (0 when untouched). If
- * only the deadline moved without a visible drop, the ambiguous delta is credited as 0.
+ * A cycle reset is recognized only when `resetAt` shifts beyond jitter tolerance (or an
+ * active bucket drops all the way to 0% used with `resetAt` cleared). On a real reset,
+ * `reading.usedPercent` is credited as post-reset consumption if it dropped below the prior
+ * anchor (0 when untouched or when the deadline moved without a drop). Same-cycle dips
+ * credit 0 and preserve the high-water `anchorPercent`.
  */
 export const TrackerSchema = Schema.Struct({
   baselinePercent: Schema.Number,
@@ -128,6 +131,9 @@ export function fromAgyResult(result: AgyUsage.Result): Array<{ group: string; w
   )
 }
 
+/** Ignore small provider clock/rounding jitter in `resetAt` when detecting a new cycle. */
+const RESET_AT_TOLERANCE_MS = 60_000
+
 /**
  * Advances one tracker with a fresh reading. Pure function; session identity and storage
  * concerns live in the caller (the Core capture plugin).
@@ -135,23 +141,25 @@ export function fromAgyResult(result: AgyUsage.Result): Array<{ group: string; w
 export function observeTracker(existing: Tracker | undefined, reading: Reading, phase: CapturePhase): Tracker {
   if (!existing) return freshTracker(reading, phase)
 
-  const delta = resetDetected(existing, reading)
+  const reset = resetDetected(existing, reading)
+  const delta = reset
     ? reading.usedPercent < existing.anchorPercent
       ? reading.usedPercent
       : 0
     : Math.max(0, reading.usedPercent - existing.anchorPercent)
+  const anchorPercent = reset ? reading.usedPercent : Math.max(existing.anchorPercent, reading.usedPercent)
+  const anchorResetAt = reset ? reading.resetAt : (reading.resetAt ?? existing.anchorResetAt)
   const open = phase === "refresh" ? existing.open : phase === "spanStart"
-  // Re-anchoring mirrors the reading exactly: a stale deadline kept from the previous
-  // cycle would fake a "deadline moved" reset on the first touched reading after a full
-  // agy reset (untouched buckets omit reset_time) and wrongly zero that span's delta.
+  // Re-anchoring clears stale deadlines on a real reset so a subsequent touched reading
+  // after an untouched agy reset (which omits reset_time) is not mistaken for a second reset.
   const { anchorResetAt: _stale, ...rebased } = withLatest(existing, reading)
   return {
     ...rebased,
     open,
     consumedPercent: existing.consumedPercent + delta,
-    anchorPercent: reading.usedPercent,
+    anchorPercent,
     anchorAt: reading.checkedAt,
-    ...(reading.resetAt !== undefined ? { anchorResetAt: reading.resetAt } : {}),
+    ...(anchorResetAt !== undefined ? { anchorResetAt } : {}),
   }
 }
 
@@ -170,11 +178,13 @@ function freshTracker(reading: Reading, phase: CapturePhase): Tracker {
 }
 
 function resetDetected(tracker: Tracker, reading: Reading): boolean {
-  const deadlineMoved =
-    reading.resetAt !== undefined &&
-    tracker.anchorResetAt !== undefined &&
-    reading.resetAt !== tracker.anchorResetAt
-  return deadlineMoved || reading.usedPercent < tracker.anchorPercent
+  if (tracker.anchorResetAt !== undefined && reading.resetAt !== undefined) {
+    return Math.abs(reading.resetAt - tracker.anchorResetAt) > RESET_AT_TOLERANCE_MS
+  }
+  if (tracker.anchorResetAt !== undefined && reading.resetAt === undefined) {
+    return reading.usedPercent === 0
+  }
+  return tracker.anchorPercent > 0 && reading.usedPercent === 0
 }
 
 function withLatest(tracker: Tracker, reading: Reading): Tracker {

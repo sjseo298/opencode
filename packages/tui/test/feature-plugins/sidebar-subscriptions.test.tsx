@@ -117,16 +117,23 @@ test("view renders both sources healthy with global/daily/weekly availability (f
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("Subscriptions")
-    // Alibaba: global used + left %, plus today/week availability and reset countdown.
-    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
-    expect(frame).toContain("today ")
-    expect(frame).toContain("· wk ")
-    expect(frame).toContain("20d 0h 0m")
-    // agy: group heading + weekly, daily spend target, 5h window, and reset countdown.
-    expect(frame).toContain("agy Gemini Models !")
-    expect(frame).toContain("wk 60% · day 20%/d · 5h 50% · 3d 0h")
-    expect(frame).toContain("agy Claude Models")
-    expect(frame).toContain("wk 100% · day 14%/d")
+    expect(frame).toContain("Quota")
+    expect(frame).toContain("Used")
+    expect(frame).toContain("Sess")
+    expect(frame).toContain("Spend/d")
+    // Alibaba: unified % used, no session delta yet ("—"), daily spend budget, and reset countdown.
+    expect(frame).toContain("Alibaba mo")
+    expect(frame).toContain("10.00%")
+    expect(frame).toContain("Alibaba resets in 20d 0h 0m")
+    // agy: unified % used (40% used = 60% left; 50% used = 50% left), daily spend target & hint.
+    expect(frame).toContain("Gemini wk")
+    expect(frame).toContain("40.00%")
+    expect(frame).toContain("≥20%/d !")
+    expect(frame).toContain("! Gemini: spend ≥20%/d (3d 0h)")
+    expect(frame).toContain("Gemini 5h")
+    expect(frame).toContain("50.00%")
+    expect(frame).toContain("Claude wk")
+    expect(frame).toContain("14%/d")
   } finally {
     app.renderer.destroy()
   }
@@ -150,8 +157,10 @@ test("view shows today 0% and wk 0% when Alibaba is over-pace", async () => {
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).toContain("Alibaba 91.92% used (8.08% left)")
-    expect(frame).toContain("today 0% · wk 0% · 12d 0h 36m")
+    expect(frame).toContain("Alibaba mo")
+    expect(frame).toContain("91.92%")
+    expect(frame).toContain("0%/d")
+    expect(frame).toContain("Alibaba resets in 12d 0h 36m")
   } finally {
     app.renderer.destroy()
   }
@@ -165,10 +174,11 @@ test("view marks under-pace weekly buckets with the warning marker; over/exhaust
   try {
     await under.renderOnce()
     const frame = under.captureCharFrame()
-    // Gemini weekly is under-pace at 60% left with 3d remaining.
-    expect(frame).toContain("agy Gemini Models !")
-    // Untouched (fresh) group carries no pace marker.
-    expect(frame).not.toContain("Claude Models !")
+    // Gemini weekly is under-pace at 40% used with 3d remaining.
+    expect(frame).toContain("≥20%/d !")
+    expect(frame).toContain("! Gemini: spend ≥20%/d (3d 0h)")
+    // Untouched (fresh) group carries no pace marker or hint.
+    expect(frame).not.toContain("! Claude:")
   } finally {
     under.renderer.destroy()
   }
@@ -179,7 +189,10 @@ test("view marks under-pace weekly buckets with the warning marker; over/exhaust
   )
   try {
     await over.renderOnce()
-    expect(over.captureCharFrame()).toContain("agy GPT Models ↑")
+    const frame = over.captureCharFrame()
+    expect(frame).toContain("GPT wk")
+    expect(frame).toContain("10%/d ↑")
+    expect(frame).toContain("↑ GPT: over pace (1d 0h)")
   } finally {
     over.renderer.destroy()
   }
@@ -200,7 +213,8 @@ test("agy error collapses to one line and leaves the alibaba line intact (and vi
     await agyDown.renderOnce()
     const frame = agyDown.captureCharFrame()
     expect(frame).toContain("agy: command not found")
-    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
+    expect(frame).toContain("Alibaba mo")
+    expect(frame).toContain("10.00%")
   } finally {
     agyDown.renderer.destroy()
   }
@@ -219,8 +233,8 @@ test("agy error collapses to one line and leaves the alibaba line intact (and vi
     await alibabaDown.renderOnce()
     const frame = alibabaDown.captureCharFrame()
     expect(frame).toContain("alibaba: offline")
-    expect(frame).toContain("agy Gemini Models !")
-    expect(frame).toContain("wk 60% · day 20%/d")
+    expect(frame).toContain("Gemini wk")
+    expect(frame).toContain("≥20%/d !")
   } finally {
     alibabaDown.renderer.destroy()
   }
@@ -235,7 +249,8 @@ test("needsAuth renders a short sign-in line without blanking the other source",
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("agy: sign in")
-    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
+    expect(frame).toContain("Alibaba mo")
+    expect(frame).toContain("10.00%")
   } finally {
     app.renderer.destroy()
   }
@@ -302,10 +317,13 @@ test("container loads through the real rpc wiring and renders both sources", asy
     await app.renderOnce()
     const frame = app.captureCharFrame()
     expect(frame).toContain("Subscriptions")
-    expect(frame).toContain("Alibaba 10.00% used (90.00% left)")
+    expect(frame).toContain("Alibaba mo")
+    expect(frame).toContain("10.00%")
     expect(frame).toContain("20d 0h")
-    expect(frame).toContain("agy Gemini Models !")
-    expect(frame).toContain("wk 60% · day 20%/d · 5h 50%")
+    expect(frame).toContain("Gemini wk")
+    expect(frame).toContain("40.00%")
+    expect(frame).toContain("Gemini 5h")
+    expect(frame).toContain("50.00%")
   } finally {
     app.renderer.destroy()
   }
@@ -407,11 +425,15 @@ describe("sidebar per-session quota deltas", () => {
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
-      expect(frame).toContain("Alibaba 10.00% used (90.00% left) · session +0.45%")
-      expect(frame).toContain("wk 60% (+12.00%) · day 20%/d · 5h 50% (+3.00%)")
-      // Groups without a session tracker stay untouched.
-      expect(frame).not.toContain("Claude Models (+")
-      expect(frame).toContain("agy Claude Models")
+      expect(frame).toContain("Alibaba mo")
+      expect(frame).toContain("+0.45%")
+      expect(frame).toContain("Gemini wk")
+      expect(frame).toContain("+12.00%")
+      expect(frame).toContain("Gemini 5h")
+      expect(frame).toContain("+3.00%")
+      // Groups without a session tracker render "—" in the Sess column.
+      expect(frame).toContain("Claude wk")
+      expect(frame).not.toContain("Claude wk      0%  +")
     } finally {
       app.renderer.destroy()
     }
@@ -427,9 +449,11 @@ describe("sidebar per-session quota deltas", () => {
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
-      expect(frame).not.toContain("session +")
-      // The window line keeps its pre-feature text: no badges inserted.
-      expect(frame).toContain("wk 60% · day 20%/d · 5h 50% · 3d 0h")
+      expect(frame).not.toContain("+0")
+      // Without session metadata, the Sess column shows "—" across rows.
+      expect(frame).toContain("Gemini wk")
+      expect(frame).toContain("40.00%")
+      expect(frame).toContain("≥20%/d !")
     } finally {
       app.renderer.destroy()
     }
@@ -454,7 +478,7 @@ describe("sidebar per-session quota deltas", () => {
       await app.renderOnce()
       const frame = app.captureCharFrame()
       expect(frame).toContain("Subscriptions")
-      expect(frame).not.toContain("session +")
+      expect(frame).not.toContain("+5")
     } finally {
       app.renderer.destroy()
     }
@@ -476,8 +500,7 @@ describe("sidebar per-session quota deltas", () => {
     try {
       await app.renderOnce()
       const frame = app.captureCharFrame()
-      expect(frame).toContain("· session +100%")
-      expect(frame).toContain("wk 60% (+100%)")
+      expect(frame).toContain("+100%")
       expect(frame).not.toContain("+140")
       expect(frame).not.toContain("+250")
     } finally {
@@ -495,13 +518,13 @@ describe("sidebar per-session quota deltas", () => {
       await app.renderOnce()
       await flush()
       await app.renderOnce()
-      expect(app.captureCharFrame()).not.toContain("session +")
+      expect(app.captureCharFrame()).not.toContain("+0.45%")
 
       setSessionEntry({ metadata: { subscriptionQuota: quotaInfo({ alibaba: 0.45, groups: { "Gemini Models": { fiveHour: 3 } } }) } })
       await app.renderOnce()
       const frame = app.captureCharFrame()
-      expect(frame).toContain("· session +0.45%")
-      expect(frame).toContain("5h 50% (+3.00%)")
+      expect(frame).toContain("+0.45%")
+      expect(frame).toContain("+3.00%")
     } finally {
       app.renderer.destroy()
     }
@@ -528,13 +551,13 @@ describe("sidebar per-session quota deltas", () => {
       await app.renderOnce()
       await flush()
       await app.renderOnce()
-      expect(app.captureCharFrame()).toContain("Alibaba 10.00% used")
+      expect(app.captureCharFrame()).toContain("10.00%")
 
       await app.mockMouse.click(1, 0)
       await flush()
       await app.renderOnce()
       expect(refreshedSessions).toEqual(["click-ses"])
-      expect(app.captureCharFrame()).toContain("Alibaba 18.50% used")
+      expect(app.captureCharFrame()).toContain("18.50%")
     } finally {
       app.renderer.destroy()
     }

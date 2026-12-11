@@ -257,3 +257,39 @@ test("manual refresh phase credits consumption while preserving open state and s
   active = SubscriptionQuota.capture({ existing: active, phase: "spanEnd", alibaba: tokenPlan(25, T0 + 4 * HOUR, cycleA) })!
   expect(active.alibaba).toMatchObject({ consumedPercent: 15, open: false })
 })
+
+test("same-cycle usage dips and backend jitter do not trigger false resets or double-count", () => {
+  // Reproduces real agy readings where remaining_fraction fluctuates slightly upward
+  // (usedPercent dips from 28.65% to 27.78%) within the exact same weekly resetAt.
+  let info = SubscriptionQuota.capture({
+    existing: undefined,
+    phase: "spanStart",
+    agy: agyResult([{ name: "Gemini Models", buckets: [bucket("g-w", "weekly", 1 - 0.2865, cycleA)] }], T0),
+  })!
+  // Dip within the same cycle must credit 0 (never +27.78%) and keep the high-water anchor.
+  info = SubscriptionQuota.capture({
+    existing: info,
+    phase: "refresh",
+    agy: agyResult([{ name: "Gemini Models", buckets: [bucket("g-w", "weekly", 1 - 0.2778, cycleA)] }], T0 + 60_000),
+  })!
+  expect(info.agy!["Gemini Models"]!.weekly!.consumedPercent).toBe(0)
+  expect(info.agy!["Gemini Models"]!.weekly!.anchorPercent).toBeCloseTo(28.65, 6)
+  expect(info.agy!["Gemini Models"]!.weekly!.latestPercent).toBeCloseTo(27.78, 6)
+
+  // Rebounding back to the prior high-water mark with minor resetAt jitter (2s) still credits 0.
+  info = SubscriptionQuota.capture({
+    existing: info,
+    phase: "refresh",
+    agy: agyResult([{ name: "Gemini Models", buckets: [bucket("g-w", "weekly", 1 - 0.2865, cycleA + 2_000)] }], T0 + 120_000),
+  })!
+  expect(info.agy!["Gemini Models"]!.weekly!.consumedPercent).toBe(0)
+
+  // Only genuine consumption above the high-water mark (28.65% -> 29.50%) is credited (+0.85%).
+  info = SubscriptionQuota.capture({
+    existing: info,
+    phase: "spanEnd",
+    agy: agyResult([{ name: "Gemini Models", buckets: [bucket("g-w", "weekly", 1 - 0.295, cycleA)] }], T0 + 180_000),
+  })!
+  expect(info.agy!["Gemini Models"]!.weekly!.consumedPercent).toBeCloseTo(0.85, 6)
+  expect(info.agy!["Gemini Models"]!.weekly!.anchorPercent).toBeCloseTo(29.5, 6)
+})

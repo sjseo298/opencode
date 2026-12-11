@@ -9,7 +9,7 @@ import {
 } from "@opencode/schema/alibaba-usage"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import type { RGBA } from "@opentui/core"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, Switch, Match } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { loadSubscriptions } from "../subscriptions"
 
 /**
@@ -148,181 +148,184 @@ export function createSubscriptionsState(context: Plugin.Context, sessionID?: ()
   return { loading, refreshing, data, now, refresh: () => void load(true) }
 }
 
-function AlibabaLine(props: {
-  theme: QuotaSurface
-  plan?: AlibabaUsage.TokenPlan
-  error?: string
-  now: number
-  session?: SubscriptionQuota.TrackerSummary
-}) {
-  const theme = () => props.theme
-  const budget = createMemo(() => {
-    const plan = props.plan
-    if (!plan?.ok || plan.resetAt === undefined) return undefined
-    return computeBudgetBreakdown(plan.usedPercent, plan.resetAt, props.now)
-  })
-  const usedText = createMemo(() => `${formatQuotaPercent(props.plan?.usedPercent ?? 0)} used`)
-  const remainingText = createMemo(() => `${formatQuotaPercent(props.plan?.remainingPercent ?? 0)} left`)
-  const healthToneColor = createMemo(() => {
-    const budgetNow = budget()
-    return budgetNow ? healthColor(theme(), budgetNow.health) : theme().text.base
-  })
-  const fallbackText = createMemo(() => {
-    if (props.error) return `alibaba: ${firstLine(props.error)}`
-    const plan = props.plan
-    return `alibaba: ${firstLine(plan?.ok ? "unavailable" : (plan?.error ?? "unavailable"))}`
-  })
-  return (
-    <Switch
-      fallback={
-        <Show when={props.error || props.plan}>
-          <text fg={theme().text.muted} wrapMode="none" truncate>{fallbackText()}</text>
-        </Show>
-      }
-    >
-      <Match when={!props.error && props.plan?.ok}>
-        <box gap={0}>
-          <text fg={theme().text.base} wrapMode="none" truncate>
-            <b>Alibaba</b>{" "}
-            <span style={{ fg: healthToneColor() }}>{usedText()}</span>
-            <span style={{ fg: theme().text.muted }}>{` (${remainingText()})`}</span>
-            <Show when={props.session}>
-              {(delta) => (
-                <span style={{ fg: theme().text.muted }}>{` · session ${SubscriptionQuota.formatDelta(delta())}`}</span>
-              )}
-            </Show>
-          </text>
-          <Show when={budget()}>
-            {(b) => (
-              <text fg={theme().text.muted} wrapMode="none" truncate>
-                {"  today "}
-                <span
-                  style={{
-                    fg:
-                      b().dailyAvailablePercent <= 0
-                        ? theme().text.feedback.warning.base
-                        : theme().text.feedback.success.base,
-                  }}
-                >
-                  {formatQuotaPercent(b().dailyAvailablePercent)}
-                </span>
-                {` · wk ${formatQuotaPercent(b().weeklyAvailablePercent)} · ${b().cycle.countdownLabel}`}
-              </text>
-            )}
-          </Show>
-        </box>
-      </Match>
-      <Match when={!props.error && props.plan && !props.plan.ok && props.plan.needsAuth}>
-        <text fg={theme().text.feedback.warning.base} wrapMode="none" truncate>alibaba: sign in</text>
-      </Match>
-    </Switch>
-  )
+const COL_QUOTA = 13
+const COL_USED = 6
+const COL_SESS = 7
+
+function padRight(text: string, width: number): string {
+  if (text.length >= width) return `${text.slice(0, Math.max(1, width - 1))}…`
+  return text.padEnd(width)
 }
 
-function AgyGroupLine(props: {
-  theme: QuotaSurface
-  group: AgyUsage.Group
-  now: number
-  session?: SubscriptionQuota.GroupSummary
-}) {
-  const theme = () => props.theme
-  const summary = summarizeGroup(props.group, props.now)
-  const weekly = summary.weekly
-  const fiveHour = summary.fiveHour
-  const pace = weekly?.pacing.pace
-  // Wasted-quota risk must read without opening /subscriptions: "!" marks an
-  // under-pace weekly window, "↑" marks over-pace/exhaustion; fresh/unknown stay neutral.
-  const marker =
-    pace === "under-pace"
-      ? { char: "!", color: theme().text.feedback.warning.base }
-      : pace === "over-pace" || pace === "exhausted"
-        ? { char: "↑", color: theme().text.feedback.error.base }
-        : undefined
-  const weeklyText = weekly ? `wk ${Math.round(weekly.pacing.remainingPercent)}%` : "wk --"
-  const dailyText = weekly ? `day ${Math.round(weekly.pacing.availableDailyPercent)}%/d` : undefined
-  const fiveHourText = fiveHour ? `5h ${Math.round(fiveHour.pacing.remainingPercent)}%` : undefined
-  return (
-    <box gap={0}>
-      <text fg={theme().text.base} wrapMode="none" truncate>
-        <span style={{ fg: theme().text.muted }}>agy </span>
-        {props.group.name}
-        <Show when={marker}>
-          <span style={{ fg: marker?.color }}>{` ${marker?.char ?? ""}`}</span>
-        </Show>
-      </text>
-      <text fg={theme().text.muted} wrapMode="none" truncate>
-        {"  "}
-        <span style={{ fg: weekly ? healthColor(theme(), weekly.pacing.health) : theme().text.muted }}>
-          {weeklyText}
-        </span>
-        <Show when={props.session?.weekly}>
-          {(delta) => <span style={{ fg: theme().text.muted }}>{` (${SubscriptionQuota.formatDelta(delta())})`}</span>}
-        </Show>
-        <Show when={dailyText}>
-          <span>{` · ${dailyText ?? ""}`}</span>
-        </Show>
-        <Show when={fiveHourText}>
-          <span>{` · ${fiveHourText ?? ""}`}</span>
-        </Show>
-        <Show when={props.session?.fiveHour}>
-          {(delta) => <span style={{ fg: theme().text.muted }}>{` (${SubscriptionQuota.formatDelta(delta())})`}</span>}
-        </Show>
-        <Show when={weekly?.pacing.resetsInLabel}>
-          <span>{` · ${weekly?.pacing.resetsInLabel ?? ""}`}</span>
-        </Show>
-      </text>
-    </box>
-  )
+function padLeft(text: string, width: number): string {
+  return text.length >= width ? text : text.padStart(width)
 }
 
-function AgyLines(props: {
-  theme: QuotaSurface
-  result?: AgyUsage.Result
-  error?: string
-  now: number
-  session?: SubscriptionQuota.Summary
-}) {
-  const theme = () => props.theme
-  const status = createMemo(() => {
-    if (props.error) return "rpc-error"
-    const result = props.result
-    if (!result) return "missing"
-    if (!result.ok) return result.needsAuth ? "auth" : "failed"
-    return result.groups.length > 0 ? "ok" : "empty"
-  })
-  const errorText = createMemo(() => {
-    if (props.error) return `agy: ${firstLine(props.error)}`
-    return `agy: ${firstLine(props.result?.error ?? "unavailable")}`
-  })
-  const groups = createMemo(() => props.result?.groups ?? [])
-  return (
-    <Switch
-      fallback={
-        <Show when={props.error || props.result}>
-          <text fg={theme().text.muted} wrapMode="none" truncate>{errorText()}</text>
-        </Show>
+function shortGroupName(name: string): string {
+  const cleaned = name
+    .replace(/\s+models?$/i, "")
+    .replace(/\s+and\s+/i, "/")
+    .trim()
+  return cleaned || name.trim()
+}
+
+function rowLabel(base: string, suffix: string): string {
+  const maxBase = COL_QUOTA - suffix.length - 1
+  const trimmed = base.length > maxBase ? `${base.slice(0, Math.max(1, maxBase - 1))}…` : base
+  return padRight(`${trimmed} ${suffix}`, COL_QUOTA)
+}
+
+type QuotaTableRow = {
+  readonly label: string
+  readonly used: string
+  readonly usedColor: (theme: QuotaSurface) => RGBA
+  readonly session: string
+  readonly target: string
+  readonly targetColor: (theme: QuotaSurface) => RGBA
+}
+
+type QuotaHint = {
+  readonly text: string
+  readonly color: (theme: QuotaSurface) => RGBA
+}
+
+function buildAlibabaEntries(
+  plan: AlibabaUsage.TokenPlan | undefined,
+  error: string | undefined,
+  now: number,
+  session: SubscriptionQuota.TrackerSummary | undefined,
+): { rows: QuotaTableRow[]; hints: QuotaHint[]; status?: QuotaHint } {
+  if (error) {
+    return {
+      rows: [],
+      hints: [],
+      status: { text: `alibaba: ${firstLine(error)}`, color: (theme) => theme.text.muted },
+    }
+  }
+  if (!plan) return { rows: [], hints: [] }
+  if (!plan.ok) {
+    return {
+      rows: [],
+      hints: [],
+      status: plan.needsAuth
+        ? { text: "alibaba: sign in", color: (theme) => theme.text.feedback.warning.base }
+        : { text: `alibaba: ${firstLine(plan.error ?? "unavailable")}`, color: (theme) => theme.text.muted },
+    }
+  }
+
+  const budget = plan.resetAt !== undefined ? computeBudgetBreakdown(plan.usedPercent, plan.resetAt, now) : undefined
+  const dailyTarget = budget ? `${formatQuotaPercent(budget.dailyAvailablePercent)}/d` : "—"
+  const rows: QuotaTableRow[] = [
+    {
+      label: rowLabel("Alibaba", "mo"),
+      used: formatQuotaPercent(plan.usedPercent),
+      usedColor: (theme) => (budget ? healthColor(theme, budget.health) : theme.text.base),
+      session: session ? SubscriptionQuota.formatDelta(session) : "—",
+      target: dailyTarget,
+      targetColor: (theme) =>
+        !budget
+          ? theme.text.muted
+          : budget.dailyAvailablePercent <= 0
+            ? theme.text.feedback.warning.base
+            : theme.text.feedback.success.base,
+    },
+  ]
+  const hints: QuotaHint[] = budget
+    ? [{ text: `Alibaba resets in ${budget.cycle.countdownLabel}`, color: (theme) => theme.text.muted }]
+    : []
+  return { rows, hints }
+}
+
+function buildAgyEntries(
+  result: AgyUsage.Result | undefined,
+  error: string | undefined,
+  now: number,
+  session: SubscriptionQuota.Summary | undefined,
+): { rows: QuotaTableRow[]; hints: QuotaHint[]; status?: QuotaHint } {
+  if (error) {
+    return {
+      rows: [],
+      hints: [],
+      status: { text: `agy: ${firstLine(error)}`, color: (theme) => theme.text.muted },
+    }
+  }
+  if (!result) return { rows: [], hints: [] }
+  if (!result.ok) {
+    return {
+      rows: [],
+      hints: [],
+      status: result.needsAuth
+        ? { text: "agy: sign in", color: (theme) => theme.text.feedback.warning.base }
+        : { text: `agy: ${firstLine(result.error ?? "unavailable")}`, color: (theme) => theme.text.muted },
+    }
+  }
+  if (result.groups.length === 0) {
+    return {
+      rows: [],
+      hints: [],
+      status: { text: "agy: no quotas", color: (theme) => theme.text.muted },
+    }
+  }
+
+  const rows: QuotaTableRow[] = []
+  const hints: QuotaHint[] = []
+  for (const group of result.groups) {
+    const short = shortGroupName(group.name)
+    const summary = summarizeGroup(group, now)
+    const groupSession = session?.groups.find((entry) => entry.name === group.name)
+
+    if (summary.weekly) {
+      const pacing = summary.weekly.pacing
+      const pace = pacing.pace
+      const isUnder = pace === "under-pace"
+      const isOver = pace === "over-pace" || pace === "exhausted"
+      const target = isUnder
+        ? `≥${Math.round(pacing.requiredDailyPercent)}%/d !`
+        : isOver
+          ? `${Math.round(pacing.availableDailyPercent)}%/d ↑`
+          : `${Math.round(pacing.availableDailyPercent)}%/d`
+      rows.push({
+        label: rowLabel(short, "wk"),
+        used: formatQuotaPercent(pacing.usedPercent),
+        usedColor: (theme) => healthColor(theme, pacing.health),
+        session: groupSession?.weekly ? SubscriptionQuota.formatDelta(groupSession.weekly) : "—",
+        target,
+        targetColor: (theme) =>
+          isUnder
+            ? theme.text.feedback.warning.base
+            : isOver
+              ? theme.text.feedback.error.base
+              : theme.text.muted,
+      })
+
+      if (isUnder) {
+        const suffix = pacing.resetsInLabel ? ` (${pacing.resetsInLabel})` : ""
+        hints.push({
+          text: `! ${short}: spend ≥${Math.round(pacing.requiredDailyPercent)}%/d${suffix}`,
+          color: (theme) => theme.text.feedback.warning.base,
+        })
+      } else if (isOver) {
+        const suffix = pacing.resetsInLabel ? ` (${pacing.resetsInLabel})` : ""
+        hints.push({
+          text: `↑ ${short}: over pace${suffix}`,
+          color: (theme) => theme.text.feedback.error.base,
+        })
       }
-    >
-      <Match when={status() === "auth"}>
-        <text fg={theme().text.feedback.warning.base} wrapMode="none" truncate>agy: sign in</text>
-      </Match>
-      <Match when={status() === "empty"}>
-        <text fg={theme().text.muted} wrapMode="none" truncate>agy: no quotas</text>
-      </Match>
-      <Match when={status() === "ok"}>
-        <For each={groups()}>
-          {(group) => (
-            <AgyGroupLine
-              theme={theme()}
-              group={group}
-              now={props.now}
-              session={props.session?.groups.find((entry) => entry.name === group.name)}
-            />
-          )}
-        </For>
-      </Match>
-    </Switch>
-  )
+    }
+
+    if (summary.fiveHour) {
+      const pacing = summary.fiveHour.pacing
+      rows.push({
+        label: rowLabel(short, "5h"),
+        used: formatQuotaPercent(pacing.usedPercent),
+        usedColor: (theme) => healthColor(theme, pacing.health),
+        session: groupSession?.fiveHour ? SubscriptionQuota.formatDelta(groupSession.fiveHour) : "—",
+        target: "—",
+        targetColor: (theme) => theme.text.muted,
+      })
+    }
+  }
+  return { rows, hints }
 }
 
 export function SidebarSubscriptionsView(props: {
@@ -335,8 +338,18 @@ export function SidebarSubscriptionsView(props: {
   onRefresh?: () => void
 }) {
   const theme = () => props.theme
-  // Single summarize boundary: lines only ever receive the contract's ready view.
+  // Single summarize boundary: rows only ever receive the contract's ready view.
   const session = createMemo(() => (props.sessionQuota ? SubscriptionQuota.summarize(props.sessionQuota) : undefined))
+  const alibaba = createMemo(() =>
+    buildAlibabaEntries(props.data?.alibaba, props.data?.alibabaError, props.now, session()?.alibaba),
+  )
+  const agy = createMemo(() => buildAgyEntries(props.data?.agy, props.data?.agyError, props.now, session()))
+  const rows = createMemo(() => [...alibaba().rows, ...agy().rows])
+  const hints = createMemo(() => [...agy().hints, ...alibaba().hints])
+  const statuses = createMemo(() => [alibaba().status, agy().status].filter((entry): entry is QuotaHint => entry !== undefined))
+
+  const header = `${padRight("Quota", COL_QUOTA)} ${padLeft("Used", COL_USED)} ${padLeft("Sess", COL_SESS)} Spend/d`
+
   return (
     <box gap={0} onMouseUp={() => props.onRefresh?.()}>
       <text fg={theme().text.base}>
@@ -346,20 +359,38 @@ export function SidebarSubscriptionsView(props: {
         </Show>
       </text>
       <Show when={!props.loading} fallback={<text fg={theme().text.muted}>Loading…</text>}>
-        <AlibabaLine
-          theme={theme()}
-          plan={props.data?.alibaba}
-          error={props.data?.alibabaError}
-          now={props.now}
-          session={session()?.alibaba}
-        />
-        <AgyLines
-          theme={theme()}
-          result={props.data?.agy}
-          error={props.data?.agyError}
-          now={props.now}
-          session={session()}
-        />
+        <Show when={rows().length > 0}>
+          <text fg={theme().text.muted} wrapMode="none" truncate>
+            {header}
+          </text>
+          <For each={rows()}>
+            {(row) => (
+              <text fg={theme().text.base} wrapMode="none" truncate>
+                {row.label}
+                {" "}
+                <span style={{ fg: row.usedColor(theme()) }}>{padLeft(row.used, COL_USED)}</span>
+                {" "}
+                <span style={{ fg: theme().text.muted }}>{padLeft(row.session, COL_SESS)}</span>
+                {" "}
+                <span style={{ fg: row.targetColor(theme()) }}>{row.target}</span>
+              </text>
+            )}
+          </For>
+        </Show>
+        <For each={hints()}>
+          {(hint) => (
+            <text fg={hint.color(theme())} wrapMode="none" truncate>
+              {hint.text}
+            </text>
+          )}
+        </For>
+        <For each={statuses()}>
+          {(status) => (
+            <text fg={status.color(theme())} wrapMode="none" truncate>
+              {status.text}
+            </text>
+          )}
+        </For>
       </Show>
     </box>
   )

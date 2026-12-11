@@ -1,6 +1,6 @@
-import { createMemo, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { AGY_USAGE_AUTH_HINT, AgyUsageRpc, summarizeGroup, type AgyQuotaPace, type AgyUsage } from "@opencode/schema/agy-usage"
+import { AGY_USAGE_AUTH_HINT, AgyUsageRpc, summarizeGroup } from "@opencode/schema/agy-usage"
 import { AlibabaUsageRpc, computeBudgetBreakdown, formatQuotaPercent } from "@opencode/schema/alibaba-usage"
 import { SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Button } from "@opencode/ui/button"
@@ -14,32 +14,17 @@ import {
   fetchSubscriptions,
   firstLine,
   healthTone,
-  paceTone,
   pollMinutesFromConfig,
   readSessionQuota,
   type LoadedSubscriptions,
-  type SessionGroupBadge,
   type SessionQuotaBadges,
 } from "./state"
 
-// Web/Desktop mirror of the TUI sidebar's Subscriptions section. All pacing and budget math stays in the
-// @opencode/schema contracts; this file only presents their output in compact cards. Each source fails
-// independently: a rejected or unhealthy RPC shows its own line inside its card, never blanking the other.
+// Web/Desktop mirror of the TUI sidebar's Subscriptions table. All pacing and budget math stays in the
+// @opencode/schema contracts; this file renders every quota uniformly as "% used", session delta,
+// daily spend target, and reset countdown. Each source still reports auth/RPC errors independently.
 
 type Tone = "danger" | "warning" | "success" | "neutral"
-
-const pillClass: Record<Tone, string> = {
-  danger: "bg-v2-state-bg-danger/15 text-v2-state-fg-danger",
-  warning: "bg-v2-state-bg-warning/15 text-v2-state-fg-warning",
-  success: "bg-v2-state-bg-success/15 text-v2-state-fg-success",
-  neutral: "bg-surface-raised-base text-text-muted",
-}
-
-const fillClass: Record<Exclude<Tone, "neutral">, string> = {
-  danger: "bg-v2-state-bg-danger",
-  warning: "bg-v2-state-bg-warning",
-  success: "bg-v2-state-bg-success",
-}
 
 const toneTextClass: Record<Tone, string> = {
   danger: "text-v2-state-fg-danger",
@@ -48,24 +33,15 @@ const toneTextClass: Record<Tone, string> = {
   neutral: "text-text-muted",
 }
 
-// Pace chips keep the TUI sidebar's marker vocabulary: "!" warns on under-pace, the up arrow alarms on
-// over-pace and exhaustion, and fresh, on-pace and unknown stay unmarked.
-const paceLabelKey: Record<AgyQuotaPace, string> = {
-  "under-pace": "agy.pace.under",
-  "on-pace": "agy.pace.on",
-  "over-pace": "agy.pace.over",
-  exhausted: "agy.pace.exhausted",
-  fresh: "agy.pace.fresh",
-  unknown: "agy.pace.unknown",
+const barFillClass: Record<Exclude<Tone, "neutral">, string> = {
+  danger: "bg-v2-state-bg-danger",
+  warning: "bg-v2-state-bg-warning",
+  success: "bg-v2-state-bg-success",
 }
 
-const paceMarker: Record<AgyQuotaPace, string> = {
-  "under-pace": "! ",
-  "on-pace": "",
-  "over-pace": "\u2191 ",
-  exhausted: "\u2191 ",
-  fresh: "",
-  unknown: "",
+const hintBoxClass: Record<"warning" | "danger", string> = {
+  warning: "border-v2-state-bg-warning/30 bg-v2-state-bg-warning/10 text-v2-state-fg-warning",
+  danger: "border-v2-state-bg-danger/30 bg-v2-state-bg-danger/10 text-v2-state-fg-danger",
 }
 
 interface PanelState {
@@ -225,8 +201,9 @@ export default function SubscriptionsTab(props: { session: MountedSession }) {
             when={state.attached || state.loaded}
             fallback={<span class="text-12-regular text-text-muted">{ctx.t("disconnected")}</span>}
           >
-            <AlibabaCard loaded={state.loaded} now={state.now} session={quota()?.alibaba} />
-            <AgySection loaded={state.loaded} now={state.now} session={quota()} />
+            <QuotaSummaryTable loaded={state.loaded} now={state.now} session={quota()} />
+            <AlibabaStatusCard loaded={state.loaded} />
+            <AgyStatusCard loaded={state.loaded} />
           </Show>
         </Show>
       </div>
@@ -248,12 +225,6 @@ function LoadingCards() {
   )
 }
 
-function Pill(props: { tone: Tone; label: string }) {
-  return (
-    <span class={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${pillClass[props.tone]}`}>{props.label}</span>
-  )
-}
-
 function SourceLine(props: { tone: "danger" | "warning"; text: string }) {
   return (
     <div class={`text-12-regular ${toneTextClass[props.tone]}`} dir="auto">
@@ -262,129 +233,233 @@ function SourceLine(props: { tone: "danger" | "warning"; text: string }) {
   )
 }
 
-function AlibabaCard(props: { loaded?: LoadedSubscriptions; now: number; session?: string }) {
+interface QuotaRow {
+  readonly id: string
+  readonly label: string
+  readonly usedPercent: number
+  readonly usedText: string
+  readonly usedTone: Exclude<Tone, "neutral">
+  readonly sessionText: string
+  readonly targetText: string
+  readonly targetTone: Tone
+  readonly resetText: string
+}
+
+interface GuidanceHint {
+  readonly id: string
+  readonly tone: "warning" | "danger"
+  readonly text: string
+}
+
+function QuotaSummaryTable(props: { loaded?: LoadedSubscriptions; now: number; session?: SessionQuotaBadges }) {
   const ctx = usePlugin<typeof definition>()
-  const plan = createMemo(() => props.loaded?.alibaba)
 
-  const budget = createMemo(() => {
-    const current = plan()
+  const entries = createMemo(() => {
+    const rows: QuotaRow[] = []
+    const hints: GuidanceHint[] = []
+    const plan = props.loaded?.alibaba
 
-    if (!current?.ok || current.resetAt === undefined) return undefined
+    if (!props.loaded?.alibabaError && plan?.ok) {
+      const budget = plan.resetAt !== undefined ? computeBudgetBreakdown(plan.usedPercent, plan.resetAt, props.now) : undefined
+      const usedTone = budget ? healthTone(budget.health) : "success"
+      const targetTone: Tone = !budget ? "neutral" : budget.dailyAvailablePercent <= 0 ? "warning" : "success"
 
-    return computeBudgetBreakdown(current.usedPercent, current.resetAt, props.now)
+      rows.push({
+        id: "alibaba-monthly",
+        label: ctx.t("table.alibabaMonthly"),
+        usedPercent: Math.min(100, Math.max(0, plan.usedPercent)),
+        usedText: formatQuotaPercent(plan.usedPercent),
+        usedTone,
+        sessionText: props.session?.alibaba ?? "—",
+        targetText: budget ? `${formatQuotaPercent(budget.dailyAvailablePercent)}/d` : "—",
+        targetTone,
+        resetText: budget ? budget.cycle.countdownLabel : "—",
+      })
+    }
+
+    const agy = props.loaded?.agy
+
+    if (!props.loaded?.agyError && agy?.ok) {
+      for (const group of agy.groups) {
+        const summary = summarizeGroup(group, props.now)
+        const groupSession = props.session?.groups.find((entry) => entry.name === group.name)
+
+        if (summary.weekly) {
+          const pacing = summary.weekly.pacing
+          const isUnder = pacing.pace === "under-pace"
+          const isOver = pacing.pace === "over-pace" || pacing.pace === "exhausted"
+
+          const targetText = isUnder
+            ? `≥${Math.round(pacing.requiredDailyPercent)}%/d !`
+            : isOver
+              ? `${Math.round(pacing.availableDailyPercent)}%/d ↑`
+              : `${Math.round(pacing.availableDailyPercent)}%/d`
+
+          const targetTone: Tone = isUnder ? "warning" : isOver ? "danger" : "neutral"
+
+          rows.push({
+            id: `${group.name}-weekly`,
+            label: `${group.name} (${ctx.t("table.weeklySuffix")})`,
+            usedPercent: Math.min(100, Math.max(0, pacing.usedPercent)),
+            usedText: formatQuotaPercent(pacing.usedPercent),
+            usedTone: healthTone(pacing.health),
+            sessionText: groupSession?.weekly ?? "—",
+            targetText,
+            targetTone,
+            resetText: pacing.resetsInLabel ?? "—",
+          })
+
+          if (isUnder) {
+            hints.push({
+              id: `${group.name}-under`,
+              tone: "warning",
+              text: ctx.t("table.underPaceHint", {
+                name: group.name,
+                required: Math.round(pacing.requiredDailyPercent),
+              }),
+            })
+          }
+
+          if (isOver) {
+            hints.push({
+              id: `${group.name}-over`,
+              tone: "danger",
+              text: ctx.t("table.overPaceHint", { name: group.name }),
+            })
+          }
+        }
+
+        if (summary.fiveHour) {
+          const pacing = summary.fiveHour.pacing
+
+          rows.push({
+            id: `${group.name}-5h`,
+            label: `${group.name} (${ctx.t("table.fiveHourSuffix")})`,
+            usedPercent: Math.min(100, Math.max(0, pacing.usedPercent)),
+            usedText: formatQuotaPercent(pacing.usedPercent),
+            usedTone: healthTone(pacing.health),
+            sessionText: groupSession?.fiveHour ?? "—",
+            targetText: "—",
+            targetTone: "neutral",
+            resetText: pacing.resetsInLabel ?? "—",
+          })
+        }
+      }
+    }
+
+    return { rows, hints }
   })
 
-  // Same fallback as the /subscriptions dialog: without a reported reset the bar still reads as healthy.
-  const fill = () => {
-    const breakdown = budget()
+  return (
+    <Show when={entries().rows.length > 0}>
+      <div class="flex flex-col gap-2.5">
+        <div class="overflow-x-auto rounded-lg border border-border-base bg-surface-base">
+          <table class="w-full border-collapse text-left text-12-regular tabular-nums">
+            <thead>
+              <tr class="border-b border-border-base text-[11px] font-medium text-text-muted">
+                <th class="px-3 py-2 font-medium">{ctx.t("table.quota")}</th>
+                <th class="px-2 py-2 text-right font-medium">{ctx.t("table.used")}</th>
+                <th class="px-2 py-2 text-right font-medium">{ctx.t("table.session")}</th>
+                <th class="px-2 py-2 text-right font-medium">{ctx.t("table.target")}</th>
+                <th class="px-3 py-2 text-right font-medium">{ctx.t("table.reset")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={entries().rows}>
+                {(row) => (
+                  <tr class="border-b border-border-base/60 last:border-b-0">
+                    <td class="px-3 py-2 text-text-base" dir="auto">
+                      <div class="flex flex-col gap-1">
+                        <span class="truncate font-medium">{row.label}</span>
+                        <div class="h-1 w-24 overflow-hidden rounded-full bg-surface-raised-base">
+                          <div
+                            class={`h-full rounded-full ${barFillClass[row.usedTone]}`}
+                            style={{ width: `${row.usedPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    </td>
+                    <td class={`px-2 py-2 text-right font-medium ${toneTextClass[row.usedTone]}`}>{row.usedText}</td>
+                    <td class="px-2 py-2 text-right text-text-muted">{row.sessionText}</td>
+                    <td class={`px-2 py-2 text-right font-medium ${toneTextClass[row.targetTone]}`}>{row.targetText}</td>
+                    <td class="px-3 py-2 text-right text-text-muted">{row.resetText}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
 
-    return breakdown ? fillClass[healthTone(breakdown.health)] : fillClass.success
-  }
+        <Show when={entries().hints.length > 0}>
+          <div class="flex flex-col gap-1.5">
+            <For each={entries().hints}>
+              {(hint) => (
+                <div class={`rounded-md border px-3 py-2 text-12-regular ${hintBoxClass[hint.tone]}`} dir="auto">
+                  {hint.text}
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  )
+}
 
-  const places = createMemo(() => [plan()?.site, plan()?.region].filter(Boolean).join(" · "))
+function AlibabaStatusCard(props: { loaded?: LoadedSubscriptions }) {
+  const ctx = usePlugin<typeof definition>()
+  const plan = createMemo(() => props.loaded?.alibaba)
+  const hasIssue = createMemo(() => Boolean(props.loaded?.alibabaError) || Boolean(plan() && !plan()?.ok))
 
   return (
-    <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5">
-      <div class="flex items-center justify-between gap-2">
+    <Show when={hasIssue()}>
+      <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5">
         <div class="flex min-w-0 items-center gap-2 text-12-medium text-text-base">
           <ProviderIcon id="alibaba" class="!size-4 shrink-0 text-v2-icon-icon-base" aria-hidden="true" />
           <span class="truncate" dir="auto">{ctx.t("alibaba.heading")}</span>
         </div>
-        <Show when={budget()}>{(b) => <Pill tone={healthTone(b().health)} label={ctx.t(`health.${b().health}`)} />}</Show>
-      </div>
 
-      <Show when={props.loaded?.alibabaError}>
-        {(error) => <SourceLine tone="danger" text={`alibaba: ${firstLine(error()) ?? ctx.t("unavailable")}`} />}
-      </Show>
+        <Show when={props.loaded?.alibabaError}>
+          {(error) => <SourceLine tone="danger" text={`alibaba: ${firstLine(error()) ?? ctx.t("unavailable")}`} />}
+        </Show>
 
-      <Show when={!props.loaded?.alibabaError && plan()}>
-        {(current) => (
+        <Show when={!props.loaded?.alibabaError && plan() && !plan()?.ok}>
           <Show
-            when={current().ok}
+            when={plan()?.needsAuth}
             fallback={
-              <Show
-                when={current().needsAuth}
-                fallback={
-                  <SourceLine
-                    tone="danger"
-                    text={`alibaba: ${firstLine(current().error ?? "") ?? ctx.t("unavailable")}`}
-                  />
-                }
-              >
-                <SourceLine tone="warning" text={ctx.t("alibaba.signIn")} />
-                <span class="text-12-regular text-text-muted" dir="auto">
-                  {current().hint ?? ctx.t("alibaba.connectHint")}
-                </span>
-                <Button
-                  size="small"
-                  variant="outline"
-                  class="self-start mt-1"
-                  onClick={() => ctx.commands.run("alibaba.usage")}
-                >
-                  {ctx.t("alibaba.signInAction")}
-                </Button>
-              </Show>
+              <SourceLine
+                tone="danger"
+                text={`alibaba: ${firstLine(plan()?.error ?? "") ?? ctx.t("unavailable")}`}
+              />
             }
           >
-            <span class="text-[15px] font-medium leading-[var(--line-height-base)] tabular-nums text-text-strong">
-              {ctx.t("alibaba.used", { used: formatQuotaPercent(current().usedPercent) })}
-              {" · "}
-              <span class="text-text-muted font-normal">
-                {ctx.t("alibaba.remaining", { value: formatQuotaPercent(current().remainingPercent) })}
-              </span>
-              {/* The delta consumed while this session ran, beside the monthly figure, mirroring the TUI's
-                  ` · session +0.45%`. The text comes straight from the contract's formatDelta. */}
-              <Show when={props.session}>
-                {(delta) => (
-                  <span class="text-text-muted font-normal">{` · ${ctx.t("alibaba.sessionDelta", { delta: delta() })}`}</span>
-                )}
-              </Show>
+            <SourceLine tone="warning" text={ctx.t("alibaba.signIn")} />
+            <span class="text-12-regular text-text-muted" dir="auto">
+              {plan()?.hint ?? ctx.t("alibaba.connectHint")}
             </span>
-            <div
-              class="h-2 w-full overflow-hidden rounded-full bg-surface-raised-base"
-              role="progressbar"
-              aria-label={ctx.t("alibaba.monthly")}
-              aria-valuenow={Math.round(Math.min(100, Math.max(0, current().usedPercent)))}
-              aria-valuemin={0}
-              aria-valuemax={100}
+            <Button
+              size="small"
+              variant="outline"
+              class="self-start mt-1"
+              onClick={() => ctx.commands.run("alibaba.usage")}
             >
-              <div
-                class={`h-full rounded-full ${fill()}`}
-                style={{ width: `${Math.min(100, Math.max(0, current().usedPercent))}%` }}
-              />
-            </div>
-            <Show when={budget()}>
-              {(b) => (
-                <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
-                  <span class={b().dailyAvailablePercent <= 0 ? "text-v2-state-fg-warning" : "text-v2-state-fg-success"}>
-                    {ctx.t("alibaba.availableTodayWeek", {
-                      today: formatQuotaPercent(b().dailyAvailablePercent),
-                      week: formatQuotaPercent(b().weeklyAvailablePercent),
-                    })}
-                  </span>
-                  <span class="text-text-muted">{ctx.t("alibaba.resetsIn", { countdown: b().cycle.countdownLabel })}</span>
-                </div>
-              )}
-            </Show>
-            <Show when={places()}>
-              <span class="text-12-regular text-text-muted" dir="auto">{places()}</span>
-            </Show>
+              {ctx.t("alibaba.signInAction")}
+            </Button>
           </Show>
-        )}
-      </Show>
-    </div>
+        </Show>
+      </div>
+    </Show>
   )
 }
 
-function AgySection(props: { loaded?: LoadedSubscriptions; now: number; session?: SessionQuotaBadges }) {
+function AgyStatusCard(props: { loaded?: LoadedSubscriptions }) {
   const ctx = usePlugin<typeof definition>()
 
-  // One selector decides the section's state, the same collapse as the TUI sidebar's status memo.
   const status = createMemo(() => {
     if (props.loaded?.agyError) return "rpc-error"
     const result = props.loaded?.agy
 
-    if (!result) return "missing"
+    if (!result) return "ok"
 
     if (!result.ok) return result.needsAuth ? "auth" : "failed"
 
@@ -392,125 +467,25 @@ function AgySection(props: { loaded?: LoadedSubscriptions; now: number; session?
   })
 
   return (
-    <div class="flex flex-col gap-3">
-      <div class="text-12-medium text-text-muted">{ctx.t("agy.heading")}</div>
-
-      <Switch>
-        <Match when={status() === "rpc-error"}>
+    <Show when={status() !== "ok"}>
+      <div class="flex flex-col gap-2 rounded-lg border border-border-base bg-surface-base p-3.5">
+        <div class="text-12-medium text-text-muted">{ctx.t("agy.heading")}</div>
+        <Show when={status() === "rpc-error"}>
           <SourceLine tone="danger" text={`agy: ${firstLine(props.loaded?.agyError ?? "") ?? ctx.t("unavailable")}`} />
-        </Match>
-        <Match when={status() === "failed"}>
+        </Show>
+        <Show when={status() === "failed"}>
           <SourceLine tone="danger" text={`agy: ${firstLine(props.loaded?.agy?.error ?? "") ?? ctx.t("unavailable")}`} />
-        </Match>
-        <Match when={status() === "auth"}>
+        </Show>
+        <Show when={status() === "auth"}>
           <SourceLine tone="warning" text={ctx.t("agy.signIn")} />
           <span class="text-12-regular text-text-muted" dir="auto">
             {props.loaded?.agy?.hint ?? AGY_USAGE_AUTH_HINT}
           </span>
-        </Match>
-        <Match when={status() === "empty"}>
+        </Show>
+        <Show when={status() === "empty"}>
           <span class="text-12-regular text-text-muted">{ctx.t("agy.noGroups")}</span>
-        </Match>
-        <Match when={status() === "ok"}>
-          <For each={props.loaded?.agy?.groups ?? []}>
-            {(group) => (
-              <AgyGroupCard
-                group={group}
-                now={props.now}
-                session={props.session?.groups.find((entry) => entry.name === group.name)}
-              />
-            )}
-          </For>
-        </Match>
-      </Switch>
-    </div>
-  )
-}
-
-function AgyGroupCard(props: { group: AgyUsage.Group; now: number; session?: SessionGroupBadge }) {
-  const ctx = usePlugin<typeof definition>()
-  const summary = createMemo(() => summarizeGroup(props.group, props.now))
-  const weekly = createMemo(() => summary().weekly)
-  const fiveHour = createMemo(() => summary().fiveHour)
-
-  return (
-    <div class="flex flex-col gap-1.5 rounded-lg border border-border-base bg-surface-base p-3.5">
-      <div class="flex items-center justify-between gap-2">
-        <span class="min-w-0 truncate text-12-medium text-text-base" dir="auto">{props.group.name}</span>
-        <Show when={weekly()}>
-          {(w) => <Pill tone={healthTone(w().pacing.health)} label={ctx.t(`health.${w().pacing.health}`)} />}
         </Show>
       </div>
-
-      <Show when={weekly()} fallback={<span class="text-12-regular text-text-muted">{ctx.t("agy.noWeekly")}</span>}>
-        {(w) => {
-          const paceText = () => `${paceMarker[w().pacing.pace]}${ctx.t(paceLabelKey[w().pacing.pace])}`
-
-          // The short spend guidance for under-pace and the exhaustion line for danger, same facts as the TUI.
-          const guidance = () => {
-            const pacing = w().pacing
-
-            if (pacing.pace === "under-pace")
-              return {
-                tone: "warning" as const,
-                text: ctx.t("agy.spendPerDay", { required: Math.round(pacing.requiredDailyPercent) }),
-              }
-
-            if (pacing.pace === "over-pace" || pacing.pace === "exhausted")
-              return pacing.daysUntilExhaustion !== undefined
-                ? { tone: "danger" as const, text: ctx.t("agy.exhaustionDays", { days: pacing.daysUntilExhaustion.toFixed(1) }) }
-                : undefined
-
-            return undefined
-          }
-
-          return (
-            <>
-              <div class="flex flex-wrap items-center justify-between gap-x-3 text-12-regular tabular-nums">
-                <span class="flex items-center gap-1.5">
-                  <span class="text-text-base">
-                    {ctx.t("agy.weeklyAndDaily", {
-                      remaining: Math.round(w().pacing.remainingPercent),
-                      daily: Math.round(w().pacing.availableDailyPercent),
-                    })}
-                  </span>
-                  {/* The session-consumed share of the weekly window, the TUI's `(+X%)` suffix. */}
-                  <Show when={props.session?.weekly}>
-                    {(delta) => <span class="text-text-muted">{`(${delta()})`}</span>}
-                  </Show>
-                </span>
-                <Show when={w().pacing.resetsInLabel}>
-                  <span class="text-text-muted">{ctx.t("agy.resetsIn", { label: w().pacing.resetsInLabel })}</span>
-                </Show>
-              </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <Pill tone={paceTone(w().pacing.pace)} label={paceText()} />
-                {/* Concatenation, not a template literal: bun check cannot parse one used as a class inside a
-                    nested arrow child (the guidance() callback under the weekly Show). */}
-                <Show when={guidance()}>{(g) => <span class={"text-12-regular " + toneTextClass[g().tone]}>{g().text}</span>}</Show>
-              </div>
-            </>
-          )
-        }}
-      </Show>
-
-      <Show when={fiveHour()}>
-        {(f) => (
-          <div class="flex flex-wrap items-center gap-1.5 text-12-regular tabular-nums">
-            <span class="text-text-muted">
-              {f().pacing.resetsInLabel
-                ? ctx.t("agy.fiveHourLine", {
-                    remaining: Math.round(f().pacing.remainingPercent),
-                    resets: f().pacing.resetsInLabel,
-                  })
-                : ctx.t("agy.fiveHourOnly", { remaining: Math.round(f().pacing.remainingPercent) })}
-            </span>
-            <Show when={props.session?.fiveHour}>
-              {(delta) => <span class="text-text-muted">{`(${delta()})`}</span>}
-            </Show>
-          </div>
-        )}
-      </Show>
-    </div>
+    </Show>
   )
 }
