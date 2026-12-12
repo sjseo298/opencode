@@ -194,6 +194,9 @@ export const fakeDaemon = Effect.fn(function* () {
     }
     if (request.op === "create_pty") {
       const created = terminal(nextID++, String(request.group_id))
+      if (created.pty && typeof request.title === "string" && request.title !== "") {
+        created.pty.title = request.title
+      }
       processes.push(created)
       return { type: "created", process: created }
     }
@@ -209,7 +212,7 @@ export const fakeDaemon = Effect.fn(function* () {
       }
       return holdCreate.until ? holdCreate.until.then(create) : create()
     }
-    if (request.op === "control") return { type: "ok" }
+    if (request.op === "control" || request.op === "input") return { type: "ok" }
     // Unregisters, so the server sees it stopped; it keeps serving connections already open.
     if (request.op === "shutdown") {
       rmSync(path.join(directory, "service.json"), { force: true })

@@ -2,15 +2,18 @@ export * as PersistentPty from "./index.js"
 
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { Context, Effect, FiberSet, Layer, Schema, Stream } from "effect"
+import { Context, Duration, Effect, FiberSet, Layer, Schema, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
+  AGY_TERMINAL_TITLE,
   Added,
   Handoff,
   PersistentPty,
   ReadLines,
   Removed,
   Updated,
+  isActiveAgyTerminal,
+  type AgyNotifyResult,
   type ReadResult,
 } from "@opencode/schema/persistent-pty"
 import { Session } from "@opencode/schema/session"
@@ -157,6 +160,11 @@ export interface Interface {
   readonly rename: (id: Pty.ID, title: string | null) => Effect.Effect<Info, NotFoundError | UnavailableError>
   readonly snapshot: (id: Pty.ID) => Effect.Effect<Snapshot, NotFoundError | UnavailableError>
   readonly read: (sessionID: Session.ID, lines?: number) => Effect.Effect<ReadResult | null, UnavailableError>
+  readonly notifyAgy: (
+    sessionID: Session.ID,
+    text: string,
+    options?: { readonly submitDelayMs?: number },
+  ) => Effect.Effect<AgyNotifyResult>
   readonly remove: (id: Pty.ID) => Effect.Effect<void, NotFoundError | UnavailableError>
   readonly shutdown: () => Effect.Effect<void, UnavailableError>
   readonly handoff: () => Effect.Effect<Handoff | null, UnavailableError>
@@ -330,6 +338,50 @@ const makeLayer = (options: Options = {}) =>
         }
       })
 
+      const notifyAgy: Interface["notifyAgy"] = Effect.fn("PersistentPty.notifyAgy")(function* (
+        sessionID,
+        text,
+        options,
+      ) {
+        const line = text.replace(/[\r\n]+/g, " ").trim()
+        if (!line) return { notified: false, reason: "empty_text" }
+
+        const terminals = yield* list(sessionID).pipe(Effect.catch(() => Effect.succeed<Info[]>([])))
+        if (terminals.length === 0) return { notified: false, reason: "no_terminal" }
+
+        const candidates = terminals.filter((terminal) => terminal.status === "running" && isActiveAgyTerminal(terminal))
+        const preferredID = current.get(sessionID)
+        const target =
+          (preferredID ? candidates.find((terminal) => terminal.id === preferredID) : undefined) ?? candidates.at(-1)
+
+        if (!target) {
+          const agyTitle = AGY_TERMINAL_TITLE.toLowerCase()
+          const hasAgyTitled = terminals.some(
+            (terminal) =>
+              terminal.title.trim().toLowerCase() === agyTitle ||
+              terminal.userTitle?.trim().toLowerCase() === agyTitle,
+          )
+          return { notified: false, reason: hasAgyTitled ? "agy_not_running" : "no_agy_terminal" }
+        }
+
+        const attachmentID = `agy-notify-${crypto.randomUUID()}`
+        const submitDelayMs = Math.max(0, options?.submitDelayMs ?? 120)
+        return yield* Effect.gen(function* () {
+          yield* input(target.id, attachmentID, target.size.cols, target.size.rows, Buffer.from(line, "utf8"))
+          if (submitDelayMs > 0) yield* Effect.sleep(Duration.millis(submitDelayMs))
+          yield* input(target.id, attachmentID, target.size.cols, target.size.rows, Buffer.from("\r", "utf8"))
+          return { notified: true, ptyID: target.id } satisfies AgyNotifyResult
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed<AgyNotifyResult>({
+              notified: false,
+              ptyID: target.id,
+              reason: error instanceof Error ? error.message : String(error),
+            }),
+          ),
+        )
+      })
+
       const remove = Effect.fn("PersistentPty.remove")(function* (id: Pty.ID) {
         const terminal = yield* get(id)
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
@@ -488,6 +540,7 @@ const makeLayer = (options: Options = {}) =>
         rename,
         snapshot,
         read,
+        notifyAgy,
         remove,
         shutdown,
         handoff,

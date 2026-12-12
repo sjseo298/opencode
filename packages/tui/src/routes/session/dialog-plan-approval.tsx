@@ -455,8 +455,9 @@ export function DialogPlanApproval(props: {
         }
         dialog.clear()
         toast.show({
-          message:
-            "✅ Plan aprobado sin lanzar agente. Listo para ejecución externa (MCP) o para continuar manualmente.",
+          message: result.notifiedAgy?.notified
+            ? "✅ Plan aprobado — aviso enviado automáticamente a Antigravity (terminal activa)."
+            : "✅ Plan aprobado sin lanzar agente. Listo para ejecución externa (MCP) o para continuar manualmente.",
           variant: "success",
           duration: 5000,
         })

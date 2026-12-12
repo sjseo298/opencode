@@ -75,6 +75,7 @@ export type PlanApprovalEvent =
   | {
       readonly type: "approve_only.succeeded"
       readonly attempt: number
+      readonly notifiedAgy?: boolean
     }
   | {
       readonly type: "revoke.succeeded"
@@ -145,7 +146,15 @@ export type PlanApprovalEffect =
   | { readonly type: "dialog.close"; readonly refine?: boolean }
   | {
       readonly type: "toast.show"
-      readonly kind: "same" | "same_compacted" | "approve_only" | "fresh" | "fresh_kept" | "revoked" | "refine"
+      readonly kind:
+        | "same"
+        | "same_compacted"
+        | "approve_only"
+        | "approve_only_notified_agy"
+        | "fresh"
+        | "fresh_kept"
+        | "revoked"
+        | "refine"
     }
   | { readonly type: "toast.error"; readonly message?: string }
 
@@ -359,7 +368,7 @@ export function transitionPlanApproval(
       state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
       effects: [
         { type: "dialog.close" },
-        { type: "toast.show", kind: "approve_only" },
+        { type: "toast.show", kind: event.notifiedAgy ? "approve_only_notified_agy" : "approve_only" },
       ],
     }
   }

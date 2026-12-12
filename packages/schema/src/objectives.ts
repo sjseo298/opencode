@@ -2,6 +2,7 @@ export * as ObjectivesView from "./objectives.js"
 
 import { Option, Schema } from "effect"
 import { Model } from "./model.js"
+import { AgyNotifyResultSchema } from "./persistent-pty.js"
 import { Rpc } from "./rpc.js"
 import { optional } from "./schema.js"
 import type { SessionMetadata } from "./session-metadata.js"
@@ -346,6 +347,7 @@ export const ObjectivesHandoffOutputSchema = Schema.Struct({
   targetSessionID: optional(Schema.String),
   compacted: Schema.Boolean,
   compactionSummary: optional(Schema.String),
+  notifiedAgy: optional(AgyNotifyResultSchema),
   error: optional(Schema.String),
 }).annotate({ identifier: "ObjectivesView.HandoffOutput" })
 

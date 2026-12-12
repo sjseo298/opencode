@@ -110,6 +110,18 @@ describe("plan-approval-machine", () => {
       { type: "dialog.close" },
       { type: "toast.show", kind: "approve_only" },
     ])
+
+    const notified = transitionPlanApproval(selected.state, {
+      type: "approve_only.succeeded",
+      attempt: 1,
+      notifiedAgy: true,
+    })
+
+    expect(notified.state.status).toBe("closed")
+    expect(notified.effects).toEqual([
+      { type: "dialog.close" },
+      { type: "toast.show", kind: "approve_only_notified_agy" },
+    ])
   })
 
   test("same_session enters context sub-step defaulting to compact, supports keep_full and back, and preserves execution model", () => {

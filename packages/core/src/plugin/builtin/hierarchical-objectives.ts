@@ -19,6 +19,7 @@ import {
   type ReplanContextMode,
 } from "@opencode/schema/objectives"
 import { Plugin as OpenCodePlugin } from "@opencode/plugin"
+import { buildAgyApprovalNoticePrompt, type AgyNotifyResult } from "@opencode/schema/persistent-pty"
 import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
 import {
@@ -760,10 +761,24 @@ export async function executeMechanicalPlanHandoff(
       persistSessionObjectives(sessionID)
       await syncSessionObjectivesMetadata(sessionID, po, pluginCtx)
 
+      const notifyAgy = pluginCtx?.experimental?.terminal?.notifyAgy
+      const notifiedAgy: AgyNotifyResult | undefined = notifyAgy
+        ? await notifyAgy({
+            sessionID,
+            text: buildAgyApprovalNoticePrompt({ sessionID, title: po.title }),
+          }).catch(
+            (err: unknown): AgyNotifyResult => ({
+              notified: false,
+              reason: err instanceof Error ? err.message : String(err),
+            }),
+          )
+        : undefined
+
       return {
         ok: true,
         targetSessionID: sessionID,
         compacted: false,
+        ...(notifiedAgy ? { notifiedAgy } : {}),
       }
     }
 

@@ -385,6 +385,17 @@ export function fromPromise(plugin: Plugin) {
           experimental: {
             terminal: {
               read: adaptApiMethod(ExperimentalEndpoints["persistentPty.read"], host.experimental.terminal.read),
+              ...(host.experimental.terminal.notifyAgy
+                ? {
+                    notifyAgy: (input: { readonly sessionID: string; readonly text: string }) =>
+                      run(
+                        host.experimental.terminal.notifyAgy!({
+                          sessionID: Session.ID.make(input.sessionID),
+                          text: input.text,
+                        }),
+                      ),
+                  }
+                : {}),
             },
             generate: {
               text: adaptApiMethod(GenerateEndpoints["generate.text"], host.experimental.generate.text),

@@ -297,6 +297,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     experimental: {
       terminal: {
         read: (input) => persistentPty.read(input.sessionID, input.lines),
+        notifyAgy: (input) => persistentPty.notifyAgy(input.sessionID, input.text),
       },
       generate: {
         text: generateText,

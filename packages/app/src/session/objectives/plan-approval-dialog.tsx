@@ -467,6 +467,12 @@ export function DialogPlanApproval(props: {
         return
       }
 
+      if (effect.kind === "approve_only_notified_agy") {
+        showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedOnlyNotifiedAgy") })
+
+        return
+      }
+
       if (effect.kind === "approve_only") {
         showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedOnly") })
 
@@ -643,7 +649,11 @@ export function DialogPlanApproval(props: {
               return
             }
 
-            dispatch({ type: "approve_only.succeeded", attempt: effect.attempt })
+            dispatch({
+              type: "approve_only.succeeded",
+              attempt: effect.attempt,
+              notifiedAgy: result.notifiedAgy?.notified === true,
+            })
           },
           (cause: unknown) => {
             settle(effect.attempt)

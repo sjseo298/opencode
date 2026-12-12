@@ -1,5 +1,7 @@
 import type { CredentialApi, ExperimentalApi, ExperimentalGenerateApi, PluginApi } from "@opencode/client/effect/api"
 import type { Location } from "@opencode/schema/location"
+import type { AgyNotifyResult } from "@opencode/schema/persistent-pty"
+import type { Session } from "@opencode/schema/session"
 import type { Effect, Scope } from "effect"
 import type { PluginOptions } from "../options.js"
 import type { App } from "../app.js"
@@ -35,7 +37,12 @@ export interface Context {
   readonly credential: Pick<CredentialApi<unknown>, "activate">
   readonly event: EventDomain
   readonly experimental: {
-    readonly terminal: Pick<ExperimentalApi<unknown>["persistentPty"], "read">
+    readonly terminal: Pick<ExperimentalApi<unknown>["persistentPty"], "read"> & {
+      readonly notifyAgy?: (input: {
+        readonly sessionID: Session.ID
+        readonly text: string
+      }) => Effect.Effect<AgyNotifyResult>
+    }
     /** Stateless generation with a model and a prompt: no session, history or tools. Video jobs are server-only for now. */
     readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video">
     readonly artifact: ExperimentalArtifactDomain

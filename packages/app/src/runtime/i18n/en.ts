@@ -1952,6 +1952,8 @@ export const dict = {
   "dialog.planApproval.toast.approvedSame": "Plan approved (without compacting). Executing in current session.",
   "dialog.planApproval.toast.approvedOnly":
     "Plan approved without launching agent. Ready for external (MCP) updates or manual takeover.",
+  "dialog.planApproval.toast.approvedOnlyNotifiedAgy":
+    "Plan approved — Antigravity notified in active terminal to begin execution.",
   "dialog.planApproval.toast.approvedSameCompacted": "Compaction completed. Executing in current session.",
   "dialog.planApproval.toast.approvedFresh": "Fresh execution session started (previous session deleted).",
   "dialog.planApproval.toast.approvedFreshKept": "Fresh execution session started (previous session kept).",

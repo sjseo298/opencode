@@ -438,8 +438,10 @@ describe("Objectives Protocol MCP Server", () => {
       payload: { reason: "Ready for human approve_only" },
     })
 
-    // User approves inside OpenCode with mode: "approve_only" -> MUST NOT call session.prompt
+    // User approves inside OpenCode with mode: "approve_only" -> MUST NOT call session.prompt,
+    // and notifies an active /terminalAgy PTY when available.
     let promptCalled = false
+    const agyNotices: Array<{ sessionID: string; text: string }> = []
     const handoffRes = await executeMechanicalPlanHandoff(
       { sessionID, mode: "approve_only" },
       {
@@ -455,11 +457,25 @@ describe("Objectives Protocol MCP Server", () => {
             promptCalled = true
           },
         },
+        experimental: {
+          terminal: {
+            async notifyAgy(input: { sessionID: string; text: string }) {
+              agyNotices.push(input)
+              return { notified: true, ptyID: "pty_persistent_1" }
+            },
+          },
+        },
       },
     )
     expect(handoffRes.ok).toBe(true)
     expect(handoffRes.compacted).toBe(false)
     expect(promptCalled).toBe(false)
+    expect(handoffRes.notifiedAgy).toEqual({ notified: true, ptyID: "pty_persistent_1" })
+    expect(agyNotices).toHaveLength(1)
+    expect(agyNotices[0]?.sessionID).toBe(sessionID)
+    expect(agyNotices[0]?.text).not.toContain("\n")
+    expect(agyNotices[0]?.text).toContain("objectives_update_secondary")
+    expect(agyNotices[0]?.text).toContain("objectives_complete_primary")
     expect(getObjectives(sessionID)?.approvedByUser).toBe(true)
     expect(getObjectives(sessionID)?.status).toBe("exploring")
 
