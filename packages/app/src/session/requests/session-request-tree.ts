@@ -88,15 +88,11 @@ export function sessionFormRequest(
   session: SessionInfo[],
   request: Record<string, FormInfo[] | undefined> | ((sessionID: string) => FormInfo[] | undefined),
   sessionID?: string,
+  include: (item: FormInfo) => boolean = (item) =>
+    readAlibabaAuthGateFormMetadata(item.metadata) !== undefined ||
+    item.metadata?.kind === "question" ||
+    item.metadata?.kind === "websearch.provider" ||
+    item.metadata?.kind === "mcp-elicitation",
 ) {
-  return sessionTreeRequest(
-    session,
-    request,
-    sessionID,
-    (item) =>
-      readAlibabaAuthGateFormMetadata(item.metadata) !== undefined ||
-      item.metadata?.kind === "question" ||
-      item.metadata?.kind === "websearch.provider" ||
-      item.metadata?.kind === "mcp-elicitation",
-  )
+  return sessionTreeRequest(session, request, sessionID, include)
 }

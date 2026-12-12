@@ -11,6 +11,7 @@ import { ConfigFormatter } from "@opencode/schema/config/formatter"
 import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { ConfigAlibaba } from "@opencode/schema/config/alibaba"
 import { ConfigObjectives } from "@opencode/schema/config/objectives"
@@ -189,6 +190,9 @@ export function normalize(input: unknown): Result {
     isRecord(input.provider) || isRecord(input.providers),
     diagnostics,
   )
+
+  const identities = decodeMap(input.identities, ConfigIdentity.Info, ["identities"], diagnostics, decodeEncoded)
+  if (Object.keys(identities).length || isRecord(input.identities)) encoded.identities = identities
 
   const toolRules = migrateTools(input.tools, diagnostics)
   const permissionRules = migratePermissions(input.permission, diagnostics)

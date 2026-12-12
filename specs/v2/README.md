@@ -33,6 +33,7 @@ Generated clients follow the assembled public `HttpApi`. GitHub issues own activ
 | [Provider policy](./provider-policy.md)             | Accepted and implemented | Allow or deny provider use and permission checks, with Console-managed statements having final authority. |
 | [Claude Agent provider](./claude-agent-provider.md) | Draft                    | Record the design decisions behind the Claude Agent provider.                                             |
 | [Antigravity provider](./antigravity-provider.md)   | Accepted and implemented | Record the homologation architecture, network protocols, and OAuth integration with Cloud Code Assist.    |
+| [Identities](./identities.md)                       | Draft                    | Sign in once with a company identity provider and use the token for providers and MCP servers.            |
 
 ## Historical Context
 

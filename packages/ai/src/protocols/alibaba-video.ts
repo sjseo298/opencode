@@ -87,7 +87,7 @@ type Output = Effect.Success<ReturnType<typeof route.text>>
 const failed = (output: Output, code: string | undefined, detail: string | undefined) => {
   const message = `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
   if (code !== undefined && CONTENT_POLICY.has(code)) return output.contentPolicy(message)
-  return output.ended("failed", message, MediaProtocol.failure(FAILURE, code))
+  return output.failed(message, MediaProtocol.failure(FAILURE, code))
 }
 
 /** Model Studio bills video by the second; a malformed count is no usage. */
@@ -186,23 +186,19 @@ const decodeStart = Effect.fn("AlibabaVideo.decodeStart")(function* (
 const decodeTask = route.decodeJson(TaskResponse)
 
 const decodeStatus = Effect.fn("AlibabaVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
 ) {
-  const output = yield* decodeTask(response)
-  return MediaProtocol.status(STATUS, output.value.output.task_status ?? "")
+  const task = output.value.output
+  return yield* output.status(STATUS, task.task_status ?? "", () =>
+    failed(output, task.code ?? undefined, task.message ?? undefined),
+  )
 })
 
 const decodeResult = Effect.fn("AlibabaVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
   const task = output.value.output
-  const status = MediaProtocol.state(STATUS, task.task_status ?? "")
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") return yield* failed(output, task.code ?? undefined, task.message ?? undefined)
-  if (status !== "completed")
-    return yield* output.ended("cancelled", `${route.name} task ${context.token} was cancelled`)
   const url = task.video_url ?? undefined
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const total = usageSeconds(output.value.usage)
@@ -236,8 +232,7 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   token: Token,
   // Required on submit only; the task GET rejects it ("does not support asynchronous calls").
   start: { headers: { "X-DashScope-Async": "enable" }, body: { from: fromRequest }, decode: decodeStart },
-  status: { path: taskPath, decode: decodeStatus },
-  result: { path: taskPath, decode: decodeResult },
+  job: route.job({ path: taskPath, decode: decodeTask, status: decodeStatus, result: decodeResult }),
   // Model Studio documents no cancel call; VideoClient reports UnsupportedOperation.
 })
 

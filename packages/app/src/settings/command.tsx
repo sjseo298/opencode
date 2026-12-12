@@ -5,7 +5,7 @@ import type { SettingsRootTab } from "./surface"
 
 export const settingsOpenCommand = { id: "settings.open", keybind: "mod+comma" }
 
-export const settingsOpenWindowCommand = { id: "settings.openWindow" }
+export const settingsOpenWindowCommand = { id: "settings.openWindow", keybind: "mod+shift+comma" }
 
 export function useSettingsDialog(defaultValue?: SettingsRootTab) {
   const settings = useSettingsSurface()
@@ -16,9 +16,9 @@ export function useSettingsDialog(defaultValue?: SettingsRootTab) {
 export function useSettingsCommand() {
   const command = useCommand()
   const language = useLanguage()
-  const settings = useSettingsSurface()
   const show = useSettingsDialog()
   const showThemes = useSettingsDialog("appearance")
+  const openWindow = useSettingsOpenWindowOptions()
 
   command.register("settings", () => [
     {
@@ -36,7 +36,26 @@ export function useSettingsCommand() {
       slash: "themes",
       onSelect: showThemes,
     },
-    ...(settings.canPopOut()
+    ...openWindow(),
+  ])
+
+  return show
+}
+
+/** Registers the shortcut that pops inline Settings into its own window. */
+export function useSettingsOpenWindowCommand() {
+  const command = useCommand()
+  const openWindow = useSettingsOpenWindowOptions()
+
+  command.register("settings.openWindow", openWindow)
+}
+
+function useSettingsOpenWindowOptions() {
+  const language = useLanguage()
+  const settings = useSettingsSurface()
+
+  return () =>
+    settings.canPopOut()
       ? [
           {
             ...settingsOpenWindowCommand,
@@ -45,8 +64,5 @@ export function useSettingsCommand() {
             onSelect: () => void settings.popOut(),
           },
         ]
-      : []),
-  ])
-
-  return show
+      : []
 }

@@ -252,8 +252,8 @@ function shouldSkipLocalServer(): boolean {
 }
 
 async function fetchWithHeaderTimeout(
-  fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  input: RequestInfo | URL,
+  fetchFn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+  input: string | URL | Request,
   init: RequestInit | undefined,
   timeoutMs: number,
   callerSignal?: AbortSignal,
@@ -3513,7 +3513,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
 export const AntigravityCLIOAuthPlugin = createAntigravityPlugin(ANTIGRAVITY_PROVIDER_ID);
 export const GoogleOAuthPlugin = AntigravityCLIOAuthPlugin;
 
-function toUrlString(value: RequestInfo): string {
+function toUrlString(value: string | URL | Request): string {
   if (typeof value === "string") {
     return value;
   }
@@ -3524,7 +3524,7 @@ function toUrlString(value: RequestInfo): string {
   return value.toString();
 }
 
-function toWarmupStreamUrl(value: RequestInfo): string {
+function toWarmupStreamUrl(value: string | URL | Request): string {
   const urlString = toUrlString(value);
   try {
     const url = new URL(urlString);

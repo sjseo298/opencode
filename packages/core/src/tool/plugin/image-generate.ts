@@ -15,6 +15,7 @@ import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Form } from "../../form.js"
+import { Flag } from "../../flag.js"
 import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Location } from "../../location.js"
@@ -29,6 +30,7 @@ import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { collectBoundedResponseBody } from "../http-body.js"
+import { startedHint } from "../wait-guidance.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
@@ -46,6 +48,12 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
 
 export const description = [
@@ -134,6 +142,7 @@ export const Plugin = {
     const forms = yield* Form.Service
     const jobs = yield* Job.Service
     const location = yield* Location.Service
+    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const execution = yield* Effect.serviceOption(SessionExecution.Service)
@@ -303,6 +312,11 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+        if (!(yield* jobs.deliver(input.id))) {
+          yield* jobs.completeBackground(input.notificationID)
+          return
+        }
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,
@@ -638,8 +652,12 @@ export const Plugin = {
                 for (let idx = 0; idx < result.images.length; idx += 1) {
                   const image = result.images[idx]
                   const bytes = Buffer.from(image.data, "base64")
-                  const mime = Mime.detectMedia(bytes)
-                  const ext = EXTENSIONS[mime ?? "image/png"] ?? ".png"
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = "mime" in image && image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
                   const itemStem = !isBatch
                     ? stem
                     : target
@@ -751,7 +769,7 @@ export const Plugin = {
                       queueHeadline,
                       "You will be notified automatically when it finishes or fails.",
                       "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                      "Work on other tasks, or briefly tell the user what you started and end your response.",
+                      startedHint(flags.current().full_codemode.enabled),
                     ]
                 ).join("\n"),
                 metadata: {

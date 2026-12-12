@@ -47,6 +47,8 @@ const it = testEffect(
             Effect.as({ images: [{ type: "image", data: PNG, mime: "image/png" }] } satisfies ImageResult),
           ),
         decisions: () => Effect.die("unused"),
+        transcription: () => Effect.die("unused"),
+        speech: () => Effect.die("unused"),
         video: {
           start: (input) =>
             Effect.sync(() => fixture.videoStarts.push(input)).pipe(

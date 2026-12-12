@@ -721,7 +721,7 @@ const STREAM_ACTION = "streamGenerateContent";
 /**
  * Detects requests headed to the Google Generative Language API so we can intercept them.
  */
-export function isGenerativeLanguageRequest(input: RequestInfo): input is string {
+export function isGenerativeLanguageRequest(input: string | URL | Request): input is string {
   return typeof input === "string" && input.includes("generativelanguage.googleapis.com");
 }
 
@@ -813,7 +813,7 @@ export function splitOverflowSystemInstruction(
 }
 
 export function prepareAntigravityRequest(
-  input: RequestInfo,
+  input: string | URL | Request,
   init: RequestInit | undefined,
   accessToken: string,
   projectId: string,
@@ -822,7 +822,7 @@ export function prepareAntigravityRequest(
   forceThinkingRecovery = false,
   options?: PrepareRequestOptions,
 ): {
-  request: RequestInfo;
+  request: string | URL | Request;
   init: RequestInit;
   streaming: boolean;
   requestedModel?: string;

@@ -204,8 +204,8 @@ interface AntigravityDebugRequestMeta {
   originalUrl: string;
   resolvedUrl: string;
   method?: string;
-  headers?: HeadersInit;
-  body?: BodyInit | null;
+  headers?: RequestInit["headers"];
+  body?: RequestInit["body"];
   streaming: boolean;
   projectId?: string;
 }
@@ -214,7 +214,7 @@ interface AntigravityDebugResponseMeta {
   body?: string;
   note?: string;
   error?: unknown;
-  headersOverride?: HeadersInit;
+  headersOverride?: RequestInit["headers"];
 }
 
 let requestCounter = 0;
@@ -288,7 +288,7 @@ export function logAntigravityDebugResponse(
 /**
  * Obscures sensitive headers and returns a plain object for logging.
  */
-function maskHeaders(headers?: HeadersInit | Headers): Record<string, string> {
+function maskHeaders(headers?: RequestInit["headers"] | Headers): Record<string, string> {
   if (!headers) {
     return {};
   }

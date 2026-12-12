@@ -1,8 +1,9 @@
 import type { ModelInfo } from "@opencode/client"
-import { createEffect, createMemo, createSignal, Show } from "solid-js"
+import { useRenderer } from "@opentui/solid"
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
-import { useDialog } from "../ui/dialog"
+import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
 import { DialogIntegration } from "./dialog-integration"
 import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
@@ -17,6 +18,7 @@ import { useToast } from "../ui/toast"
 import { isObjectivesExecutionPhase, readSessionRoleModels } from "@opencode/schema/objectives"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
+import { Spinner } from "./spinner"
 
 export type ModelDialogMode = "execution" | "plan" | "both"
 
@@ -220,6 +222,15 @@ function DialogConnectedModels(props: {
 
   const showExtra = createMemo(() => connected() && !props.integrationID)
 
+  // Right after a sign-in, some providers are still discovering their models, such as a LiteLLM proxy's deployments,
+  // so an empty list says it is loading for a while before saying it is empty.
+  const renderer = useRenderer()
+  const [discovering, setDiscovering] = createSignal(props.integrationID !== undefined)
+  if (props.integrationID) {
+    const timer = renderer.clock.setTimeout(() => setDiscovering(false), 10_000)
+    onCleanup(() => renderer.clock.clearTimeout(timer))
+  }
+
   // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
   // rebuilding one per model on every key.
   const modelOptions = createMemo(() =>
@@ -232,8 +243,6 @@ function DialogConnectedModels(props: {
             model.providerID === props.integrationID ||
             providers().get(model.providerID)?.integrationID === props.integrationID,
         )
-        // A model's faster and slower speeds are chosen with the speed selector.
-        .filter((model) => !local.model.isSpeed({ providerID: model.providerID, modelID: model.id }))
         .map((model) => {
           const provider = providers().get(model.providerID)
           const value = { providerID: model.providerID, modelID: model.id }
@@ -346,7 +355,7 @@ function DialogConnectedModels(props: {
   )
 
   const currentHighlighted = createMemo(() =>
-    props.mode === "plan" ? local.model.plan.current() : (local.model.execution.current() ?? local.model.standard()),
+    props.mode === "plan" ? local.model.plan.current() : (local.model.execution.current() ?? local.model.current()),
   )
 
   return (
@@ -376,6 +385,13 @@ function DialogConnectedModels(props: {
         },
       ]}
       onFilter={setQuery}
+      emptyView={
+        discovering() ? (
+          <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+            <Spinner>Loading models…</Spinner>
+          </box>
+        ) : undefined
+      }
       flat={true}
       skipFilter={true}
       title={title()}

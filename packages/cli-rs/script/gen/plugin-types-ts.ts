@@ -216,12 +216,15 @@ function callable(name: string, indent: string, arrow: boolean): string {
       const parsed = translateFieldType(type!)
       return `${inner}${key(field)}${optional || parsed.optional ? "?" : ""}: ${parsed.type}`
     }
+    const prop = operation.body === "bytes" || operation.body === "json" ? undefined : resolved(body!).properties?.[field]
     const written =
       operation.body === "bytes"
         ? "string"
         : operation.body === "json"
           ? ts(body!, inner)
-          : ts(resolved(body!).properties![field], inner)
+          : prop
+            ? ts(prop, inner)
+            : "unknown"
     return `${inner}${key(field)}${optional ? "?" : ""}: ${written}`
   })
   const input = fields.length === 0 ? "{}" : `{\n${fields.join("\n")}\n${indent}}`
@@ -280,10 +283,15 @@ function ts(target: Schema, indent: string): string {
     return union(present.map((alt) => ts(alt, indent)))
   }
   if (target.allOf) {
-    const parts = target.allOf.map((part) => {
+    // A part with only a description (a field's description on a shared type) adds no type.
+    const typed = target.allOf.filter((part) =>
+      Object.keys(part).some((key) => !["title", "description", "default", "examples"].includes(key)),
+    )
+    const parts = typed.map((part) => {
       const rendered = ts(part, indent)
       return rendered.includes(" | ") ? `(${rendered})` : rendered
     })
+    if (parts.length === 0) return "unknown"
     return parts.length === 1 ? parts[0] : parts.join(" & ")
   }
   if (Array.isArray(target.type)) {
@@ -374,6 +382,12 @@ const api = `  // The plugin's objects -----------------------------------------
     session(id: string): Session | undefined
     sessions(): Session[]
     family(id: string): Family
+    /**
+     * The loaded messages of session \`id\`, oldest first. They hold no provider replay state: no \`native\` (a
+     * completed compaction's is \`{ messages: true }\` when the provider kept a window), \`snapshot\`, \`rawFinish\` or
+     * running tool \`data\`. A user file the server keeps as a blob (\`experimental.media_blob\`) holds its
+     * \`media:<hash>\` ref in \`data\`; \`experimental.media.get\` reads its bytes.
+     */
     messages(id: string): ${server("Session.Message.Info")}[]
     /** The inbox items of session \`id\` the server has not delivered yet, oldest first; empty while its inbox is not loaded. */
     pending(id: string): ${server("Session.Inbox.Info")}[]

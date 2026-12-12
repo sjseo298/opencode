@@ -77,7 +77,7 @@ export function truncateTextForLog(text: string, maxChars: number): string {
 }
 
 export function formatBodyPreviewForLog(
-  body: BodyInit | null | undefined,
+  body: RequestInit["body"] | undefined,
   maxChars: number,
 ): string | undefined {
   if (body == null) {

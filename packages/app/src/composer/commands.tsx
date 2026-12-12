@@ -1,8 +1,13 @@
+import { createMemo } from "solid-js"
 import { useCommand, type CommandOption } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { DialogSelectModel } from "@/providers/models/select-dialog"
 import { DialogCompactionContextWindow } from "@/providers/models/compaction-context-dialog"
 import { createCompactionModelSelection, createRoleModelSelection } from "@/providers/models/role-models"
+import { createModelPresets } from "@/providers/models/preset-menu"
+import { PRESET_SLOTS, toggleSpeed } from "@/providers/models/presets"
+import { useSettings } from "@/settings/model"
+import { createMediaQuery } from "@solid-primitives/media"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useSessionLayout } from "@/session/session-layout"
@@ -13,6 +18,9 @@ import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
 import { toaster } from "@opencode/ui/toast"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
+import { composerSecrets, secretScopeKey } from "@/secrets/composer-secret-state"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
+import { parseSecretCommandName } from "@/secrets/name"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -30,6 +38,12 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const { params } = useSessionLayout()
   const data = useData()
   const sdk = useServerSDK()
+
+  const envSecrets = createEnvSecretsEnabled(
+    () => data,
+    () => workspace().directory,
+  )
+
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
@@ -78,6 +92,11 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     void dialog.show(() => <DialogAntigravity directory={workspace().directory} />)
   }
 
+  const openSecretBar = (_source?: string, rawInput?: string) => {
+    const initialName = rawInput ? parseSecretCommandName(rawInput) : ""
+    composerSecrets.open(secretScopeKey(params.id, workspace().directory), { mode: "add", name: initialName })
+  }
+
   // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,
   // commands, models and skills, so the data layer refreshes them without restarting the app.
   // The result still reports after this composer unmounts: toasts are app-wide.
@@ -118,6 +137,14 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       })
     })
   }
+
+  const settings = useSettings()
+  const mobile = createMediaQuery("(max-width: 767px)")
+  // The preset menu (Settings › Experimental) stands in for the model dialog on wider screens.
+  const presetMenu = () => settings.general.modelPresets() !== "off" && !mobile()
+
+  // Read only while the menu is on, so the experiment costs nothing when it is off.
+  const presets = createMemo(() => (presetMenu() ? createModelPresets({ model }) : undefined))
 
   const bothModel = createRoleModelSelection({
     role: "both",
@@ -249,6 +276,36 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keywords: "variants thinking effort",
       onSelect: () => void chooseVariant(),
     }),
+    // Each saved preset switches from the keyboard without opening the menu.
+    ...(presets()
+      ?.valid()
+      .slice(0, PRESET_SLOTS)
+      .map((_, index) =>
+        modelCommand({
+          id: `model.preset.${index + 1}`,
+          title: language.t("model.presets.switch", { number: index + 1 }),
+          description: language.t("model.presets.switch.description", { number: index + 1 }),
+          keybind: `alt+${index + 1}`,
+          onSelect: () => presets()?.switchTo(index + 1),
+        }),
+      ) ?? []),
+    // With the preset menu on, /fast turns the fast speed on or off, as ⌥F does in the menu: from any other speed it
+    // goes back to standard.
+    ...(presetMenu() && model.speed?.list().some((speed) => speed.faster)
+      ? [
+          modelCommand({
+            id: "model.speed.fast",
+            title: language.t("command.model.speed.fast"),
+            description: language.t("command.model.speed.fast.description"),
+            slash: "fast",
+            onSelect: () => {
+              const speed = model.speed
+
+              if (speed) speed.set(speed.current() ? undefined : toggleSpeed(speed.list()))
+            },
+          }),
+        ]
+      : []),
     // Only for a model that has other speeds, so nothing about speeds shows for the rest.
     ...(model.speed?.list().length
       ? [
@@ -315,6 +372,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       keywords: "prune delete old sessions retention cleanup",
       slash: "prune",
       onSelect: () => void openPrune(),
+    }),
+    providerCommand({
+      id: "secret.set",
+      title: language.t("command.secret.set"),
+      description: language.t("command.secret.set.description"),
+      slash: "secret",
+      slashArguments: true,
+      disabled: !envSecrets(),
+      hidden: !envSecrets(),
+      onSelect: (source, input) => openSecretBar(source, input),
     }),
     serverCommand({
       id: "config.reload",
