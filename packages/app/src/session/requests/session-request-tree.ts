@@ -1,5 +1,6 @@
 import type { FormInfo, PermissionRequest, SessionInfo } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
+import { readAlibabaAuthGateFormMetadata } from "@opencode/schema/alibaba-usage"
 
 function sessionTreeRequest<T>(
   session: SessionInfo[],
@@ -93,6 +94,7 @@ export function sessionFormRequest(
     request,
     sessionID,
     (item) =>
+      readAlibabaAuthGateFormMetadata(item.metadata) !== undefined ||
       item.metadata?.kind === "question" ||
       item.metadata?.kind === "websearch.provider" ||
       item.metadata?.kind === "mcp-elicitation",

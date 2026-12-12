@@ -438,6 +438,67 @@ export function hasAlibabaTokenPlanModel(input: {
   )
 }
 
+/** Form metadata key tagging a Core-emitted mechanical Alibaba OAuth gate form. */
+export const ALIBABA_AUTH_GATE_FORM_KEY = "alibabaAuthGate" as const
+
+/** Boolean field key answered by TUI/Web once OAuth login completes. */
+export const ALIBABA_AUTH_GATE_ANSWER_FIELD = "authenticated" as const
+
+export const AuthGateFormMetadataSchema = Schema.Struct({
+  providerID: Schema.String,
+  modelID: optional(Schema.String),
+  reason: optional(Schema.String),
+}).annotate({ identifier: "AlibabaUsage.AuthGateFormMetadata" })
+
+export type AuthGateFormMetadata = typeof AuthGateFormMetadataSchema.Type
+
+const decodeAuthGateFormContainer = Schema.decodeUnknownOption(
+  Schema.Struct({
+    [ALIBABA_AUTH_GATE_FORM_KEY]: AuthGateFormMetadataSchema,
+  }),
+)
+
+/** Builds the `Form.Info.metadata` payload for a Core-level Alibaba OAuth gate. */
+export function buildAlibabaAuthGateFormMetadata(input: AuthGateFormMetadata): {
+  readonly [ALIBABA_AUTH_GATE_FORM_KEY]: AuthGateFormMetadata
+} {
+  return {
+    [ALIBABA_AUTH_GATE_FORM_KEY]: {
+      providerID: input.providerID,
+      ...(input.modelID !== undefined ? { modelID: input.modelID } : {}),
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    },
+  }
+}
+
+/** Extracts validated Alibaba OAuth gate metadata from `form.metadata`, or undefined for normal forms. */
+export function readAlibabaAuthGateFormMetadata(metadata: unknown): AuthGateFormMetadata | undefined {
+  return Option.getOrUndefined(decodeAuthGateFormContainer(metadata))?.[ALIBABA_AUTH_GATE_FORM_KEY]
+}
+
+export interface ObjectivesAuthConfigEntryLike {
+  readonly type: string
+  readonly info?: {
+    readonly objectives?: {
+      readonly require_alibaba_auth_for_quota?: boolean
+    }
+  }
+}
+
+/** Reads `objectives.require_alibaba_auth_for_quota` from server config documents (default: `true`). */
+export function readObjectivesAlibabaAuthRequired(
+  docs: readonly ObjectivesAuthConfigEntryLike[] | undefined,
+): boolean {
+  if (!docs) return true
+  const last = docs
+    .filter(
+      (entry) =>
+        entry.type === "document" && entry.info?.objectives?.require_alibaba_auth_for_quota !== undefined,
+    )
+    .at(-1)
+  return last?.info?.objectives?.require_alibaba_auth_for_quota ?? true
+}
+
 const decodeSessionQuotaOption = Schema.decodeUnknownOption(SessionQuotaSchema)
 
 /** Safely decodes a persisted `session.metadata.alibabaQuota` value. */

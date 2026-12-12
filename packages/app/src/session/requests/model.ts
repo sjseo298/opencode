@@ -5,9 +5,15 @@ import {
   type JobInfo,
   type PermissionRequest,
 } from "@opencode/client/promise"
+import {
+  ALIBABA_AUTH_GATE_ANSWER_FIELD,
+  readAlibabaAuthGateFormMetadata,
+} from "@opencode/schema/alibaba-usage"
 import { MediaGate } from "@opencode/schema/media-gate"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { abort } from "@opencode/util/abort"
 import { useParams } from "@solidjs/router"
+import { openAlibabaAuthGateDialog } from "@/providers/alibaba/auth-gate"
 import { showToast } from "@/shell/notifications/toast"
 import { useServerSDK } from "@/runtime/server/client"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -44,15 +50,24 @@ export function createSessionRequestModel() {
   const autoApprove = useServer().ctx.autoApprove
   const language = useLanguage()
   const settings = useSettings()
+  const dialog = useDialog()
   // Manual replies from the dock, by request. Requests nobody answered from this dock have no entry.
   const [replies, setReplies] = createSignal<Readonly<Record<string, PermissionReplyState>>>({})
   const runs = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>()
+  const handledAlibabaAuthForms = new Set<string>()
   const replyState = (requestID: string) => replies()[requestID] ?? INITIAL_PERMISSION_REPLY_STATE
 
   const stop = serverSDK.event.on("permission.replied", (event) => dispatch(event.data.requestID, { type: "resolved" }))
+  const stopFormReplied = serverSDK.event.on("form.replied", (event) => handledAlibabaAuthForms.delete(event.data.id))
+
+  const stopFormCancelled = serverSDK.event.on("form.cancelled", (event) =>
+    handledAlibabaAuthForms.delete(event.data.id),
+  )
 
   onCleanup(() => {
     stop()
+    stopFormReplied()
+    stopFormCancelled()
     Object.keys(untrack(replies)).forEach((id) => dispatch(id, { type: "disposed" }))
   })
 
@@ -168,12 +183,59 @@ export function createSessionRequestModel() {
     )
   })
 
+  const alibabaAuthGateForm = createMemo(() => {
+    const form = formRequest()
+
+    if (!form) return
+    const meta = readAlibabaAuthGateFormMetadata(form.metadata)
+
+    if (!meta) return
+
+    return { form, meta }
+  })
+
+  createEffect(() => {
+    const gate = alibabaAuthGateForm()
+
+    if (!gate) return
+    const { form, meta } = gate
+
+    if (handledAlibabaAuthForms.has(form.id)) return
+    handledAlibabaAuthForms.add(form.id)
+    openAlibabaAuthGateDialog({
+      dialog,
+      directory: sdk().directory,
+      sessionID: form.sessionID,
+      reason: meta.reason,
+      onAuthenticated: () => {
+        void serverSDK.api.session.form
+          .reply({
+            sessionID: form.sessionID,
+            formID: form.id,
+            answer: { [ALIBABA_AUTH_GATE_ANSWER_FIELD]: true },
+          })
+          .catch(() => undefined)
+      },
+      onCancel: () => {
+        void serverSDK.api.session.form
+          .cancel({ sessionID: form.sessionID, formID: form.id })
+          .catch(() => undefined)
+      },
+    })
+  })
+
   const blocked = createMemo(() => {
     const id = params.id
 
     if (!id) return false
 
-    return !!permissionRequest() || !!questionRequest() || !!elicitationRequest() || !!websearch.request()
+    return (
+      !!alibabaAuthGateForm() ||
+      !!permissionRequest() ||
+      !!questionRequest() ||
+      !!elicitationRequest() ||
+      !!websearch.request()
+    )
   })
 
   const primary = () => {

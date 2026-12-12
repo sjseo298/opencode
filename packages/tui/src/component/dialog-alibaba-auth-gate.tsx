@@ -2,6 +2,7 @@ import {
   AlibabaUsageRpc,
   buildOAuthPortCommands,
   isAlibabaTokenPlanProvider,
+  readObjectivesAlibabaAuthRequired,
   type AlibabaUsage,
 } from "@opencode/schema/alibaba-usage"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
@@ -14,27 +15,7 @@ import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { useToast } from "../ui/toast"
 
-type ConfigEntryLike = {
-  readonly type: string
-  readonly info?: {
-    readonly objectives?: {
-      readonly require_alibaba_auth_for_quota?: boolean
-    }
-  }
-}
-
-/** Reads `objectives.require_alibaba_auth_for_quota` from server config documents (default: `true`). */
-export function readObjectivesAlibabaAuthRequired(docs: readonly ConfigEntryLike[] | undefined): boolean {
-  if (!docs) return true
-  let value: boolean | undefined
-  for (const entry of docs) {
-    if (entry.type !== "document" || entry.info?.objectives === undefined) continue
-    if (entry.info.objectives.require_alibaba_auth_for_quota !== undefined) {
-      value = entry.info.objectives.require_alibaba_auth_for_quota
-    }
-  }
-  return value ?? true
-}
+export { readObjectivesAlibabaAuthRequired }
 
 export function DialogAlibabaAuthGate(props: {
   sessionID?: string
@@ -179,7 +160,7 @@ export function DialogAlibabaAuthGate(props: {
   onMount(() => {
     dialog.setSize("large")
     dialog.setCentered(true)
-    void beginLogin(false)
+    void beginLogin(true)
   })
   onCleanup(() => {
     dialog.setSize("medium")

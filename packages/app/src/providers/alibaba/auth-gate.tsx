@@ -1,6 +1,7 @@
 import {
   AlibabaUsageRpc,
   isAlibabaTokenPlanProvider,
+  readObjectivesAlibabaAuthRequired,
   type AlibabaUsage,
 } from "@opencode/schema/alibaba-usage"
 import { writeClipboard } from "@opencode/session-ui/copy"
@@ -17,6 +18,8 @@ import { AlibabaOAuthPortCommands, resolveAlibabaCallbackOrigin } from "./oauth-
 
 export const DEFAULT_COMPACTION_HANDOFF_TIMEOUT_MS = 30 * 60_000
 
+export { readObjectivesAlibabaAuthRequired }
+
 type ConfigEntryLike = {
   readonly type: string
   readonly info?: {
@@ -25,23 +28,6 @@ type ConfigEntryLike = {
       readonly require_alibaba_auth_for_quota?: boolean
     }
   }
-}
-
-/** Reads `objectives.require_alibaba_auth_for_quota` from server config documents (default: `true`). */
-export function readObjectivesAlibabaAuthRequired(docs: readonly ConfigEntryLike[] | undefined): boolean {
-  if (!docs) return true
-
-  let value: boolean | undefined
-
-  for (const entry of docs) {
-    if (entry.type !== "document" || entry.info?.objectives === undefined) continue
-
-    if (entry.info.objectives.require_alibaba_auth_for_quota !== undefined) {
-      value = entry.info.objectives.require_alibaba_auth_for_quota
-    }
-  }
-
-  return value ?? true
 }
 
 /** Reads `objectives.compaction_handoff_timeout_ms` from server config documents (default: 30 min). */
@@ -208,7 +194,7 @@ export function DialogAlibabaAuthGate(props: {
   }
 
   onMount(() => {
-    void beginLogin(false)
+    void beginLogin(true)
   })
 
   return (
@@ -313,6 +299,25 @@ export function DialogAlibabaAuthGate(props: {
   )
 }
 
+export function openAlibabaAuthGateDialog(input: {
+  dialog: ReturnType<typeof useDialog>
+  directory?: string
+  sessionID?: string
+  reason?: string
+  onAuthenticated?: () => void
+  onCancel?: () => void
+}) {
+  input.dialog.show(() => (
+    <DialogAlibabaAuthGate
+      directory={input.directory}
+      sessionID={input.sessionID}
+      reason={input.reason}
+      onAuthenticated={input.onAuthenticated}
+      onCancel={input.onCancel}
+    />
+  ))
+}
+
 /**
  * Reusable mechanical OAuth gate for Web/Desktop.
  * Call before sending any prompt or starting any handoff targeting an Alibaba Token Plan model.
@@ -328,8 +333,8 @@ export async function ensureAlibabaAuthForModel(input: {
   directory?: string
   sessionID?: string
   reason?: string
-  /** Optional callback to re-open a parent modal replaced by the OAuth gate. */
-  restoreDialog?: () => void
+  /** Optional callback to re-open a parent modal replaced by the OAuth gate (receives whether auth succeeded). */
+  restoreDialog?: (authenticated: boolean) => void
 }): Promise<boolean> {
   if (!input.requireAuth) return true
 
@@ -355,9 +360,9 @@ export async function ensureAlibabaAuthForModel(input: {
 
       if (input.restoreDialog) {
         const restore = input.restoreDialog
-        queueMicrotask(restore)
+        queueMicrotask(() => restore(ok))
         // The parent dialog was unmounted when the OAuth gate replaced it; restore it live
-        // instead of continuing a detached async handoff in the unmounted instance.
+        // (passing `ok` so it can automatically continue execution when authenticated).
         resolve(false)
 
         return
@@ -366,14 +371,13 @@ export async function ensureAlibabaAuthForModel(input: {
       resolve(ok)
     }
 
-    input.dialog.show(() => (
-      <DialogAlibabaAuthGate
-        directory={input.directory}
-        sessionID={input.sessionID}
-        reason={input.reason}
-        onAuthenticated={() => finish(true)}
-        onCancel={() => finish(false)}
-      />
-    ))
+    openAlibabaAuthGateDialog({
+      dialog: input.dialog,
+      directory: input.directory,
+      sessionID: input.sessionID,
+      reason: input.reason,
+      onAuthenticated: () => finish(true),
+      onCancel: () => finish(false),
+    })
   })
 }

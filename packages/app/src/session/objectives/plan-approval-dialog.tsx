@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import { Badge } from "@opencode/ui/badge"
 import { useDialog } from "@opencode/ui/context/dialog"
@@ -51,6 +51,11 @@ export function DialogPlanApproval(props: {
   sessionID: string
   po?: PrimaryObjectiveView
   onRefine?: () => void
+  resumeAction?: {
+    readonly action: PlanApprovalAction
+    readonly model?: PlanApprovalExecutionModel
+    readonly compactionModel?: PlanApprovalCompactionModel
+  }
 }) {
   const data = useData()
   const server = useServer()
@@ -408,6 +413,19 @@ export function DialogPlanApproval(props: {
       Promise.try(() => run(effect)).catch((cause: unknown) => console.error("[plan-approval]", cause)),
     )
   }
+
+  onMount(() => {
+    const resume = props.resumeAction
+
+    if (!resume) return
+    dispatch({
+      type: "action.selected",
+      action: resume.action,
+      sessionID: props.sessionID,
+      model: resume.model,
+      compactionModel: resume.compactionModel,
+    })
+  })
 
   const run = async (effect: PlanApprovalEffect) => {
     if (effect.type === "cancel") {
@@ -821,6 +839,8 @@ export function DialogPlanApproval(props: {
       const directory = sessionInfo()?.location.directory ?? location().directory
       const targetProviderID = selectedModelRef()?.providerID ?? currentModelRef()?.providerID
       const requireAuth = readObjectivesAlibabaAuthRequired(data.location.config.list({ directory }))
+      const pendingModel = modelChanged() ? selectedModelRef() : undefined
+      const pendingCompactionModel = compactionModelChanged() ? selectedCompactionModel() : undefined
 
       void ensureAlibabaAuthForModel({
         sdk: serverSDK,
@@ -829,12 +849,21 @@ export function DialogPlanApproval(props: {
         requireAuth,
         directory,
         sessionID: props.sessionID,
-        restoreDialog: () =>
+        restoreDialog: (authenticated) =>
           dialog.show(() => (
             <DialogPlanApproval
               sessionID={props.sessionID}
               po={po()}
               onRefine={props.onRefine}
+              resumeAction={
+                authenticated
+                  ? {
+                      action,
+                      model: pendingModel,
+                      compactionModel: pendingCompactionModel,
+                    }
+                  : undefined
+              }
             />
           )),
       }).then((authed) => {
@@ -843,8 +872,8 @@ export function DialogPlanApproval(props: {
           type: "action.selected",
           action,
           sessionID: props.sessionID,
-          model: modelChanged() ? selectedModelRef() : undefined,
-          compactionModel: compactionModelChanged() ? selectedCompactionModel() : undefined,
+          model: pendingModel,
+          compactionModel: pendingCompactionModel,
         })
       })
 

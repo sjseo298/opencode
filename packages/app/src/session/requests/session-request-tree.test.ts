@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { FormInfo, PermissionRequest, SessionInfo } from "@opencode/client/promise"
+import { buildAlibabaAuthGateFormMetadata } from "@opencode/schema/alibaba-usage"
 import { sessionPermissionRequest, sessionFormRequest, sessionTreeIDs } from "@/session/requests/session-request-tree"
 
 // SAFETY: the request tree reads only a session's id and parentID.
@@ -126,6 +127,18 @@ describe("sessionFormRequest", () => {
       "finds an MCP elicitation in the current session",
       { root: [{ ...question("mcp", "root"), metadata: { kind: "mcp-elicitation", server: "release" } }] },
       "mcp",
+    ],
+    [
+      "finds an Alibaba OAuth gate form in the current session",
+      {
+        root: [
+          {
+            ...question("alibaba-auth", "root"),
+            metadata: buildAlibabaAuthGateFormMetadata({ providerID: "alibaba-token-plan", modelID: "qwen3-coder-plus" }),
+          },
+        ],
+      },
+      "alibaba-auth",
     ],
     [
       "keeps web search ahead of a later question",

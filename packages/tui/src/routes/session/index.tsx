@@ -15,7 +15,9 @@ import {
 import path from "node:path"
 import { EOL, tmpdir } from "node:os"
 import { mkdir, writeFile } from "node:fs/promises"
+import { AlibabaUsage } from "@opencode/schema/alibaba-usage"
 import { MediaGate } from "@opencode/schema/media-gate"
+import { DialogAlibabaAuthGate } from "../../component/dialog-alibaba-auth-gate"
 import { useRoute, useRouteData } from "../../context/route"
 import { createStore, reconcile } from "solid-js/store"
 import { useData } from "../../context/data"
@@ -248,11 +250,12 @@ export function Session(props: {
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
-  const forms = createMemo(() =>
-    local.permission.mode === "autoaccept"
-      ? allForms().filter((form) => !MediaGate.readAutoApproveAnswer(form.metadata))
-      : allForms(),
-  )
+  const forms = createMemo(() => {
+    const visible = allForms().filter((form) => !AlibabaUsage.readAlibabaAuthGateFormMetadata(form.metadata))
+    return local.permission.mode === "autoaccept"
+      ? visible.filter((form) => !MediaGate.readAutoApproveAnswer(form.metadata))
+      : visible
+  })
   const pendingUsers = createMemo(() =>
     data.session.pending.list(route.sessionID).flatMap((item) => (item.type === "user" ? [item] : [])),
   )
@@ -697,6 +700,42 @@ export function Session(props: {
     current.submit()
   })
   const dialog = useDialog()
+  const handledAlibabaAuthForms = new Set<string>()
+  onCleanup(data.on("form.replied", (event) => handledAlibabaAuthForms.delete(event.data.id)))
+  onCleanup(data.on("form.cancelled", (event) => handledAlibabaAuthForms.delete(event.data.id)))
+  createEffect(() => {
+    const gate = allForms().find((form) => {
+      const meta = AlibabaUsage.readAlibabaAuthGateFormMetadata(form.metadata)
+      return meta !== undefined && !handledAlibabaAuthForms.has(form.id)
+    })
+    if (!gate) return
+    const meta = AlibabaUsage.readAlibabaAuthGateFormMetadata(gate.metadata)
+    if (!meta) return
+    handledAlibabaAuthForms.add(gate.id)
+    dialog.replace(() => (
+      <DialogAlibabaAuthGate
+        sessionID={gate.sessionID}
+        reason={meta.reason}
+        onAuthenticated={() => {
+          void data.session.form
+            .reply(
+              {
+                sessionID: gate.sessionID,
+                formID: gate.id,
+                answer: { [AlibabaUsage.ALIBABA_AUTH_GATE_ANSWER_FIELD]: true },
+              },
+              gate.location,
+            )
+            .catch((error) => toast.error(error))
+        }}
+        onCancel={() => {
+          void client.api.session.form
+            .cancel({ sessionID: gate.sessionID, formID: gate.id })
+            .catch(() => undefined)
+        }}
+      />
+    ))
+  })
   const storage = useStorage()
   const [goUpsell, updateGoUpsell] = storage.store<{ lastSeenAt?: number; dontShow?: boolean }>("go-upsell", {
     initial: {},

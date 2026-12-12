@@ -5,7 +5,11 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
+import { Config } from "../../config.js"
+import { Form } from "../../form.js"
+import { Rpc } from "../../rpc.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { AlibabaAuthGate } from "../alibaba-auth-gate.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
@@ -55,6 +59,9 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const config = yield* Config.Service
+    const forms = yield* Form.Service
+    const rpc = yield* Rpc.Service
     const flags = yield* Flag.Service
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
@@ -299,6 +306,10 @@ const layer = Layer.effect(
           continue
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
+        yield* AlibabaAuthGate.enforce(
+          { config, forms, rpc },
+          { session: loaded.session, model: loaded.model.ref },
+        )
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
@@ -530,6 +541,9 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
+    Config.node,
+    Form.node,
+    Rpc.node,
     Environment.node,
     Flag.node,
     LocationLifecycle.node,

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
 import {
+  ALIBABA_AUTH_GATE_ANSWER_FIELD,
+  ALIBABA_AUTH_GATE_FORM_KEY,
+  buildAlibabaAuthGateFormMetadata,
   buildAlibabaLoginUrl,
   buildOAuthPortCommands,
   computeBudgetBreakdown,
@@ -13,6 +16,8 @@ import {
   isAlibabaTokenPlanProvider,
   normalizeSessionQuota,
   parseCallbackOrigin,
+  readAlibabaAuthGateFormMetadata,
+  readObjectivesAlibabaAuthRequired,
   reconcileSessionQuota,
   resolveModelDiscount,
   stripDiscountNameSuffix,
@@ -211,4 +216,43 @@ test("computeBudgetBreakdown reports 0 daily/weekly available when over-pace and
   expect(under.dailyAvailablePercent).toBeGreaterThan(0)
   expect(under.weeklyAvailablePercent).toBeGreaterThan(under.dailyAvailablePercent)
   expect(under.dailyAvailablePercent).toBeLessThanOrEqual(under.remainingPercent)
+})
+
+test("buildAlibabaAuthGateFormMetadata and readAlibabaAuthGateFormMetadata round-trip cleanly", () => {
+  const meta = buildAlibabaAuthGateFormMetadata({
+    providerID: "alibaba-token-plan",
+    modelID: "qwen3-coder-plus",
+    reason: "Login required for quota accounting",
+  })
+  expect(meta[ALIBABA_AUTH_GATE_FORM_KEY]).toEqual({
+    providerID: "alibaba-token-plan",
+    modelID: "qwen3-coder-plus",
+    reason: "Login required for quota accounting",
+  })
+  expect(ALIBABA_AUTH_GATE_ANSWER_FIELD).toBe("authenticated")
+  expect(readAlibabaAuthGateFormMetadata(meta)).toEqual({
+    providerID: "alibaba-token-plan",
+    modelID: "qwen3-coder-plus",
+    reason: "Login required for quota accounting",
+  })
+  expect(readAlibabaAuthGateFormMetadata(undefined)).toBeUndefined()
+  expect(readAlibabaAuthGateFormMetadata({ other: true })).toBeUndefined()
+  expect(readAlibabaAuthGateFormMetadata({ [ALIBABA_AUTH_GATE_FORM_KEY]: { modelID: 123 } })).toBeUndefined()
+})
+
+test("readObjectivesAlibabaAuthRequired defaults to true and honors last document entry", () => {
+  expect(readObjectivesAlibabaAuthRequired(undefined)).toBe(true)
+  expect(readObjectivesAlibabaAuthRequired([])).toBe(true)
+  expect(
+    readObjectivesAlibabaAuthRequired([
+      { type: "document", info: { objectives: { require_alibaba_auth_for_quota: false } } },
+    ]),
+  ).toBe(false)
+  expect(
+    readObjectivesAlibabaAuthRequired([
+      { type: "document", info: { objectives: { require_alibaba_auth_for_quota: false } } },
+      { type: "error" },
+      { type: "document", info: { objectives: { require_alibaba_auth_for_quota: true } } },
+    ]),
+  ).toBe(true)
 })
