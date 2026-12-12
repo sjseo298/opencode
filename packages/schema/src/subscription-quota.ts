@@ -5,7 +5,7 @@ import { AlibabaUsage } from "./alibaba-usage.js"
 import { AgyUsage } from "./agy-usage.js"
 import { CopilotUsage } from "./copilot-usage.js"
 import { Rpc } from "./rpc.js"
-import { optional } from "./schema.js"
+import { NonNegativeInt, optional } from "./schema.js"
 
 /** Current shape version of `session.metadata.subscriptionQuota`. */
 export const VERSION = 1
@@ -325,6 +325,7 @@ function clampFraction(value: number): number {
 
 export const RefreshInputSchema = Schema.Struct({
   sessionID: Schema.String,
+  minIntervalMs: optional(NonNegativeInt),
 }).annotate({ identifier: "SubscriptionQuota.RefreshInput" })
 
 export type RefreshInput = typeof RefreshInputSchema.Type

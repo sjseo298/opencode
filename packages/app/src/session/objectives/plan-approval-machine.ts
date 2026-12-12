@@ -143,6 +143,7 @@ export type PlanApprovalEffect =
       readonly deletePrevious: boolean
     }
   | { readonly type: "cancel"; readonly attempt: number }
+  | { readonly type: "close.notify_agy"; readonly sessionID: string }
   | { readonly type: "dialog.close"; readonly refine?: boolean }
   | {
       readonly type: "toast.show"
@@ -252,7 +253,7 @@ export function transitionPlanApproval(
     if (event.action === "close") {
       return {
         state: { status: "closed", attempt: state.attempt, activeIndex: state.activeIndex },
-        effects: [{ type: "dialog.close" }],
+        effects: [{ type: "close.notify_agy", sessionID: event.sessionID }, { type: "dialog.close" }],
       }
     }
 

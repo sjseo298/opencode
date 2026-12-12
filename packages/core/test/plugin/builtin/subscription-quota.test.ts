@@ -2,9 +2,12 @@ import { describe, expect } from "bun:test"
 import { AlibabaUsage, AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsage, AgyUsageRpc } from "@opencode/schema/agy-usage"
 import { CopilotUsage, CopilotUsageRpc } from "@opencode/schema/copilot-usage"
+import { AGY_TERMINAL_TITLE, PersistentPty } from "@opencode/schema/persistent-pty"
+import { Pty } from "@opencode/schema/pty"
 import { Session } from "@opencode/schema/session"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
-import { Deferred, Effect } from "effect"
+import { Deferred, Effect, PubSub, Stream } from "effect"
+import { Bus } from "../../../src/bus.js"
 import { SubscriptionQuotaPlugin } from "../../../src/plugin/builtin/subscription-quota.js"
 import { it } from "../../lib/effect.js"
 import { host } from "../host.js"
@@ -76,7 +79,8 @@ interface Harness {
   readonly updates: () => number
   readonly prompt: () => Effect.Effect<void>
   readonly idle: () => Effect.Effect<void>
-  readonly refresh: () => Effect.Effect<SubscriptionQuota.RefreshResult>
+  readonly refresh: (minIntervalMs?: number) => Effect.Effect<SubscriptionQuota.RefreshResult>
+  readonly publishPty: (event: { readonly type: string; readonly data: unknown }) => Effect.Effect<void>
   readonly settle: () => Effect.Effect<void>
   readonly quota: () => SubscriptionQuota.Info | undefined
 }
@@ -121,6 +125,11 @@ function activate(input: HarnessInput) {
         }),
     } as never
 
+    const pubsub = yield* PubSub.unbounded<{ readonly type: string; readonly data: unknown }>()
+    const fakeBus = {
+      subscribe: () => Stream.fromPubSub(pubsub),
+    } as unknown as Bus.Interface
+
     yield* SubscriptionQuotaPlugin.Plugin.effect(
       host({
         rpc: Object.assign(rpcClient, {
@@ -134,7 +143,7 @@ function activate(input: HarnessInput) {
         }) as never,
         session,
       }),
-    )
+    ).pipe(Effect.provideService(Bus.Service, fakeBus))
 
     const trigger = (name: string) =>
       Effect.gen(function* () {
@@ -154,10 +163,11 @@ function activate(input: HarnessInput) {
       updates: () => state.updates,
       prompt: () => trigger("prompt"),
       idle: () => trigger("experimental.idle"),
-      refresh: () =>
+      refresh: (minIntervalMs?: number) =>
         refreshHandler
-          ? refreshHandler({ sessionID: SESSION_ID })
+          ? refreshHandler({ sessionID: SESSION_ID, ...(minIntervalMs !== undefined ? { minIntervalMs } : {}) })
           : Effect.die(new Error("SubscriptionQuotaRpc.refresh was not registered")),
+      publishPty: (event) => PubSub.publish(pubsub, event).pipe(Effect.asVoid),
       settle,
       quota: () => SubscriptionQuota.normalize(state.metadata.subscriptionQuota),
     } satisfies Harness
@@ -356,6 +366,125 @@ describe("subscription quota builtin capture", () => {
       expect(refreshed.quota?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBeCloseTo(5, 6)
       expect(refreshed.quota?.agy?.["Gemini Models"]?.fiveHour?.consumedPercent).toBeCloseTo(8, 6)
       expect(h.quota()?.alibaba?.open).toBe(false)
+    }),
+  )
+
+  const makePtyInfo = (overrides?: Partial<PersistentPty.Info>): PersistentPty.Info =>
+    ({
+      id: Pty.ID.make("pty_persistent_agy_1"),
+      title: AGY_TERMINAL_TITLE,
+      command: "/bin/zsh",
+      args: [],
+      cwd: "/tmp",
+      status: "running",
+      pid: 12345,
+      sessionID: SESSION_ID,
+      userTitle: null,
+      foregroundProcess: null,
+      size: { cols: 80, rows: 24 },
+      output: { head: 0, tail: 0 },
+      ...overrides,
+    }) as PersistentPty.Info
+
+  it.effect("captures agy baseline on PersistentPty.Added for /terminalAgy and final delta on Removed without any prompt", () =>
+    Effect.gen(function* () {
+      let step = 0
+      const h = yield* activate({
+        agy: Effect.suspend(() =>
+          Effect.succeed(step === 0 ? agyResult(0.8, 0.7, 1_000) : agyResult(0.75, 0.6, 2_000)),
+        ),
+      })
+
+      const terminal = makePtyInfo()
+      yield* h.publishPty({ type: PersistentPty.Added.type, data: { sessionID: SESSION_ID, terminal } })
+      yield* h.settle()
+
+      // Baseline is captured immediately at /terminalAgy launch with 0% consumed and open: false.
+      expect(h.quota()?.agy?.["Gemini Models"]?.weekly).toMatchObject({
+        baselinePercent: 20,
+        consumedPercent: 0,
+        open: false,
+      })
+      expect(h.quota()?.agy?.["Gemini Models"]?.fiveHour).toMatchObject({
+        baselinePercent: 30,
+        consumedPercent: 0,
+        open: false,
+      })
+
+      // Closing the /terminalAgy PTY captures the final consumption delta.
+      step = 1
+      yield* h.publishPty({
+        type: PersistentPty.Removed.type,
+        data: { sessionID: SESSION_ID, ptyID: terminal.id },
+      })
+      yield* h.settle()
+
+      expect(h.quota()?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBeCloseTo(5, 6)
+      expect(h.quota()?.agy?.["Gemini Models"]?.fiveHour?.consumedPercent).toBeCloseTo(10, 6)
+    }),
+  )
+
+  it.effect("ignores regular terminals on Added and captures baseline if renamed to Antigravity via Updated", () =>
+    Effect.gen(function* () {
+      const h = yield* activate({
+        agy: Effect.succeed(agyResult(0.9, 0.85, 1_000)),
+      })
+
+      const regular = makePtyInfo({ id: Pty.ID.make("pty_persistent_regular"), title: "Terminal 1" })
+      yield* h.publishPty({ type: PersistentPty.Added.type, data: { sessionID: SESSION_ID, terminal: regular } })
+      yield* h.settle()
+      expect(h.updates()).toBe(0)
+      expect(h.quota()).toBeUndefined()
+
+      yield* h.publishPty({
+        type: PersistentPty.Updated.type,
+        data: { sessionID: SESSION_ID, terminal: { ...regular, userTitle: AGY_TERMINAL_TITLE } },
+      })
+      yield* h.settle()
+      expect(h.updates()).toBe(1)
+      expect(h.quota()?.agy?.["Gemini Models"]?.weekly?.baselinePercent).toBeCloseTo(10, 6)
+    }),
+  )
+
+  it.effect("does not capture baseline on PersistentPty.Added for subagent sessions", () =>
+    Effect.gen(function* () {
+      const h = yield* activate({
+        parentID: PARENT_ID,
+        agy: Effect.succeed(agyResult(0.9, 0.85, 1_000)),
+      })
+
+      yield* h.publishPty({ type: PersistentPty.Added.type, data: { sessionID: SESSION_ID, terminal: makePtyInfo() } })
+      yield* h.settle()
+      expect(h.updates()).toBe(0)
+      expect(h.quota()).toBeUndefined()
+    }),
+  )
+
+  it.effect("refresh with minIntervalMs always captures missing agy baseline, then throttles until elapsed", () =>
+    Effect.gen(function* () {
+      let calls = 0
+      const now = Date.now()
+      const h = yield* activate({
+        agy: Effect.suspend(() => {
+          calls += 1
+          return Effect.succeed(calls === 1 ? agyResult(0.8, 0.7, now) : agyResult(0.75, 0.65, now + 5_000))
+        }),
+      })
+
+      // No baseline yet -> captures immediately despite large minIntervalMs.
+      const first = yield* h.refresh(60_000)
+      expect(calls).toBe(1)
+      expect(first.quota?.agy?.["Gemini Models"]?.weekly?.baselinePercent).toBeCloseTo(20, 6)
+
+      // Within minIntervalMs -> returns cached quota without invoking provider RPCs.
+      const throttled = yield* h.refresh(60_000)
+      expect(calls).toBe(1)
+      expect(throttled.quota?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBe(0)
+
+      // Manual refresh (no minIntervalMs) bypasses throttle and records the new delta.
+      const manual = yield* h.refresh()
+      expect(calls).toBe(2)
+      expect(manual.quota?.agy?.["Gemini Models"]?.weekly?.consumedPercent).toBeCloseTo(5, 6)
     }),
   )
 })

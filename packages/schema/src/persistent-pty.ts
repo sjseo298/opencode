@@ -52,6 +52,15 @@ export function isBareShellProcess(processName: string | null | undefined): bool
   return base !== "" && BARE_SHELL_NAMES.has(base)
 }
 
+/** True when a persistent PTY carries the shared Antigravity terminal title (`title` or `userTitle`). */
+export function isAgyTerminalTitle(terminal: Pick<Info, "title" | "userTitle">): boolean {
+  const agyTitle = AGY_TERMINAL_TITLE.toLowerCase()
+  return (
+    terminal.title.trim().toLowerCase() === agyTitle ||
+    terminal.userTitle?.trim().toLowerCase() === agyTitle
+  )
+}
+
 /**
  * True when a persistent PTY is running Antigravity (`agy`) and safe to receive an approval prompt:
  * - Never matches when `foregroundProcess` is missing or a bare shell (`zsh`, `bash`, etc.).
@@ -64,11 +73,7 @@ export function isActiveAgyTerminal(
   const proc = normalizeProcessBasename(terminal.foregroundProcess)
   if (!proc || BARE_SHELL_NAMES.has(proc)) return false
   if (proc === "agy" || proc.includes("antigravity")) return true
-  const agyTitle = AGY_TERMINAL_TITLE.toLowerCase()
-  return (
-    terminal.title.trim().toLowerCase() === agyTitle ||
-    terminal.userTitle?.trim().toLowerCase() === agyTitle
-  )
+  return isAgyTerminalTitle(terminal)
 }
 
 /**

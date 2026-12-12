@@ -278,7 +278,7 @@ describe("plan-approval-machine", () => {
     })
   })
 
-  test("close action closes dialog without setting refine flag", () => {
+  test("close action emits close.notify_agy and closes dialog without setting refine flag", () => {
     const initial = createPlanApprovalState()
 
     const closed = transitionPlanApproval(initial, {
@@ -288,6 +288,9 @@ describe("plan-approval-machine", () => {
     })
 
     expect(closed.state).toEqual({ status: "closed", attempt: 0, activeIndex: 0 })
-    expect(closed.effects).toEqual([{ type: "dialog.close" }])
+    expect(closed.effects).toEqual([
+      { type: "close.notify_agy", sessionID: "ses_1" },
+      { type: "dialog.close" },
+    ])
   })
 })

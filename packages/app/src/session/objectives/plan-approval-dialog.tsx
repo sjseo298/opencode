@@ -434,6 +434,21 @@ export function DialogPlanApproval(props: {
       return
     }
 
+    if (effect.type === "close.notify_agy") {
+      const rpc = serverSDK.api.rpc(ObjectivesHandoffRpc)
+      const directory = sessionInfo()?.location.directory ?? location().directory
+      void rpc
+        .approveAndHandoff({ sessionID: effect.sessionID, mode: "approve_only" }, { location: { directory } })
+        .then((result) => {
+          if (result.ok && result.notifiedAgy?.notified === true) {
+            showToast({ variant: "success", title: language.t("dialog.planApproval.toast.approvedOnlyNotifiedAgy") })
+          }
+        })
+        .catch(() => undefined)
+
+      return
+    }
+
     if (effect.type === "dialog.close") {
       dialog.close()
 

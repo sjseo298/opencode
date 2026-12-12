@@ -293,3 +293,13 @@ test("same-cycle usage dips and backend jitter do not trigger false resets or do
   expect(info.agy!["Gemini Models"]!.weekly!.consumedPercent).toBeCloseTo(0.85, 6)
   expect(info.agy!["Gemini Models"]!.weekly!.anchorPercent).toBeCloseTo(29.5, 6)
 })
+
+test("RefreshInputSchema accepts optional minIntervalMs", () => {
+  const decode = Schema.decodeUnknownSync(SubscriptionQuota.RefreshInputSchema)
+  expect(decode({ sessionID: "ses_1" })).toEqual({ sessionID: "ses_1" })
+  expect(decode({ sessionID: "ses_1", minIntervalMs: 60_000 })).toEqual({
+    sessionID: "ses_1",
+    minIntervalMs: 60_000,
+  })
+  expect(() => decode({ sessionID: "ses_1", minIntervalMs: -1 })).toThrow()
+})

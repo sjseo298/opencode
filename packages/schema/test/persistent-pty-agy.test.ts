@@ -3,6 +3,7 @@ import {
   AGY_TERMINAL_TITLE,
   buildAgyApprovalNoticePrompt,
   isActiveAgyTerminal,
+  isAgyTerminalTitle,
   isBareShellProcess,
 } from "../src/persistent-pty.js"
 
@@ -16,6 +17,13 @@ test("isBareShellProcess identifies interactive shells including login and Windo
   expect(isBareShellProcess("node")).toBe(false)
   expect(isBareShellProcess(null)).toBe(false)
   expect(isBareShellProcess(undefined)).toBe(false)
+})
+
+test("isAgyTerminalTitle matches title or userTitle case-insensitively", () => {
+  expect(isAgyTerminalTitle({ title: AGY_TERMINAL_TITLE, userTitle: null })).toBe(true)
+  expect(isAgyTerminalTitle({ title: "  antigravity ", userTitle: null })).toBe(true)
+  expect(isAgyTerminalTitle({ title: "zsh", userTitle: AGY_TERMINAL_TITLE })).toBe(true)
+  expect(isAgyTerminalTitle({ title: "Terminal 1", userTitle: null })).toBe(false)
 })
 
 test("isActiveAgyTerminal matches active Antigravity PTYs and rejects bare shells or empty foreground", () => {

@@ -38,6 +38,7 @@ import { Provider } from "@opencode/schema/provider"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
 import { Skill as SkillSchema } from "@opencode/schema/skill"
+import { SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
 import { Context, DateTime, Effect, Layer, Option } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "./auth"
@@ -53,6 +54,7 @@ export {
 } from "@opencode/core/mcp/objectives-server"
 
 const MAX_TRACKED_CLIENTS = 256
+const MCP_QUOTA_MIN_INTERVAL_MS = 60_000
 
 /**
  * Mounts the Streamable HTTP Objectives Protocol & Gateway MCP endpoint at `/api/experimental/mcp/objectives`.
@@ -120,6 +122,22 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
       )
     }
 
+    const touchSubscriptionQuota = (directory: string, sessionID: string, minIntervalMs?: number) => {
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+      void Effect.runPromiseWith(runtimeContext)(
+        Effect.gen(function* () {
+          const context = yield* locations.contextEffect(ref)
+          const rpc = Context.get(context, Rpc.Service)
+          yield* rpc
+            .call(SubscriptionQuotaRpc.id, "refresh", {
+              sessionID,
+              ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
+            })
+            .pipe(Effect.ignore)
+        }).pipe(Effect.scoped, Effect.ignore),
+      ).catch(() => undefined)
+    }
+
     const makeAdapter = (defaultDirectory: string): ObjectivesMcpAdapter => ({
       defaultDirectory,
       getGuide: (directory) => callRpc<ObjectivesExternalGuideOutput>(directory, "getGuide", {}),
@@ -138,11 +156,12 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
             location: { directory: AbsolutePath.make(directory) },
           }),
         )
+        touchSubscriptionQuota(directory, created.id, MCP_QUOTA_MIN_INTERVAL_MS)
         return summarizeSession(created)
       },
       applyPlanningAction: async (directory, input) => {
+        const targetID = await resolveTargetSessionID(directory, input.sessionID, input.followHandoff !== false)
         if (input.action !== "audit") {
-          const targetID = await resolveTargetSessionID(directory, input.sessionID, input.followHandoff !== false)
           const active = await isSessionActive(SessionID.make(targetID))
           if (active) {
             return {
@@ -154,10 +173,22 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
             }
           }
         }
-        return callRpc<ObjectivesExternalActionOutput>(directory, "applyPlanningAction", input)
+        const result = await callRpc<ObjectivesExternalActionOutput>(directory, "applyPlanningAction", input)
+        const minIntervalMs =
+          input.action === "present_plan" || input.action === "complete_primary"
+            ? undefined
+            : MCP_QUOTA_MIN_INTERVAL_MS
+        touchSubscriptionQuota(directory, targetID, minIntervalMs)
+        return result
       },
-      getStatus: (directory, input) => callRpc<ObjectivesExternalStatusOutput>(directory, "getStatus", input),
-      exportReport: (directory, input) => callRpc<ObjectivesExternalReportOutput>(directory, "exportReport", input),
+      getStatus: (directory, input) => {
+        touchSubscriptionQuota(directory, input.sessionID, MCP_QUOTA_MIN_INTERVAL_MS)
+        return callRpc<ObjectivesExternalStatusOutput>(directory, "getStatus", input)
+      },
+      exportReport: (directory, input) => {
+        touchSubscriptionQuota(directory, input.sessionID, MCP_QUOTA_MIN_INTERVAL_MS)
+        return callRpc<ObjectivesExternalReportOutput>(directory, "exportReport", input)
+      },
       postMessage: async (directory, input: ObjectivesMcpPostMessageInput): Promise<ObjectivesMcpPostMessageOutput> => {
         const targetSessionID = await resolveTargetSessionID(
           directory,
@@ -253,6 +284,7 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
             ],
           ]),
         )
+        touchSubscriptionQuota(directory, targetSessionID, MCP_QUOTA_MIN_INTERVAL_MS)
         return {
           ok: true,
           sessionID: targetSessionID,
@@ -312,6 +344,7 @@ export const ObjectivesMcpRoute = HttpRouter.use((router) =>
           offset: input.offset,
           order: input.order,
         })
+        touchSubscriptionQuota(directory, targetSessionID, MCP_QUOTA_MIN_INTERVAL_MS)
         return { ok: true, sessionID: targetSessionID, ...view }
       },
       listSkills: (directory) =>

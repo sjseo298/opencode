@@ -377,6 +377,20 @@ export function DialogPlanApproval(props: {
 
     if (choice === "close") {
       dialog.clear()
+      const rpc = client.api.rpc(ObjectivesHandoffRpc)
+      const loc = data.session.get(props.sessionID)?.location ?? location.ref
+      void rpc
+        .approveAndHandoff({ sessionID: props.sessionID, mode: "approve_only" }, { location: loc })
+        .then((result) => {
+          if (result.ok && result.notifiedAgy?.notified) {
+            toast.show({
+              message: "✅ Aviso enviado automáticamente a Antigravity (terminal activa).",
+              variant: "success",
+              duration: 5000,
+            })
+          }
+        })
+        .catch(() => undefined)
       return
     }
 

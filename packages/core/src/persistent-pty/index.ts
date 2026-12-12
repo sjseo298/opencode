@@ -5,7 +5,6 @@ import path from "node:path"
 import { Context, Duration, Effect, FiberSet, Layer, Schema, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
-  AGY_TERMINAL_TITLE,
   Added,
   Handoff,
   PersistentPty,
@@ -13,6 +12,8 @@ import {
   Removed,
   Updated,
   isActiveAgyTerminal,
+  isAgyTerminalTitle,
+  isBareShellProcess,
   type AgyNotifyResult,
   type ReadResult,
 } from "@opencode/schema/persistent-pty"
@@ -163,7 +164,10 @@ export interface Interface {
   readonly notifyAgy: (
     sessionID: Session.ID,
     text: string,
-    options?: { readonly submitDelayMs?: number },
+    options?: {
+      readonly submitDelayMs?: number
+      readonly resolveForegroundProcess?: (terminal: Info) => Effect.Effect<string | null>
+    },
   ) => Effect.Effect<AgyNotifyResult>
   readonly remove: (id: Pty.ID) => Effect.Effect<void, NotFoundError | UnavailableError>
   readonly shutdown: () => Effect.Effect<void, UnavailableError>
@@ -349,18 +353,28 @@ const makeLayer = (options: Options = {}) =>
         const terminals = yield* list(sessionID).pipe(Effect.catch(() => Effect.succeed<Info[]>([])))
         if (terminals.length === 0) return { notified: false, reason: "no_terminal" }
 
-        const candidates = terminals.filter((terminal) => terminal.status === "running" && isActiveAgyTerminal(terminal))
+        const resolveFg = options?.resolveForegroundProcess ?? resolvePtyChildProcess
+        const enriched = yield* Effect.forEach(
+          terminals,
+          (terminal) => {
+            if (terminal.status !== "running" || terminal.foregroundProcess !== null) {
+              return Effect.succeed(terminal)
+            }
+            return resolveFg(terminal).pipe(
+              Effect.catch(() => Effect.succeed(null)),
+              Effect.map((foregroundProcess): Info => ({ ...terminal, foregroundProcess })),
+            )
+          },
+          { concurrency: "unbounded" },
+        )
+
+        const candidates = enriched.filter((terminal) => terminal.status === "running" && isActiveAgyTerminal(terminal))
         const preferredID = current.get(sessionID)
         const target =
           (preferredID ? candidates.find((terminal) => terminal.id === preferredID) : undefined) ?? candidates.at(-1)
 
         if (!target) {
-          const agyTitle = AGY_TERMINAL_TITLE.toLowerCase()
-          const hasAgyTitled = terminals.some(
-            (terminal) =>
-              terminal.title.trim().toLowerCase() === agyTitle ||
-              terminal.userTitle?.trim().toLowerCase() === agyTitle,
-          )
+          const hasAgyTitled = terminals.some((terminal) => isAgyTerminalTitle(terminal))
           return { notified: false, reason: hasAgyTitled ? "agy_not_running" : "no_agy_terminal" }
         }
 
@@ -676,4 +690,46 @@ function fromID(value: Pty.ID) {
   const parsed = parseID(value)
   if (parsed === undefined) throw new Error(`invalid persistent PTY ID: ${value}`)
   return parsed
+}
+
+/**
+ * Extracts an active non-shell child process name for `parentPid` from `ps -eo ppid=,comm=` output.
+ * Used as a fallback when `opencode-pty` reports `foregroundProcess: null` (e.g. macOS) so live
+ * `agy` child processes are detected without ever matching a bare interactive shell.
+ */
+export function findChildForegroundProcess(psOutput: string, parentPid: number): string | null {
+  if (!Number.isSafeInteger(parentPid) || parentPid <= 0) return null
+  const children: string[] = []
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(rawLine)
+    if (!match) continue
+    if (Number(match[1]) !== parentPid) continue
+    const comm = match[2]
+    if (!comm || isBareShellProcess(comm)) continue
+    children.push(comm)
+  }
+  const agy = children.find((comm) => {
+    const base = path.basename(comm).toLowerCase()
+    return base === "agy" || base.includes("antigravity")
+  })
+  return agy ?? children[0] ?? null
+}
+
+function resolvePtyChildProcess(terminal: Info): Effect.Effect<string | null> {
+  if (process.platform === "win32" || terminal.pid <= 0) return Effect.succeed(null)
+  return Effect.tryPromise(async () => {
+    const proc = Bun.spawn(["ps", "-eo", "ppid=,comm="], {
+      stdout: "pipe",
+      stderr: "ignore",
+    })
+    const output = await new Response(proc.stdout).text()
+    await proc.exited
+    return findChildForegroundProcess(output, terminal.pid)
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(2),
+      orElse: () => Effect.succeed(null),
+    }),
+    Effect.catch(() => Effect.succeed(null)),
+  )
 }

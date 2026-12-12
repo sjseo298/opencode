@@ -25,9 +25,12 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { AlibabaUsageRpc } from "@opencode/schema/alibaba-usage"
 import { AgyUsageRpc } from "@opencode/schema/agy-usage"
 import { CopilotUsageRpc } from "@opencode/schema/copilot-usage"
+import { PersistentPty } from "@opencode/schema/persistent-pty"
+import { Pty } from "@opencode/schema/pty"
 import { Session } from "@opencode/schema/session"
 import { SubscriptionQuota, SubscriptionQuotaRpc } from "@opencode/schema/subscription-quota"
-import { Effect, Option } from "effect"
+import { Clock, Effect, Option, Stream } from "effect"
+import { Bus } from "../../bus.js"
 import { KeyedMutex } from "../../effect/keyed-mutex.js"
 
 /** Totals an RPC read: an unregistered handler or a failed provider reads as `undefined`. */
@@ -57,6 +60,7 @@ export const Plugin = define({
     const captureTurn = Effect.fn("SubscriptionQuotaPlugin.captureTurn")(function* (
       sessionID: Session.ID,
       phase: SubscriptionQuota.CapturePhase,
+      minIntervalMs?: number,
     ): Effect.fn.Return<SubscriptionQuota.RefreshResult> {
       const session = Option.getOrUndefined(yield* ctx.session.get({ sessionID }).pipe(Effect.option))
       if (!session || session.parentID) {
@@ -69,8 +73,16 @@ export const Plugin = define({
         }
       }
 
-      const [alibaba, agy, copilot] = yield* readProviders()
       const existing = SubscriptionQuota.normalize(session.metadata?.subscriptionQuota)
+      const hasAgyBaseline = existing?.agy !== undefined && Object.keys(existing.agy).length > 0
+      if (minIntervalMs !== undefined && hasAgyBaseline) {
+        const now = yield* Clock.currentTimeMillis
+        if (now - existing.updatedAt < minIntervalMs) {
+          return { quota: existing }
+        }
+      }
+
+      const [alibaba, agy, copilot] = yield* readProviders()
       const next = SubscriptionQuota.capture({
         existing,
         phase,
@@ -107,11 +119,45 @@ export const Plugin = define({
           .pipe(Effect.catchCause(() => Effect.void), Effect.asVoid),
       ).pipe(Effect.asVoid)
 
+    const agyTerminals = new Map<Pty.ID, Session.ID>()
+    const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
+    if (bus) {
+      yield* bus
+        .subscribe([PersistentPty.Added, PersistentPty.Updated, PersistentPty.Removed])
+        .pipe(
+          Stream.runForEach((event) => {
+            if (event.type === PersistentPty.Added.type) {
+              const terminal = event.data.terminal
+              if (!PersistentPty.isAgyTerminalTitle(terminal) && !PersistentPty.isActiveAgyTerminal(terminal)) {
+                return Effect.void
+              }
+              agyTerminals.set(terminal.id, event.data.sessionID)
+              return queueTurn(event.data.sessionID, "refresh")
+            }
+            if (event.type === PersistentPty.Updated.type) {
+              const terminal = event.data.terminal
+              if (agyTerminals.has(terminal.id)) return Effect.void
+              if (!PersistentPty.isAgyTerminalTitle(terminal) && !PersistentPty.isActiveAgyTerminal(terminal)) {
+                return Effect.void
+              }
+              agyTerminals.set(terminal.id, event.data.sessionID)
+              return queueTurn(event.data.sessionID, "refresh")
+            }
+            if (event.type === PersistentPty.Removed.type) {
+              if (!agyTerminals.delete(event.data.ptyID)) return Effect.void
+              return queueTurn(event.data.sessionID, "refresh")
+            }
+            return Effect.void
+          }),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+    }
+
     yield* ctx.rpc
       .register(SubscriptionQuotaRpc, {
         refresh: (input) => {
           const sessionID = Session.ID.make(input.sessionID)
-          return locks.withLock(sessionID)(captureTurn(sessionID, "refresh"))
+          return locks.withLock(sessionID)(captureTurn(sessionID, "refresh", input.minIntervalMs))
         },
       })
       .pipe(Effect.orDie)
